@@ -11,7 +11,7 @@ from typing import Any, Protocol
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.VNPlay_DB import SessionActionLockLost, VNPlayRepository
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import VNProfileSnapshotRepository
 from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
@@ -84,6 +84,7 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     TURN_STATUS_PARSE_FAILED,
     TURN_STATUS_POLICY_REFUSED,
     TURN_STATUS_PENDING,
+    TURN_STATUS_QUOTA_EXCEEDED,
     VN_PLAY_BRANCH_NAV_MAX_REPLAY_EVENTS,
 )
 from tldw_Server_API.app.core.VN_Play.errors import (
@@ -691,6 +692,15 @@ class VNPlayService:
                 client_scene_version=client_scene_version,
             )
             raise VNPlayTurnError(TURN_STATUS_POLICY_REFUSED) from exc
+        except LLMQuotaExceededError:
+            self._mark_turn_failed(
+                session_id=session_id,
+                turn_request_id=int(turn_request["id"]),
+                error_code=TURN_STATUS_QUOTA_EXCEEDED,
+                error_message=TURN_STATUS_QUOTA_EXCEEDED,
+                client_scene_version=client_scene_version,
+            )
+            raise
         except Exception as exc:
             self._mark_turn_failed(
                 session_id=session_id,
@@ -807,6 +817,15 @@ class VNPlayService:
                 client_scene_version=client_scene_version,
             )
             raise VNPlayTurnError(TURN_STATUS_POLICY_REFUSED) from exc
+        except LLMQuotaExceededError:
+            self._mark_turn_failed(
+                session_id=session_id,
+                turn_request_id=int(turn_request["id"]),
+                error_code=TURN_STATUS_QUOTA_EXCEEDED,
+                error_message=TURN_STATUS_QUOTA_EXCEEDED,
+                client_scene_version=client_scene_version,
+            )
+            raise
         except Exception as exc:
             self._mark_turn_failed(
                 session_id=session_id,
@@ -1071,7 +1090,7 @@ class VNPlayService:
                 session_id=session_id,
                 target_event_id=target_event_id,
             )
-            previous_scene_version = session.scene_version
+            previous_scene_version = client_scene_version
             next_scene_version = previous_scene_version + 1
             restore_snapshot = _scene_state_payload(target_state)
             restored_state = dict(restore_snapshot)
@@ -1181,7 +1200,7 @@ class VNPlayService:
         if not idempotency_key:
             raise VNPlayTurnError("idempotency_key_required")
 
-        session = self.get_session(session_id)
+        self.get_session(session_id)
         checkpoints = self.repo.list_checkpoints(
             session_id,
             owner_user_id=self.owner_user_id,
@@ -1221,7 +1240,7 @@ class VNPlayService:
         snapshot = dict(checkpoint["scene_state_snapshot"])
         script_position = _script_position_from_snapshot(snapshot)
         active_generation_revisions = _active_generation_revisions_from_snapshot(snapshot)
-        previous_scene_version = session.scene_version
+        previous_scene_version = client_scene_version
         next_scene_version = previous_scene_version + 1
         restored_state = _scene_snapshot_without_script_position(snapshot)
         restored_state["scene_version"] = next_scene_version
@@ -1454,7 +1473,7 @@ class VNPlayService:
         if not idempotency_key:
             raise VNPlayTurnError("idempotency_key_required")
 
-        session = self.get_session(session_id)
+        self.get_session(session_id)
         slot = self.get_save_slot(session_id, save_slot_id)
         checkpoint_id = int(slot["checkpoint_id"])
         request_payload_hash = _payload_hash(
@@ -1492,7 +1511,7 @@ class VNPlayService:
             snapshot = dict(checkpoint["scene_state_snapshot"])
             script_position = _script_position_from_snapshot(snapshot)
             active_generation_revisions = _active_generation_revisions_from_snapshot(snapshot)
-            previous_scene_version = session.scene_version
+            previous_scene_version = client_scene_version
             next_scene_version = previous_scene_version + 1
             restored_state = _scene_snapshot_without_script_position(snapshot)
             restored_state["scene_version"] = next_scene_version
@@ -1630,12 +1649,15 @@ class VNPlayService:
 
         lock_acquired = False
         try:
-            self._validate_restore_can_start(
+            replayed = self._validate_restore_can_start(
                 session_id=session_id,
                 action_id=int(action["id"]),
                 expected_scene_version=client_scene_version,
             )
+            if replayed is not None:
+                return replayed
             lock_acquired = True
+            session = self.get_session(session_id)
             request = self.repo.get_generation_request(
                 generation_request_id,
                 owner_user_id=self.owner_user_id,
@@ -1839,12 +1861,15 @@ class VNPlayService:
 
         lock_acquired = False
         try:
-            self._validate_restore_can_start(
+            replayed = self._validate_restore_can_start(
                 session_id=session_id,
                 action_id=int(action["id"]),
                 expected_scene_version=client_scene_version,
             )
+            if replayed is not None:
+                return replayed
             lock_acquired = True
+            session = self.get_session(session_id)
             request = self.repo.get_generation_request(
                 generation_request_id,
                 owner_user_id=self.owner_user_id,
@@ -1893,6 +1918,15 @@ class VNPlayService:
                     session_id=session_id,
                     action_id=int(action["id"]),
                     error_code=str(exc),
+                )
+            raise
+        except LLMQuotaExceededError as exc:
+            if lock_acquired:
+                self._mark_session_action_failed(
+                    session_id=session_id,
+                    action_id=int(action["id"]),
+                    error_code=TURN_STATUS_QUOTA_EXCEEDED,
+                    error_type=exc.__class__.__name__,
                 )
             raise
         except Exception as exc:
@@ -1947,12 +1981,24 @@ class VNPlayService:
 
         lock_acquired = False
         try:
-            self._validate_restore_can_start(
+            replayed = self._validate_restore_can_start(
                 session_id=session_id,
                 action_id=int(action["id"]),
                 expected_scene_version=client_scene_version,
             )
+            if replayed is not None:
+                return replayed
             lock_acquired = True
+            session = self.get_session(session_id)
+            generation = self.repo.get_generation(generation_id, owner_user_id=self.owner_user_id)
+            if generation is None or int(generation["session_id"]) != session_id:
+                raise VNPlayNotFoundError("generation_not_found")
+            request = self.repo.get_generation_request(
+                int(generation["latest_request_id"]),
+                owner_user_id=self.owner_user_id,
+            )
+            if request is None:
+                raise VNPlayNotFoundError("generation_request_not_found")
             active_revision_id = _optional_int(generation.get("active_revision_id"))
             if active_revision_id is not None and self._has_downstream_material_events(
                 session_id=session_id,
@@ -1998,6 +2044,15 @@ class VNPlayService:
                     session_id=session_id,
                     action_id=int(action["id"]),
                     error_code=str(exc),
+                )
+            raise
+        except LLMQuotaExceededError as exc:
+            if lock_acquired:
+                self._mark_session_action_failed(
+                    session_id=session_id,
+                    action_id=int(action["id"]),
+                    error_code=TURN_STATUS_QUOTA_EXCEEDED,
+                    error_type=exc.__class__.__name__,
                 )
             raise
         except Exception as exc:
@@ -2055,12 +2110,25 @@ class VNPlayService:
 
         lock_acquired = False
         try:
-            self._validate_restore_can_start(
+            replayed = self._validate_restore_can_start(
                 session_id=session_id,
                 action_id=int(action["id"]),
                 expected_scene_version=client_scene_version,
             )
+            if replayed is not None:
+                return replayed
             lock_acquired = True
+            session = self.get_session(session_id)
+            generation = self.repo.get_generation(generation_id, owner_user_id=self.owner_user_id)
+            if generation is None or int(generation["session_id"]) != session_id:
+                raise VNPlayNotFoundError("generation_not_found")
+            revision = self.repo.get_generation_revision(revision_id, owner_user_id=self.owner_user_id)
+            if (
+                revision is None
+                or int(revision["session_id"]) != session_id
+                or int(revision["generation_id"]) != generation_id
+            ):
+                raise VNPlayNotFoundError(ERROR_GENERATION_REVISION_NOT_FOUND)
             active_revision_id = _optional_int(generation.get("active_revision_id"))
             if active_revision_id is not None and self._has_downstream_material_events(
                 session_id=session_id,
@@ -2427,6 +2495,95 @@ class VNPlayService:
             "estimated_cost_class": definition.get("estimated_cost_class"),
         }
 
+    async def _execute_and_validate_generation_call(
+        self,
+        *,
+        session_id: int,
+        request_id: int,
+        action_id: int,
+        profile_snapshot: Mapping[str, Any],
+        messages: Sequence[Mapping[str, Any]],
+        output_schema: str,
+        usage_context: Mapping[str, Any],
+    ) -> tuple[Any, Any, Any]:
+        generation_failure_recorded = False
+        try:
+            provider_result = await self.generation_adapter.generate(
+                VNGenerationCallRequest(
+                    profile_snapshot=profile_snapshot,
+                    messages=messages,
+                    output_schema=output_schema,
+                    usage_context=usage_context,
+                )
+            )
+            parsed = parse_vn_generation_output(
+                provider_result.raw_content,
+                output_schema=output_schema,
+            )
+            moderation = await self.generation_moderation_adapter.moderate_output(
+                _generation_public_text(parsed.public_payload),
+                profile_snapshot=profile_snapshot,
+                context=usage_context,
+            )
+            if not moderation.allowed:
+                self._mark_generation_call_failed(
+                    session_id=session_id,
+                    request_id=request_id,
+                    action_id=action_id,
+                    error_code=moderation.public_error_code or "moderation_blocked",
+                    output_schema=output_schema,
+                    debug_metadata={"moderation_status": moderation.status},
+                    moderation_diagnostics=moderation.debug_metadata,
+                    revision_status=(
+                        "moderation_blocked"
+                        if moderation.status == "blocked"
+                        else "moderation_failed"
+                    ),
+                )
+                generation_failure_recorded = True
+                raise VNPlayTurnError(moderation.public_error_code or "moderation_blocked")
+        except LLMQuotaExceededError:
+            self._mark_generation_call_failed(
+                session_id=session_id,
+                request_id=request_id,
+                action_id=action_id,
+                error_code=TURN_STATUS_QUOTA_EXCEEDED,
+                debug_metadata={},
+                output_schema=output_schema,
+            )
+            generation_failure_recorded = True
+            raise
+        except VNGenerationAdapterError as exc:
+            self._mark_generation_call_failed(
+                session_id=session_id,
+                request_id=request_id,
+                action_id=action_id,
+                error_code=exc.public_error_code,
+                debug_metadata=exc.debug_metadata,
+                output_schema=output_schema,
+            )
+            raise VNPlayTurnError(exc.public_error_code) from exc
+        except VNGenerationOutputParseError as exc:
+            self._mark_generation_call_failed(
+                session_id=session_id,
+                request_id=request_id,
+                action_id=action_id,
+                error_code=str(exc) or "invalid_generation_output",
+                output_schema=output_schema,
+            )
+            raise VNPlayTurnError(str(exc) or "invalid_generation_output") from exc
+        except VNPlayTurnError as exc:
+            if not generation_failure_recorded:
+                self._mark_generation_call_failed(
+                    session_id=session_id,
+                    request_id=request_id,
+                    action_id=action_id,
+                    error_code=str(exc) or ERROR_INTERNAL_ERROR,
+                    output_schema=output_schema,
+                )
+            raise
+        return provider_result, parsed, moderation
+
     async def execute_script_generation_call(
         self,
         *,
@@ -2597,6 +2754,7 @@ class VNPlayService:
         ) or action
 
         usage_context = {
+            "owner_user_id": self.owner_user_id,
             "vn_session_id": session_id,
             "script_id": session.script_id,
             "script_version_id": session.script_version_id,
@@ -2606,71 +2764,15 @@ class VNPlayService:
             "generation_profile_snapshot_id": generation_profile_snapshot_id,
             "generation_point_key": generation_point_key,
         }
-        generation_failure_recorded = False
-        try:
-            provider_result = await self.generation_adapter.generate(
-                VNGenerationCallRequest(
-                    profile_snapshot=profile_snapshot,
-                    messages=messages,
-                    output_schema=output_schema,
-                    usage_context=usage_context,
-                )
-            )
-            parsed = parse_vn_generation_output(
-                provider_result.raw_content,
-                output_schema=output_schema,
-            )
-            moderation = await self.generation_moderation_adapter.moderate_output(
-                _generation_public_text(parsed.public_payload),
-                profile_snapshot=profile_snapshot,
-                context=usage_context,
-            )
-            if not moderation.allowed:
-                self._mark_generation_call_failed(
-                    session_id=session_id,
-                    request_id=int(request["id"]),
-                    action_id=int(action["id"]),
-                    error_code=moderation.public_error_code or "moderation_blocked",
-                    output_schema=output_schema,
-                    debug_metadata={"moderation_status": moderation.status},
-                    moderation_diagnostics=moderation.debug_metadata,
-                    revision_status=(
-                        "moderation_blocked"
-                        if moderation.status == "blocked"
-                        else "moderation_failed"
-                    ),
-                )
-                generation_failure_recorded = True
-                raise VNPlayTurnError(moderation.public_error_code or "moderation_blocked")
-        except VNGenerationAdapterError as exc:
-            self._mark_generation_call_failed(
-                session_id=session_id,
-                request_id=int(request["id"]),
-                action_id=int(action["id"]),
-                error_code=exc.public_error_code,
-                debug_metadata=exc.debug_metadata,
-                output_schema=output_schema,
-            )
-            raise VNPlayTurnError(exc.public_error_code) from exc
-        except VNGenerationOutputParseError as exc:
-            self._mark_generation_call_failed(
-                session_id=session_id,
-                request_id=int(request["id"]),
-                action_id=int(action["id"]),
-                error_code=str(exc) or "invalid_generation_output",
-                output_schema=output_schema,
-            )
-            raise VNPlayTurnError(str(exc) or "invalid_generation_output") from exc
-        except VNPlayTurnError as exc:
-            if not generation_failure_recorded:
-                self._mark_generation_call_failed(
-                    session_id=session_id,
-                    request_id=int(request["id"]),
-                    action_id=int(action["id"]),
-                    error_code=str(exc) or ERROR_INTERNAL_ERROR,
-                    output_schema=output_schema,
-                )
-            raise
+        provider_result, parsed, moderation = await self._execute_and_validate_generation_call(
+            session_id=session_id,
+            request_id=int(request["id"]),
+            action_id=int(action["id"]),
+            profile_snapshot=profile_snapshot,
+            messages=messages,
+            output_schema=output_schema,
+            usage_context=usage_context,
+        )
 
         applied_visuals, rejected_visuals = self._resolve_generated_scene_update_visuals(
             session=session,
@@ -3135,6 +3237,15 @@ class VNPlayService:
 
         lock_acquired = False
         try:
+            replayed = self._validate_restore_can_start(
+                session_id=session_id,
+                action_id=int(action["id"]),
+                expected_scene_version=client_scene_version,
+            )
+            if replayed is not None:
+                return replayed
+            lock_acquired = True
+            session = self.get_session(session_id)
             if choice_id is None:
                 if _list_of_dicts(session.script_position.get("waiting_choices")):
                     self._abandon_session_action(
@@ -3157,12 +3268,6 @@ class VNPlayService:
                         error_code=ERROR_SCRIPT_ADVANCE_BLOCKED,
                     )
                     raise VNPlayConflictError(ERROR_SCRIPT_ADVANCE_BLOCKED)
-            self._validate_restore_can_start(
-                session_id=session_id,
-                action_id=int(action["id"]),
-                expected_scene_version=client_scene_version,
-            )
-            lock_acquired = True
             version = self._script_version_for_session(session)
             execution = _execute_script_program(
                 version.get("program"),
@@ -3257,11 +3362,12 @@ class VNPlayService:
                 response_payload=response,
             )
         except VNPlayTurnError as exc:
-            self._abandon_session_action(
-                session_id=session_id,
-                action_id=int(action["id"]),
-                error_code=str(exc) or ERROR_INTERNAL_ERROR,
-            )
+            if lock_acquired:
+                self._abandon_session_action(
+                    session_id=session_id,
+                    action_id=int(action["id"]),
+                    error_code=str(exc) or ERROR_INTERNAL_ERROR,
+                )
             raise
         except VNPlayConflictError:
             raise
@@ -3274,13 +3380,23 @@ class VNPlayService:
                     error_type=exc.__class__.__name__,
                 )
             raise
+        except LLMQuotaExceededError as exc:
+            if lock_acquired:
+                self._mark_session_action_failed(
+                    session_id=session_id,
+                    action_id=int(action["id"]),
+                    error_code=TURN_STATUS_QUOTA_EXCEEDED,
+                    error_type=exc.__class__.__name__,
+                )
+            raise
         except Exception as exc:
-            self._mark_session_action_failed(
-                session_id=session_id,
-                action_id=int(action["id"]),
-                error_code=ERROR_INTERNAL_ERROR,
-                error_type=exc.__class__.__name__,
-            )
+            if lock_acquired:
+                self._mark_session_action_failed(
+                    session_id=session_id,
+                    action_id=int(action["id"]),
+                    error_code=ERROR_INTERNAL_ERROR,
+                    error_type=exc.__class__.__name__,
+                )
             raise
         return response
 
@@ -3318,12 +3434,23 @@ class VNPlayService:
 
         lock_acquired = False
         try:
-            self._validate_restore_can_start(
+            replayed = self._validate_restore_can_start(
                 session_id=session_id,
                 action_id=int(action["id"]),
                 expected_scene_version=client_scene_version,
             )
+            if replayed is not None:
+                return replayed
             lock_acquired = True
+            session = self.get_session(session_id)
+            generation = session.script_position.get("last_generation")
+            if not isinstance(generation, Mapping):
+                self._abandon_session_action(
+                    session_id=session_id,
+                    action_id=int(action["id"]),
+                    error_code="script_regenerate_unavailable",
+                )
+                raise VNPlayConflictError("script_regenerate_unavailable")
             result = _script_regeneration_result(generation, idempotency_key=idempotency_key)
             next_position = dict(session.script_position)
             next_position["last_generation"] = result
@@ -3922,8 +4049,11 @@ class VNPlayService:
             expected_scene_version=expected_scene_version,
         ):
             reloaded = self.repo.get_session_action(action_id, owner_user_id=self.owner_user_id)
-            if reloaded is not None and reloaded["status"] == SESSION_ACTION_STATUS_COMPLETED:
+            if reloaded is None:
+                raise VNPlayNotFoundError("session_action_not_found")
+            if reloaded["status"] == SESSION_ACTION_STATUS_COMPLETED:
                 return self._completed_session_action_response(reloaded)
+            self._raise_for_terminal_session_action(reloaded)
             current = self.get_session(session_id)
             if current.active_session_action_id == action_id:
                 raise VNPlayConflictError(ERROR_RESTORE_ACTION_IN_PROGRESS)

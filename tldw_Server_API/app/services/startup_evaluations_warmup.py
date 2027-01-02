@@ -4,7 +4,25 @@ Startup Evaluations lazy-manager warmup extracted from the application lifespan.
 
 from __future__ import annotations
 
+from configparser import ConfigParser
 from typing import Any, Callable
+
+
+def _uses_postgres_content_backend() -> bool:
+    try:
+        from tldw_Server_API.app.core.config import load_comprehensive_config
+        from tldw_Server_API.app.core.DB_Management.content_backend import (
+            BackendType,
+            load_content_db_settings,
+        )
+
+        cfg = load_comprehensive_config()
+        return (
+            load_content_db_settings(cfg if cfg is not None else ConfigParser()).backend_type
+            == BackendType.POSTGRESQL
+        )
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return False
 
 
 def warm_lazy_evaluations_managers(
@@ -16,6 +34,12 @@ def warm_lazy_evaluations_managers(
 ) -> None:
     try:
         if test_mode or not route_enabled("evaluations"):
+            return
+
+        if _uses_postgres_content_backend():
+            logger.info(
+                "App Startup: Skipping Evaluations SQLite webhook manager warmup under PostgreSQL content backend"
+            )
             return
 
         # Route storage comes from DB_Manager. The compatibility SQLite pool is opt-in.

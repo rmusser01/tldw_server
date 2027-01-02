@@ -72,10 +72,29 @@ async def test_only_enabled_non_test_startup_warms_webhooks(
 
     constructor.assert_not_called()
     assert not pool_path.exists()
-    expected = 2 if enabled and not test_mode else 0
-    assert webhooks.call_count == expected
-    assert len(logger.info_messages) == expected
+    expected_webhooks = 2 if (enabled and not test_mode and backend == "sqlite") else 0
+    expected_logs = 2 if (enabled and not test_mode) else 0
+    assert webhooks.call_count == expected_webhooks
+    assert len(logger.info_messages) == expected_logs
     assert logger.exception_messages == []
+
+
+@pytest.mark.asyncio
+async def test_postgres_startup_does_not_create_sqlite_webhook_db(
+    monkeypatch: pytest.MonkeyPatch, pool_path: Path
+) -> None:
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgres")
+    warmup = _import_startup_evaluations_warmup()
+    logger = _FakeLogger()
+    warmup.warm_lazy_evaluations_managers(
+        route_enabled=lambda name: name == "evaluations",
+        logger=logger,
+        startup_guard_exceptions=(RuntimeError,),
+        test_mode=False,
+    )
+    await shutdown_evaluations_resources(import_exceptions=(ImportError,))
+    assert not pool_path.exists()
+    assert any("PostgreSQL" in msg for msg in logger.info_messages)
 
 
 def test_explicit_pool_access_initializes_once_and_shutdown_stops_maintenance(pool_path: Path) -> None:
@@ -111,6 +130,7 @@ def test_shutdown_does_not_retry_a_failed_constructor(monkeypatch: pytest.Monkey
 def test_warm_lazy_evaluations_managers_logs_and_reraises_guard_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
     warmup = _import_startup_evaluations_warmup()
     logger = _FakeLogger()
 

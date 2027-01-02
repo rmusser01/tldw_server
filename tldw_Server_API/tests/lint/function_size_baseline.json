@@ -714,11 +714,6 @@
     "params": 10,
     "reason": null
   },
-  "tldw_Server_API.app.core.VN_Play.service:VNPlayService.execute_script_generation_call": {
-    "lines": 309,
-    "params": 15,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Watchlists.pipeline:run_watchlist_job": {
     "lines": 1156,
     "params": 6,

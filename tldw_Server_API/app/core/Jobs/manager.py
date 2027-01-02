@@ -6179,12 +6179,22 @@ class JobManager:
         finally:
             conn.close()
 
+    @staticmethod
+    def _normalize_status_filter(status: str | list[str] | tuple[str, ...] | set[str] | frozenset[str] | None) -> tuple[str, ...] | None:
+        if status is None:
+            return None
+        if isinstance(status, str):
+            return (status,) if status else None
+        if isinstance(status, (set, frozenset)):
+            return tuple(sorted({str(item) for item in status if item}))
+        return tuple(dict.fromkeys(str(item) for item in status if item))
+
     def list_jobs(
         self,
         *,
         domain: str | None = None,
         queue: str | None = None,
-        status: str | None = None,
+        status: str | list[str] | tuple[str, ...] | set[str] | frozenset[str] | None = None,
         owner_user_id: str | None = None,
         job_type: str | None = None,
         batch_group: str | None = None,
@@ -6203,7 +6213,7 @@ class JobManager:
         Args:
             domain: Filter by domain.
             queue: Filter by queue.
-            status: Filter by status (queued|processing|completed|failed|cancelled).
+            status: Filter by status or collection of statuses (queued|processing|completed|failed|cancelled|quarantined).
             owner_user_id: Filter by owner id.
             batch_group: Optional indexed batch grouping key.
             missing_batch_group: Keep only rows with no batch group (jobs created
@@ -6230,6 +6240,9 @@ class JobManager:
         # Both databases require a signed 64-bit SQL offset.
         if offset > 2**63 - 1:
             return []
+        statuses = self._normalize_status_filter(status)
+        if status is not None and not isinstance(status, str) and not statuses:
+            return []
         conn = self._connect()
         try:
             if self.backend == "postgres":
@@ -6241,9 +6254,14 @@ class JobManager:
                 if queue:
                     query += " AND queue = %s"
                     params.append(queue)
-                if status:
-                    query += " AND status = %s"
-                    params.append(status)
+                if statuses:
+                    if len(statuses) == 1:
+                        query += " AND status = %s"
+                        params.append(statuses[0])
+                    else:
+                        placeholders = ", ".join(["%s"] * len(statuses))
+                        query += f" AND status IN ({placeholders})"
+                        params.extend(statuses)
                 if owner_user_id:
                     query += " AND owner_user_id = %s"
                     params.append(owner_user_id)
@@ -6297,9 +6315,14 @@ class JobManager:
                 if queue:
                     query += " AND queue = ?"
                     params.append(queue)
-                if status:
-                    query += " AND status = ?"
-                    params.append(status)
+                if statuses:
+                    if len(statuses) == 1:
+                        query += " AND status = ?"
+                        params.append(statuses[0])
+                    else:
+                        placeholders = ", ".join(["?"] * len(statuses))
+                        query += f" AND status IN ({placeholders})"
+                        params.extend(statuses)
                 if owner_user_id:
                     query += " AND owner_user_id = ?"
                     params.append(owner_user_id)

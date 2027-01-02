@@ -621,6 +621,7 @@ async def build_collections_vector_only(
     media_db: MediaDbReadLike,
     *,
     manager_factory: Any | None = None,
+    score_run_prefix: str | None = None,
 ) -> list[dict[str, str]]:
     """Reuse finished arms, then stream a shared chunk sequence into all remaining arms.
 
@@ -662,15 +663,31 @@ async def build_collections_vector_only(
     if not snapshot.texts:
         raise EmbeddingsABTestRunError("No usable sources in the A/B corpus", retryable=False)
 
+    planned_arms: list[tuple[int, Any, dict[str, Any], str, dict[str, Any]]] = []
+    for i, arm in enumerate(config.arms):
+        revision = _get_model_revision(arm.provider, arm.model)
+        collection_hash = _compute_collection_hash(config, i, corpus_hash=snapshot.digest, revision=revision)
+        evidence = dict(
+            revision, corpus_hash=snapshot.digest, collection_hash=collection_hash, requested_dimensions=arm.dimensions
+        )
+        planned_arms.append((i, arm, revision, collection_hash, evidence))
+
+    if score_run_prefix is not None:
+        arm_hashes = [(f"arm_{test_id}_{i}", collection_hash) for i, _, _, collection_hash, _ in planned_arms]
+        preflight_ok = await asyncio.to_thread(
+            db.preflight_abtest_score_inputs,
+            test_id,
+            score_run_prefix,
+            arm_hashes,
+            str(created_by if created_by is not None else user_id),
+        )
+        if not preflight_ok:
+            raise EmbeddingsABTestRunError("A/B snapshot changed during retry. Start a new run.", retryable=False)
+
     builds: list[_ArmBuild] = []
     try:
-        for i, arm in enumerate(config.arms):
+        for i, arm, _revision, collection_hash, evidence in planned_arms:
             collection_name = f"user_{user_id}_abtest_{test_id}_arm_{i}"
-            revision = _get_model_revision(arm.provider, arm.model)
-            collection_hash = _compute_collection_hash(config, i, corpus_hash=snapshot.digest, revision=revision)
-            evidence = dict(
-                revision, corpus_hash=snapshot.digest, collection_hash=collection_hash, requested_dimensions=arm.dimensions
-            )
             arm_logger = logger.bind(
                 test_id=test_id,
                 arm_index=i,
@@ -1120,7 +1137,9 @@ async def run_abtest_full(
                 raise EmbeddingsABTestRunError(f"A/B test not found: {test_id}", retryable=False)
             return
         validate_abtest_policy(config)
-        arm_info = await build_collections_vector_only(db, config, test_id, user_id, media_db)
+        arm_info = await build_collections_vector_only(
+            db, config, test_id, user_id, media_db, score_run_prefix=prefix
+        )
         db.set_abtest_status(
             test_id, "running", created_by=owner, stats_json={"progress": {"phase": 0.5}}, score_run=prefix,
         )

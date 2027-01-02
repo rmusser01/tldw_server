@@ -69,8 +69,8 @@ def _sanitize_media_db_path(user_id: str, db_path: str | None) -> str:
     # Compute the default per-user database path and root directory
     if not user_id.isdecimal() or int(user_id) <= 0 or str(int(user_id)) != user_id:
         raise ValueError("Compaction requires a canonical positive user ID")
-    default_path = str(DatabasePaths.get_media_db_path(user_id))
-    default_path_obj = Path(default_path)
+    default_path_obj = DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.MEDIA_DB_NAME
+    default_path = str(default_path_obj)
     media_root = default_path_obj.parent
 
     # Start from environment/default behavior if explicit path is not provided

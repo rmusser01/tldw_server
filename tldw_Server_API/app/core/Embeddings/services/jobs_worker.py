@@ -32,12 +32,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import tempfile
 from pathlib import Path
 from typing import Any, TypedDict
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import HTTPException
 from loguru import logger
@@ -904,9 +905,21 @@ async def _handle_chunking_job(
         return {"chunks_path": str(chunks_path), "total_chunks": 0, "chunks_processed": 0,
                 "allow_zero_embeddings": True, "skip_pipeline": True}, True
 
-    # Keep the list format. Publish the ID in the same atomic write as the text.
+    # Keep the list format. Derive a deterministic content digest so duplicate
+    # chunking deliveries with identical chunks keep the same checkpoint ID.
     chunks = list(chunks)
-    chunks[0] = {**chunks[0], "_chunk_checkpoint": uuid4().hex}
+    normalized_chunks = [
+        {k: v for k, v in chunk.items() if k != "_chunk_checkpoint"}
+        if isinstance(chunk, dict)
+        else chunk
+        for chunk in chunks
+    ]
+    checkpoint = hashlib.sha256(
+        json.dumps(normalized_chunks, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+    chunks[0] = {**chunks[0], "_chunk_checkpoint": checkpoint}
     _write_json(chunks_path, chunks)
     return {
         "chunks_path": str(chunks_path),

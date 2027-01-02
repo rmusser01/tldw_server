@@ -91,11 +91,21 @@ def _open_source(source: str, stop: threading.Event | None = None) -> Iterator[A
 
 def _json_document(source: str, stop: threading.Event | None = None) -> Any:
     """JSON envelopes require the complete document. Cap these separately from record streams."""
+    if stop and stop.is_set():
+        return []
+    chunks = bytearray()
     with _open_source(source, stop) as raw:
-        data = raw.read(_MAX_JSON_BYTES + 1)
-    if len(data) > _MAX_JSON_BYTES:
-        raise ValueError("Benchmark JSON exceeds 64 MiB. Use JSONL for larger datasets.")
-    return json.loads(data)
+        while not (stop and stop.is_set()):
+            remaining = (_MAX_JSON_BYTES + 1) - len(chunks)
+            chunk = raw.read(min(65536, remaining))
+            if not chunk:
+                break
+            chunks.extend(chunk)
+            if len(chunks) > _MAX_JSON_BYTES:
+                raise ValueError("Benchmark JSON exceeds 64 MiB. Use JSONL for larger datasets.")
+    if stop and stop.is_set():
+        return []
+    return json.loads(chunks)
 
 
 def _lines(stream: io.TextIOWrapper, stop: threading.Event | None) -> Iterator[str]:
@@ -120,7 +130,7 @@ class DatasetLoader:
         if data_format == "json":
             data = _json_document(source, stop)
             if isinstance(data, dict):
-                for key in ("data", "items", "questions", "examples", "samples", "dataset"):
+                for key in ("data", "eval_data", "items", "questions", "examples", "samples", "dataset"):
                     if isinstance(data.get(key), list):
                         data = data[key]
                         break
