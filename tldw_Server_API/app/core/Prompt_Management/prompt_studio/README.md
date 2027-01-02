@@ -197,6 +197,10 @@ optimization_result = await engine.optimize(
 print(f"Improvement: {optimization_result['improvement']*100:.1f}%")
 ```
 
+### Generated prompt versions
+
+MIPRO, Bootstrap, MCTS, iterative refinement and genetic optimization derive legacy text candidates from the evaluated prompt. Sibling candidates have distinct version numbers and share their actual parent. They keep its signature, few-shot examples and module settings. A text optimizer cannot edit a structured block definition, so it rejects that candidate before writing a version. This does not change the held-out Bootstrap workflow.
+
 ### Comparing optimizer scores
 
 Each selected test case has equal weight. A failed evaluation contributes zero to the comparison. A returned or persisted optimization with failed cases lists their prompt IDs, test case IDs and failure categories in `final_metrics.evaluation_failures`. Hyperparameter trials include their one-based trial number. Strict provider-backed jobs still propagate provider errors.

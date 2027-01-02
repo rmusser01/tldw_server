@@ -11,6 +11,9 @@ from typing import Any, Optional
 import numpy as np
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.prompt_versions import (
+    reject_structured_text_optimization,
+)
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
 from tldw_Server_API.app.core.Logging.log_context import log_context
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
@@ -52,19 +55,6 @@ class OptimizationStrategy(str, Enum):
     GRID_SEARCH = "grid_search"  # Grid search
     RANDOM_SEARCH = "random_search"  # Random search
 
-
-def _next_variant_version(cursor, project_id: int, variant_name: str, base_version: Any) -> int:
-    cursor.execute(
-        """
-            SELECT COALESCE(MAX(version_number), 0)
-            FROM prompt_studio_prompts
-            WHERE project_id = ? AND name = ?
-        """,
-        (project_id, variant_name),
-    )
-    row = cursor.fetchone()
-    existing_max = int(row[0] or 0) if row else 0
-    return max(existing_max, int(base_version or 0)) + 1
 
 ########################################################################################################################
 # MIPRO Optimizer
@@ -115,6 +105,8 @@ class MIPROOptimizer:
         """
         with log_context(ps_component="opt_engine", strategy="mipro", prompt_id=initial_prompt_id, optimization_id=getattr(self, "optimization_id", None)):
             logger.info("Starting MIPRO optimization for prompt {}", initial_prompt_id)
+
+        reject_structured_text_optimization(self.db, initial_prompt_id)
 
         # Initialize
         current_prompt_id = initial_prompt_id
@@ -459,30 +451,8 @@ Follow these examples for consistency."""
     async def _create_prompt_variant(self, base_prompt_id: int,
                                     new_instruction: str) -> int:
         """Create a new prompt variant with updated instruction."""
-        # Get base prompt
-        prompt = self._get_prompt(base_prompt_id)
-
-        # Create new prompt variant: update system_prompt (instructions), preserve user_prompt
-        with self.db.transaction() as conn:
-            cursor = conn.cursor()
-            variant_name = f"{prompt['name']} (Optimized)"
-            version_number = _next_variant_version(
-                cursor,
-                int(prompt["project_id"]),
-                variant_name,
-                prompt.get("version_number"),
-            )
-
-            candidate = self.db.create_prompt(
-                prompt["project_id"],
-                variant_name,
-                signature_id=prompt.get("signature_id"),
-                system_prompt=new_instruction,
-                user_prompt=prompt.get("user_prompt"),
-                version_number=version_number,
-                parent_version_id=base_prompt_id,
-            )
-        return candidate["id"]
+        candidate = self.db.create_optimizer_variant(base_prompt_id, "Optimized", system_prompt=new_instruction)
+        return int(candidate["id"])
 
     async def _check_convergence(self, history: list[dict[str, Any]]) -> bool:
         """Check if optimization has converged."""
@@ -497,15 +467,7 @@ Follow these examples for consistency."""
 
     def _get_prompt(self, prompt_id: int) -> dict[str, Any]:
         """Get prompt from database."""
-        with self.db.transaction() as conn:
-            cursor = conn.cursor()
-
-            cursor.execute("SELECT * FROM prompt_studio_prompts WHERE id = ?", (prompt_id,))
-            row = cursor.fetchone()
-
-            if row:
-                return self.db._row_to_dict(cursor, row)
-        return {}
+        return self.db.get_prompt(prompt_id) or {}
 
 ########################################################################################################################
 # Bootstrap Optimizer
@@ -547,6 +509,8 @@ class BootstrapOptimizer:
         """
         with log_context(ps_component="opt_engine", strategy="bootstrap", prompt_id=prompt_id, optimization_id=getattr(self, "optimization_id", None)):
             logger.info("Starting Bootstrap optimization for prompt {}", prompt_id)
+
+        reject_structured_text_optimization(self.db, prompt_id)
 
         # Run initial evaluation to get examples
         test_runs = []
@@ -716,14 +680,9 @@ class BootstrapOptimizer:
     async def _create_prompt_with_examples(self, base_prompt_id: int,
                                           examples: list[dict[str, Any]]) -> int:
         """Create new prompt with few-shot examples."""
-        with self.db.transaction() as conn:
-            cursor = conn.cursor()
-
-            # Get base prompt
-            cursor.execute("SELECT * FROM prompt_studio_prompts WHERE id = ?", (base_prompt_id,))
-            row = cursor.fetchone()
-            prompt = self.db._row_to_dict(cursor, row)
-
+        prompt = self.db.get_prompt_version_snapshot(base_prompt_id)
+        new_user_prompt = prompt.get("user_prompt")
+        if examples:
             # Build examples text
             examples_text = "Here are some examples:\n\n"
             for i, example in enumerate(examples, 1):
@@ -732,27 +691,10 @@ class BootstrapOptimizer:
                 examples_text += f"Output: {json.dumps(example.get('actual_output', {}), indent=2)}\n\n"
 
             # Add examples to user prompt (preserve system_prompt)
-            base_user_prompt = prompt.get("user_prompt") or ""
-            new_user_prompt = f"{examples_text}{base_user_prompt}"
+            new_user_prompt = f"{examples_text}{new_user_prompt or ''}"
 
-            # Create new prompt
-            variant_name = f"{prompt['name']} (Bootstrap)"
-            version_number = _next_variant_version(
-                cursor,
-                int(prompt["project_id"]),
-                variant_name,
-                prompt.get("version_number"),
-            )
-            candidate = self.db.create_prompt(
-                prompt["project_id"],
-                variant_name,
-                signature_id=prompt.get("signature_id"),
-                system_prompt=prompt.get("system_prompt"),
-                user_prompt=new_user_prompt,
-                version_number=version_number,
-                parent_version_id=base_prompt_id,
-            )
-        return candidate["id"]
+        candidate = self.db.create_optimizer_variant(base_prompt_id, "Bootstrap", user_prompt=new_user_prompt)
+        return int(candidate["id"])
 
 ########################################################################################################################
 # Main Optimization Engine

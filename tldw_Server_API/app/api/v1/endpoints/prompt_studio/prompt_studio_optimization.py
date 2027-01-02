@@ -935,6 +935,11 @@ async def create_optimization_simple(
         opt = data["optimization"]
         return {"id": data["job_id"], "optimization_id": opt["id"], "status": opt["status"],
                 "held_out": opt["final_metrics"]["held_out"]}
+    if prompt_row.get("prompt_format") == "structured":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Text optimizers cannot edit structured prompt definitions",
+        )
     max_iters = combined_config.get("max_iterations", 10)
     optimization_record = db.create_optimization(
         project_id=project_id,
@@ -1167,6 +1172,8 @@ async def create_optimization(
             raise
         except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS as _e:  # pragma: no cover - safety
             raise HTTPException(status_code=400, detail=str(_e)) from _e
+        if optimizer_type != "bootstrap" and prompt_row.get("prompt_format") == "structured":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Text optimizers cannot edit structured prompt definitions")
 
         optimization_record = db.create_optimization(
             project_id=project_id,

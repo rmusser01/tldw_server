@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -30,6 +31,20 @@ _INSERT_VERSION_SQL = """
 """
 
 _SELECT_LIVE_PROMPT_SQL = "SELECT * FROM prompt_studio_prompts WHERE id = ? AND deleted = FALSE LIMIT 1"
+
+
+def reject_structured_text_optimization(db: Any, prompt_id: int) -> None:
+    """Fail fast before billable LLM calls when a text optimizer receives a structured prompt."""
+    snapshot = getattr(db, "get_prompt_version_snapshot", None)
+    getter = snapshot if callable(snapshot) else getattr(db, "get_prompt", None)
+    if not callable(getter):
+        return
+    try:
+        prompt = getter(prompt_id)
+    except InputError:
+        return
+    if isinstance(prompt, Mapping) and prompt.get("prompt_format") == "structured":
+        raise InputError("Text optimizers cannot edit structured prompt definitions")
 
 
 class _SourceVersionChanged(ConflictError):
@@ -205,6 +220,7 @@ class PromptVersionsRepository:
         modules_config: Any | None = None,
         client_id: str | None = None,
         allow_historical_parent: bool = False,
+        optimizer_label: str | None = None,
         frozen_signature: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not change_description:
@@ -214,6 +230,8 @@ class PromptVersionsRepository:
         def _create() -> dict[str, Any]:
             with db._write_lock, db.transaction() as conn:
                 current = self._load_live_prompt(conn, prompt_id, expected_version=expected_version)
+                if optimizer_label is not None and current.get("prompt_format") == "structured":
+                    raise InputError("Text optimizers cannot edit structured prompt definitions")
                 if frozen_signature is not None:
                     # The measured version must keep rendering the admitted contract
                     # even if the shared source signature changes during the run.
@@ -239,14 +257,25 @@ class PromptVersionsRepository:
                     user_prompt=user_prompt,
                     current_prompt=current,
                 )
-                version = (
-                    self._next_history_version(conn, current["project_id"], name or current["name"])
-                    if allow_historical_parent else int(current["version_number"]) + 1
-                )
+                target_name = name if name is not None else current["name"]
+                version = int(current["version_number"]) + 1
+                if optimizer_label is not None:
+                    # Siblings and multi-step descendants share one bounded version sequence
+                    # while parent_id still records the exact evaluated parent.
+                    suffix = f" ({optimizer_label})"
+                    base_name = (
+                        current["name"][: -len(suffix)]
+                        if current["name"].endswith(suffix) and len(current["name"]) > len(suffix)
+                        else current["name"]
+                    )
+                    target_name = f"{base_name[: 255 - len(suffix)]}{suffix}"
+                    version = max(version, self._next_history_version(conn, current["project_id"], target_name))
+                elif allow_historical_parent:
+                    version = self._next_history_version(conn, current["project_id"], target_name)
                 return self._insert(
                     conn,
                     source=current,
-                    name=name,
+                    name=target_name,
                     version=version,
                     fields=fields,
                     few_shot_examples=(

@@ -11,6 +11,9 @@ from typing import Any, Optional, TypedDict
 import numpy as np
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.prompt_versions import (
+    reject_structured_text_optimization,
+)
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Logging.log_context import log_context
@@ -268,6 +271,7 @@ class IterativeRefinementOptimizer:
             self.optimization_id = optimization_id
         with log_context(ps_component="opt_strategies", strategy="iterative", prompt_id=prompt_id, optimization_id=getattr(self, "optimization_id", None)):
             logger.info("Starting iterative refinement for prompt {}", prompt_id)
+            reject_structured_text_optimization(self.db, prompt_id)
 
             current_prompt_id = prompt_id
             iteration_history: list[_Refinement] = []
@@ -459,16 +463,8 @@ Suggest specific refinements to fix these errors:"""
         base_system = prompt.get("system_prompt") or ""
         new_system = (base_system + ("\n\n" if base_system and refinement else "") + (refinement or "")).strip()
 
-        candidate = self.db.create_prompt(
-            prompt["project_id"],
-            f"{prompt['name']} (Refined)",
-            signature_id=prompt.get("signature_id"),
-            system_prompt=new_system,
-            user_prompt=prompt.get("user_prompt"),
-            version_number=(prompt.get("version_number") or 0) + 1,
-            parent_version_id=base_prompt_id,
-        )
-        return candidate["id"]
+        candidate = self.db.create_optimizer_variant(base_prompt_id, "Refined", system_prompt=new_system)
+        return int(candidate["id"])
 
     async def _evaluate_prompt(self, prompt_id: int, test_case_ids: list[int],
                               model_config: dict[str, Any],
@@ -500,15 +496,7 @@ Suggest specific refinements to fix these errors:"""
 
     def _get_prompt(self, prompt_id: int) -> dict[str, Any]:
         """Get prompt from database."""
-        conn = self.db.get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("SELECT * FROM prompt_studio_prompts WHERE id = ?", (prompt_id,))
-        row = cursor.fetchone()
-
-        if row:
-            return self.db._row_to_dict(cursor, row)
-        return {}
+        return self.db.get_prompt(prompt_id) or {}
 
 ########################################################################################################################
 # Genetic Algorithm Optimizer
@@ -545,6 +533,7 @@ class GeneticOptimizer:
             Optimization results
         """
         logger.info(f"Starting genetic optimization for prompt {prompt_id}")
+        reject_structured_text_optimization(self.db, prompt_id)
 
         # Initialize population
         population = await self._initialize_population(prompt_id, population_size)
@@ -777,20 +766,17 @@ Mutated user prompt:"""
     async def _individual_to_prompt(self, individual: dict[str, Any],
                                    base_prompt_id: Optional[int]) -> int:
         """Convert individual to prompt in database."""
-        conn = self.db.get_connection()
-        cursor = conn.cursor()
-
-        # Get project ID if base prompt provided
-        project_id = 1  # Default
-        if base_prompt_id:
-            cursor.execute(
-                "SELECT project_id FROM prompt_studio_prompts WHERE id = ?",
-                (base_prompt_id,)
+        if base_prompt_id is not None:
+            candidate = self.db.create_optimizer_variant(
+                base_prompt_id,
+                "Genetic",
+                system_prompt=individual.get("system_prompt"),
+                user_prompt=individual.get("user_prompt"),
             )
-            row = cursor.fetchone()
-            if row:
-                project_id = row[0]
+            return int(candidate["id"])
 
+        # Preserve the legacy standalone path for individuals with no source.
+        project_id = 1
         # Build a unique name to avoid UNIQUE(project_id, name, version_number) collisions
         # when creating many temporary prompts during optimization/evaluation.
         # Keep a readable base name while guaranteeing uniqueness.
@@ -808,12 +794,4 @@ Mutated user prompt:"""
 
     def _get_prompt(self, prompt_id: int) -> dict[str, Any]:
         """Get prompt from database."""
-        conn = self.db.get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("SELECT * FROM prompt_studio_prompts WHERE id = ?", (prompt_id,))
-        row = cursor.fetchone()
-
-        if row:
-            return self.db._row_to_dict(cursor, row)
-        return {}
+        return self.db.get_prompt(prompt_id) or {}

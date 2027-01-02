@@ -58,6 +58,7 @@ from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.bootst
     BootstrapLease,
     summary_metrics,
 )
+from tldw_Server_API.app.core.DB_Management.Prompts_DB import InputError
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, raise_detached_error
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -672,6 +673,12 @@ def _bounded_optimization_error(exc: BaseException, *, operation: str = "Optimiz
             "Prompt Studio job store temporarily unavailable",
             retryable=True,
             failure_code="job_store_unavailable",
+        )
+    if isinstance(exc, InputError):
+        return PromptStudioJobError(
+            f"{operation} input is invalid",
+            retryable=False,
+            failure_code="invalid_input",
         )
     if isinstance(exc, (ChatConfigurationError, ValueError)):
         return PromptStudioJobError(
