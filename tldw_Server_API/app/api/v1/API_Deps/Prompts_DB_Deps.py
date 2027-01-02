@@ -2,6 +2,7 @@
 #
 # Imports
 import asyncio
+import sqlite3
 import uuid as _uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -52,7 +53,12 @@ MAX_CACHED_PROMPTS_DB_INSTANCES = settings.get("MAX_CACHED_PROMPTS_DB_INSTANCES"
 # These mappings are owned by the event loop. Only published instances enter the
 # bounded LRU. One independent task owns each construction through publication.
 _initializations: dict[tuple[int, str], asyncio.Task[None]] = {}
-_readers: dict[int, set[asyncio.Event]] = {}
+_readers: dict[int, tuple[PromptsDatabase, set[asyncio.Event]]] = {}
+_deferred_retirements: dict[int, tuple[tuple[int, str], PromptsDatabase, str]] = {}
+_fallback_close_tasks: set[asyncio.Task[None]] = set()
+_active_retirement_tasks: set[asyncio.Task[None]] = set()
+_closing_depth = 0
+_CLOSE_ERRORS = (DatabaseError, sqlite3.Error, OSError, RuntimeError, ValueError, TypeError)
 _pending_close_queue: asyncio.Queue[tuple[tuple[int, str], PromptsDatabase, str] | None] | None = None
 _pending_close_stopping = False
 _pending_close_loop: asyncio.AbstractEventLoop | None = None
@@ -80,28 +86,40 @@ def _borrow_for_request(request: Request, database: PromptsDatabase) -> None:
     """Keep the awaitable dependency usable by direct callers and nested dependencies."""
     # Both Depends and direct calls inside a route share FastAPI's request exit
     # stack, which outlives streaming and any background response work.
-    stack = getattr(request, "scope", {}).get("fastapi_inner_astack")
+    scope = getattr(request, "scope", None)
+    stack = scope.get("fastapi_inner_astack") if isinstance(scope, dict) else None
     if stack is None:
         return
     key = id(database)
-    readers = _readers.setdefault(key, set())
+    entry = _readers.get(key)
+    if entry is None:
+        readers: set[asyncio.Event] = set()
+        _readers[key] = (database, readers)
+    else:
+        readers = entry[1]
     done = asyncio.Event()
     readers.add(done)
 
     def release() -> None:
-        readers.remove(done)
+        readers.discard(done)
+        pending: tuple[tuple[int, str], PromptsDatabase, str] | None = None
         if not readers:
-            del _readers[key]
+            _readers.pop(key, None)
+            pending = _deferred_retirements.pop(key, None)
         done.set()
+        if pending is not None:
+            _enqueue_unborrowed_close(pending[0], pending[1], reason=pending[2])
 
     stack.callback(release)
 
 
 async def _wait_for_readers(database: PromptsDatabase) -> None:
     """Once removed from the cache the instance cannot acquire new borrowers."""
-    readers = _readers.get(id(database))
-    if readers:
-        await asyncio.gather(*(done.wait() for done in readers))
+    entry = _readers.get(id(database))
+    if entry is not None:
+        _, readers = entry
+        if readers:
+            await asyncio.gather(*(done.wait() for done in list(readers)))
 
 
 def _close_handles(database: PromptsDatabase) -> None:
@@ -125,21 +143,46 @@ def _close_prompts_db_instance_sync(
             cache_key,
             reason,
         )
-    except (DatabaseError, OSError, RuntimeError, ValueError, TypeError) as exc:
+    except _CLOSE_ERRORS as exc:
         logger.error(
             "Failed to close PromptsDatabase instance",
             error_type=type(exc).__name__,
         )
 
 
-def _enqueue_prompts_db_close(
+def _schedule_off_loop_close(
+    cache_key: tuple[int, str],
+    db_instance: PromptsDatabase,
+    *,
+    reason: str,
+) -> bool:
+    """Schedule an off-thread close on the active loop when possible."""
+    try:
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(
+            asyncio.to_thread(
+                _close_prompts_db_instance_sync,
+                cache_key,
+                db_instance,
+                reason=reason,
+            )
+        )
+    except RuntimeError:
+        return False
+    _fallback_close_tasks.add(task)
+    task.add_done_callback(_fallback_close_tasks.discard)
+    return True
+
+
+def _enqueue_unborrowed_close(
     cache_key: tuple[int, str],
     db_instance: PromptsDatabase,
     *,
     reason: str,
 ) -> None:
     if not _ensure_pending_close_worker() or _pending_close_queue is None:
-        _close_prompts_db_instance_sync(cache_key, db_instance, reason=reason)
+        if not _schedule_off_loop_close(cache_key, db_instance, reason=reason):
+            _close_prompts_db_instance_sync(cache_key, db_instance, reason=reason)
         return
     try:
         _pending_close_queue.put_nowait((cache_key, db_instance, reason))
@@ -148,6 +191,22 @@ def _enqueue_prompts_db_close(
             "Failed to enqueue PromptsDatabase close",
             error_type=type(exc).__name__,
         )
+        _schedule_off_loop_close(cache_key, db_instance, reason=reason)
+
+
+def _enqueue_prompts_db_close(
+    cache_key: tuple[int, str],
+    db_instance: PromptsDatabase,
+    *,
+    reason: str,
+) -> None:
+    key = id(db_instance)
+    if key in _readers:
+        # Defer enqueue until the last borrower exits so long-lived requests do
+        # not head-of-line block unrelated evictions on the FIFO close worker.
+        _deferred_retirements[key] = (cache_key, db_instance, reason)
+        return
+    _enqueue_unborrowed_close(cache_key, db_instance, reason=reason)
 
 
 async def _process_pending_closes() -> None:
@@ -169,7 +228,7 @@ async def _process_pending_closes() -> None:
             )
         except asyncio.CancelledError:
             raise
-        except (DatabaseError, OSError, RuntimeError, ValueError, TypeError) as exc:
+        except _CLOSE_ERRORS as exc:
             logger.error(
                 "Failed to process pending PromptsDatabase close",
                 error_type=type(exc).__name__,
@@ -182,15 +241,15 @@ def _ensure_pending_close_worker() -> bool:
     global _pending_close_loop, _pending_close_queue, _pending_close_task
     if _pending_close_stopping:
         return False
-    if _pending_close_task is not None and not _pending_close_task.done():
-        return True
-    if _pending_close_task is not None and _pending_close_task.done():
-        _pending_close_task = None
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         # No running event loop yet; worker will be started on first async entry.
         return False
+    if _pending_close_task is not None and not _pending_close_task.done() and _pending_close_loop is loop:
+        return True
+    if _pending_close_task is not None and (_pending_close_task.done() or _pending_close_loop is not loop):
+        _pending_close_task = None
     if _pending_close_queue is None or _pending_close_loop is not loop:
         _pending_close_queue = asyncio.Queue()
         _pending_close_loop = loop
@@ -228,6 +287,8 @@ async def stop_prompts_pending_close_worker(*, expected_task: asyncio.Task | Non
         await asyncio.shield(task)
     else:
         _release_close_worker(task)
+    if _fallback_close_tasks:
+        await asyncio.gather(*(asyncio.shield(t) for t in list(_fallback_close_tasks)), return_exceptions=True)
 
 
 def _release_close_worker(task: asyncio.Task | None) -> None:
@@ -289,7 +350,15 @@ async def _initialize_database(cache_key: tuple[int, str]) -> None:
     user_id, salt = cache_key
     try:
         database, _ = await asyncio.to_thread(_create_prompts_db_instance, user_id, salt or None, SERVER_CLIENT_ID)
+        if _user_db_instances.closing or _pending_close_stopping:
+            await asyncio.to_thread(_close_handles, database)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Prompts DB shutting down",
+            )
         _user_db_instances[cache_key] = database
+    except HTTPException:
+        raise
     except (DatabaseError, SchemaError, InputError, ConflictError) as e:
         logger.error(
             "Failed to initialize PromptsDatabase",
@@ -400,20 +469,51 @@ async def try_get_prompts_db_for_user(
 
 async def close_all_cached_prompts_db_instances() -> None:
     """Finish owned constructors, detach the cache, then close after borrowers exit."""
+    global _closing_depth
+    _closing_depth += 1
     _user_db_instances.closing = True
     try:
         if _initializations:
-            await asyncio.gather(*(asyncio.shield(task) for task in _initializations.values()), return_exceptions=True)
-        # LRUCache.clear may call popitem and schedule duplicate closes.
+            await asyncio.gather(*(asyncio.shield(task) for task in list(_initializations.values())), return_exceptions=True)
+        # Detach synchronously before awaiting so overlapping shutdown calls cannot
+        # race on pop(key) and LRUCache.clear cannot schedule duplicate evictions.
+        detached: list[PromptsDatabase] = []
+        seen_ids: set[int] = set()
         for key in list(_user_db_instances):
-            db_instance = _user_db_instances.pop(key)
+            db_instance = _user_db_instances.pop(key, None)
+            if db_instance is not None and id(db_instance) not in seen_ids:
+                seen_ids.add(id(db_instance))
+                detached.append(db_instance)
+        for pending_id in list(_deferred_retirements):
+            pending = _deferred_retirements.pop(pending_id, None)
+            if pending is not None and id(pending[1]) not in seen_ids:
+                seen_ids.add(id(pending[1]))
+                detached.append(pending[1])
+
+        async def _retire(db_instance: PromptsDatabase) -> None:
             try:
                 await _wait_for_readers(db_instance)
                 await asyncio.to_thread(_close_handles, db_instance)
-            except (DatabaseError, OSError, RuntimeError, ValueError, TypeError) as exc:
+            except _CLOSE_ERRORS as exc:
                 logger.error(
                     "Failed to close cached PromptsDatabase instance",
                     error_type=type(exc).__name__,
                 )
+
+        if detached:
+            for db_instance in detached:
+                rt = asyncio.create_task(_retire(db_instance))
+                _active_retirement_tasks.add(rt)
+                rt.add_done_callback(_active_retirement_tasks.discard)
+        if _active_retirement_tasks:
+            await asyncio.gather(
+                *(asyncio.shield(t) for t in list(_active_retirement_tasks)),
+                return_exceptions=True,
+            )
+        if _fallback_close_tasks:
+            await asyncio.gather(*(asyncio.shield(task) for task in list(_fallback_close_tasks)), return_exceptions=True)
     finally:
-        _user_db_instances.closing = False
+        _closing_depth -= 1
+        if _closing_depth <= 0:
+            _closing_depth = 0
+            _user_db_instances.closing = False
