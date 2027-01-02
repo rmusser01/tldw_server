@@ -308,14 +308,19 @@ async def run_query_classification(rcfg: RagRunConfig, state: "PipelineState") -
             up.logger.warning(f"Query reformulation failed: {_ref_exc!r}")
 
 
-def _strict_environment() -> bool:
-    """Check the deployment-wide guardrail floor."""
+def strict_guardrails_enabled() -> bool:
+    """Return whether RAG_GUARDRAILS_STRICT is explicitly enabled in the environment."""
     import os
 
     with contextlib.suppress(TypeError, ValueError):
-        return up._shared_is_production_like_env() or up._shared_is_truthy(
-            os.getenv("RAG_GUARDRAILS_STRICT", "false")
-        )
+        return bool(up._shared_is_truthy(os.getenv("RAG_GUARDRAILS_STRICT", "false")))
+    return False
+
+
+def _strict_environment() -> bool:
+    """Check the deployment-wide guardrail floor."""
+    with contextlib.suppress(TypeError, ValueError):
+        return up._shared_is_production_like_env() or strict_guardrails_enabled()
     return False
 
 

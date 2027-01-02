@@ -196,7 +196,7 @@ class StreamClaims:
             "failure_code": code,
         }
 
-    async def run_pending(self) -> None:
+    async def run_pending(self, *, claims_max_cap: int | None = 5) -> None:
         try:
             with (
                 claims_llm_scope(self.provider_config),
@@ -216,7 +216,11 @@ class StreamClaims:
                             claim_verifier=self.options.get("claim_verifier") or "hybrid",
                             claims_top_k=self.options.get("claims_top_k") or 3,
                             claims_conf_threshold=self.options.get("claims_conf_threshold", 0.75),
-                            claims_max=min(5, self.options.get("claims_max") or 10),
+                            claims_max=(
+                                min(claims_max_cap, self.options.get("claims_max") or 10)
+                                if claims_max_cap is not None
+                                else (self.options.get("claims_max") or 20)
+                            ),
                             claims_concurrency=self.options.get("claims_concurrency") or 8,
                             nli_model=self.options.get("nli_model"),
                             job_context=self.job,
