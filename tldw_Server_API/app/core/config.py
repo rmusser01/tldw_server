@@ -3754,6 +3754,7 @@ def _load_media_processing(parser: configparser.ConfigParser) -> dict[str, int |
     bounds = {f"max_{kind}_file_size_mb": default for kind, default in limits.items()}
     bounds.update(
         {
+            "max_video_inputs": 100,
             "max_archive_internal_files": 100,
             "max_archive_uncompressed_size_mb": 200,
             "max_archive_nesting_depth": 2,

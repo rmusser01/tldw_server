@@ -3005,6 +3005,51 @@ def _document_worker_error(
     }
 
 
+async def _expand_media_urls_or_raise(
+    *,
+    media_type: str,
+    url_list: list[str],
+    uploaded_count: int,
+    admit_after_duplicate_check: Callable[[], Awaitable[None]] | None,
+    record_upload_bytes: Callable[[], Awaitable[None]],
+) -> tuple[list[str], Callable[[], Awaitable[None]] | None]:
+    """Enforce video input ceilings and expand playlist/shortcut URLs before batch processing."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import (
+        MAX_VIDEO_INPUTS,
+        VideoInputLimitError,
+        parse_and_expand_urls,
+        youtube_playlist_id,
+    )
+
+    if media_type == "video" and not url_list:
+        if uploaded_count > MAX_VIDEO_INPUTS:
+            raise HTTPException(status_code=HTTP_413_TOO_LARGE, detail=str(VideoInputLimitError()))
+        return url_list, admit_after_duplicate_check
+    if not url_list or media_type not in ("video", "audio"):
+        return url_list, admit_after_duplicate_check
+
+    try:
+        from yt_dlp.utils import YoutubeDLError as _YoutubeDLError
+    except ImportError:
+        _YoutubeDLError = RuntimeError
+
+    # A playlist must be fetched before its individual items can be matched.
+    if admit_after_duplicate_check is not None and any(youtube_playlist_id(url) for url in url_list):
+        await admit_after_duplicate_check()
+        await record_upload_bytes()
+        admit_after_duplicate_check = None
+    try:
+        expanded_urls = await asyncio.to_thread(parse_and_expand_urls, url_list, reserved_inputs=uploaded_count)
+        if expanded_urls != url_list:
+            logger.info("Expanded playlist and shortcut URLs into {} concrete entries.", len(expanded_urls))
+        return expanded_urls, admit_after_duplicate_check
+    except VideoInputLimitError as exc:
+        raise HTTPException(status_code=HTTP_413_TOO_LARGE, detail=str(exc)) from exc
+    except (*_PERSISTENCE_NONCRITICAL_EXCEPTIONS, _YoutubeDLError) as expand_err:
+        logger.warning("Playlist discovery failed during /media/add ({}): {}", type(expand_err).__name__, expand_err)
+        raise HTTPException(status_code=502, detail="Playlist discovery failed.") from expand_err
+
+
 async def add_media_orchestrate(
     background_tasks: BackgroundTasks,
     form_data: Any,
@@ -3286,31 +3331,13 @@ async def add_media_orchestrate(
 
             # --- 5. Prepare Inputs and Options ---
             uploaded_file_paths = [str(pf["path"]) for pf in saved_files_info]
-            url_list = form_data.urls or []
-            if url_list and form_data.media_type in ["video", "audio"]:
-                from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import (
-                    parse_and_expand_urls,
-                    youtube_playlist_id,
-                )
-
-                # A playlist must be fetched before its individual items can be matched.
-                if admit_after_duplicate_check is not None and any(youtube_playlist_id(url) for url in url_list):
-                    await admit_after_duplicate_check()
-                    await record_upload_bytes()
-                    admit_after_duplicate_check = None
-                try:
-                    expanded_urls = parse_and_expand_urls(url_list)
-                    if expanded_urls != url_list:
-                        logger.info(
-                            "Expanded playlist and shortcut URLs into {} concrete entries.",
-                            len(expanded_urls),
-                        )
-                    url_list = expanded_urls
-                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as expand_err:
-                    logger.warning(
-                        "Failed to expand playlist URLs; continuing with originals: {}",
-                        expand_err,
-                    )
+            url_list, admit_after_duplicate_check = await _expand_media_urls_or_raise(
+                media_type=form_data.media_type,
+                url_list=form_data.urls or [],
+                uploaded_count=len(uploaded_file_paths),
+                admit_after_duplicate_check=admit_after_duplicate_check,
+                record_upload_bytes=record_upload_bytes,
+            )
             all_valid_input_sources = url_list + uploaded_file_paths
 
             # Check if any valid sources remain after potential save errors
@@ -4767,6 +4794,12 @@ async def process_batch_media(
             raise ValueError(f"Invalid media type '{media_type}' for batch processing.")
 
     except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as call_e:
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import (
+            VideoInputLimitError,
+        )
+
+        if isinstance(call_e, VideoInputLimitError):
+            raise
         logger.error(
             "Error calling external batch processor for {}: {}",
             media_type,

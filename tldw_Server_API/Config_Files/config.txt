@@ -184,6 +184,8 @@ processing_choice = cuda
 max_audio_file_size_mb = 1024
 max_pdf_file_size_mb = 1024
 max_video_file_size_mb = 1024
+# Maximum raw positions across uploads, direct video inputs and playlist entries per request.
+max_video_inputs = 100
 max_epub_file_size_mb = 1024
 max_document_file_size_mb = 1024
 max_email_file_size_mb = 50
