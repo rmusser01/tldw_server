@@ -145,6 +145,7 @@ def _validate_saved_upload(
             validator,
             original_filename=original_filename,
             media_type_key_override=media_key_override,
+            preserve_original=True,
         )
 
 
@@ -171,10 +172,6 @@ async def save_uploaded_files(
     """
     Save uploaded files to a temporary directory, validating them via FileValidator.
 
-    This is a direct extraction of the previous endpoint-local upload helper.
-    The signature and return contract are preserved so callers (including tests
-    that exercise the helper via the media endpoints module) continue to work.
-
     Args:
         files: List of FastAPI `UploadFile`-like objects.
         temp_dir: Temporary directory where files will be written.
@@ -186,7 +183,8 @@ async def save_uploaded_files(
 
     Returns:
         processed_files: List of dicts for successfully saved files:
-            `{"path": Path, "original_filename": str, "input_ref": str}`.
+            "path" is the processing path. Each item also has "original_filename" and
+            "input_ref", plus "original_path" only when sanitization created a separate file.
         file_handling_errors: List of dicts for failures:
             `{"original_filename": str, "input_ref": str, "status": "Error", "error": str}`.
     """
@@ -555,16 +553,13 @@ async def save_uploaded_files(
                     local_file_path.unlink(missing_ok=True)
                 continue
 
-            file_size = local_file_path.stat().st_size
-            logger.info("Uploaded file saved (bytes={})", file_size)
-
-            processed_files.append(
-                {
-                    "path": local_file_path,
-                    "original_filename": original_filename,
-                    "input_ref": input_ref,
-                }
-            )
+            validated_path = getattr(validation_result, "file_path", None)
+            working_path = validated_path if isinstance(validated_path, Path) else local_file_path
+            saved = {"path": working_path, "original_filename": original_filename, "input_ref": input_ref}
+            if working_path != local_file_path:
+                saved["original_path"] = local_file_path
+            processed_files.append(saved)
+            logger.info("Uploaded file saved (bytes={})", written)
 
         except Exception as e:
             logger.error("Upload processing failed (error_type={})", exception_type_for_log(e))
