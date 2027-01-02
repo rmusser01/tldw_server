@@ -1098,6 +1098,34 @@ def _build_column_records(columns: Sequence[dict[str, Any]]) -> list[dict[str, A
     ]
 
 
+def _validate_claim_reservation(
+    job: dict[str, Any],
+    payload: dict[str, Any],
+    table_row: dict[str, Any],
+) -> tuple[dict[str, str], str | None, int | None]:
+    """Validate and bind the table's generation reservation before worker claim."""
+    try:
+        reservation = reservation_for_job(job, payload, bind_attempt=True)
+        existing_reservation = table_row.get("generation_job_json")
+        claim_version: int | None = None
+        if existing_reservation is None and job.get("idempotency_key"):
+            raise ValueError("missing_generation_reservation")
+        if existing_reservation is not None:
+            current = read_generation_reservation(existing_reservation)
+            if payload.get("regenerate"):
+                if table_row["status"] == "ready":
+                    raise ValueError("generation_content_edited")
+                # Fence edits before the first claim. Replacement leases are already
+                # fenced by the attempt and may race their predecessor's error marker.
+                if "uuid" not in current:
+                    claim_version = table_row["version"]
+            if any(reservation[key] != value for key, value in current.items() if key != "attempt"):
+                raise ValueError("generation_superseded")
+        return reservation, existing_reservation, claim_version
+    except (ValueError, TypeError, KeyError) as exc:
+        raise DataTablesJobError("generation_superseded", retryable=False) from exc
+
+
 @owns_chacha_checkouts
 async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
     """Stage a table result; only exact Jobs completion authorizes publication."""
@@ -1142,20 +1170,13 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
             raise DataTablesJobError("unsupported_publication_protocol", retryable=False)
         if payload.get("table_uuid") and payload["table_uuid"] != table_row["uuid"]:
             raise DataTablesJobError("data_table_identity_changed", retryable=False)
-        try:
-            reservation = reservation_for_job(job, payload, bind_attempt=True)
-            existing_reservation = table_row.get("generation_job_json")
-            if existing_reservation is None and job.get("idempotency_key"):
-                raise ValueError("missing_generation_reservation")
-            if existing_reservation is not None:
-                current = read_generation_reservation(existing_reservation)
-                if any(reservation[key] != value for key, value in current.items() if key != "attempt"):
-                    raise ValueError("generation_superseded")
-        except (ValueError, TypeError, KeyError) as exc:
-            raise DataTablesJobError("generation_superseded", retryable=False) from exc
+        reservation, existing_reservation, claim_version = _validate_claim_reservation(job, payload, table_row)
         upgraded = {
-            **payload, PROTOCOL_KEY: 1, "table_uuid": table_row["uuid"],
-            "user_id": user_id, "generation_key": reservation["key"],
+            **payload,
+            PROTOCOL_KEY: 1,
+            "table_uuid": table_row["uuid"],
+            "user_id": user_id,
+            "generation_key": reservation["key"],
         }
         if not jm.replace_job_payload(
             job_id, payload=upgraded, expected_uuid=job["uuid"], expected_domain=DATA_TABLES_DOMAIN,
@@ -1210,6 +1231,8 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
             status="running",
             generation_job=reservation,
             expected_generation_job=existing_reservation,
+            expected_version=claim_version,
+            disallowed_statuses=("ready",) if payload.get("regenerate") else None,
             last_error=None,
             generation_model=model or table_row.get("generation_model"),
             prompt=prompt,

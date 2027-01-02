@@ -250,6 +250,7 @@ def update_data_table(
     generation_job: Any = _DATA_TABLES_UNSET,
     expected_generation_job: Any = _DATA_TABLES_UNSET,
     expected_version: int | None = None,
+    disallowed_statuses: tuple[str, ...] | None = None,
 ) -> dict[str, Any] | None:
     """Update data table metadata and return the updated row."""
     owner_filter = self._resolve_data_tables_owner(owner_user_id)
@@ -302,7 +303,7 @@ def update_data_table(
         params.append(owner_filter)
     # Keep the returned version under the UPDATE's row lock.
     with self.transaction() as conn:
-        if expected_generation_job is not _DATA_TABLES_UNSET or expected_version is not None:
+        if expected_generation_job is not _DATA_TABLES_UNSET or expected_version is not None or disallowed_statuses:
             locked_sql = "SELECT * FROM data_tables WHERE id = ? AND client_id = ? AND deleted = 0"
             if self.backend_type == BackendType.POSTGRESQL:
                 locked_sql += " FOR UPDATE"
@@ -312,6 +313,8 @@ def update_data_table(
             if expected_generation_job is not _DATA_TABLES_UNSET and current.get("generation_job_json") != expected_generation_job:
                 return None
             if expected_version is not None and current["version"] != expected_version:
+                return None
+            if disallowed_statuses and current.get("status") in disallowed_statuses:
                 return None
         self._execute_with_connection(conn, sql, tuple(params))
         read_sql = "SELECT * FROM data_tables WHERE id = ?"

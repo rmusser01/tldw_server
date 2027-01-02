@@ -4,14 +4,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-
-from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.core.Data_Tables import jobs_worker, publication
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("healthy_no_override_tts_credential_snapshot")]
 
@@ -639,7 +638,10 @@ async def test_worker_refuses_a_foreign_or_malformed_generation_reservation_with
         assert _s03_content(db, job["payload"]["table_id"]) == original  # nosec B101 # saved cells intact.
 
 
-def test_fast_worker_completion_is_not_overwritten_by_the_admission_ack(monkeypatch, tmp_path, data_tables_app_factory):
+@pytest.mark.parametrize("lose_ack", [False, True])
+def test_fast_worker_completion_is_not_overwritten_by_the_admission_ack(
+    monkeypatch, tmp_path, data_tables_app_factory, lose_ack
+):
     from concurrent.futures import ThreadPoolExecutor
 
     with _s03_publication_case(monkeypatch, tmp_path, data_tables_app_factory) as case:
@@ -663,14 +665,212 @@ def test_fast_worker_completion_is_not_overwritten_by_the_admission_ack(monkeypa
 
             with ThreadPoolExecutor(max_workers=1) as pool:
                 pool.submit(finish).result(timeout=15)
+            if lose_ack:
+                raise RuntimeError("lost acknowledgement")
             return admitted
 
         monkeypatch.setattr(JobManager, "create_job", complete_before_ack)
-        with TestClient(app) as client:
-            response = client.post(f"/api/v1/data-tables/{job['payload']['table_uuid']}/regenerate", json={})
+        url = f"/api/v1/data-tables/{job['payload']['table_uuid']}/regenerate"
+        headers = {"Idempotency-Key": "complete-now"}
+        with TestClient(app, raise_server_exceptions=False) as client:
+            response = client.post(url, headers=headers, json={})
         assert response.status_code == 202, response.text  # nosec B101 # admission itself succeeded.
         assert response.json()["table"]["status"] == "ready"  # nosec B101 # queued ACK cannot replace ready state.
         assert db.get_data_table(job["payload"]["table_id"])["status"] == "ready"  # nosec B101 # canonical state ready.
+        saved = db.get_data_table(job["payload"]["table_id"])
+        content = _s03_content(db, saved["id"])
+        assert "Replacement" in content["rows"][0]["row_json"]  # nosec B101
+        if lose_ack:
+            monkeypatch.setenv("JOBS_ARCHIVE_BEFORE_DELETE", "1")
+            assert jm.prune_jobs(statuses=["completed"], older_than_days=0, domain="data_tables") == 1  # nosec B101
+        with TestClient(app) as client:
+            retry = client.post(url + "?wait_for_completion=true", headers=headers, json={})
+        assert retry.status_code == 200, retry.text  # nosec B101
+        assert db.get_data_table(saved["id"]) == saved  # nosec B101
+        assert _s03_content(db, saved["id"]) == content  # nosec B101
+
+
+@pytest.mark.parametrize("phase", ["media", "jobs", "response"])
+def test_regeneration_retries_reconcile_the_same_admission(monkeypatch, tmp_path, data_tables_app_factory, phase):
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+    with _s03_publication_case(monkeypatch, tmp_path, data_tables_app_factory) as case:
+        db, jm, seed, app, original = case
+        table_id = seed["payload"]["table_id"]
+        url = f"/api/v1/data-tables/{seed['payload']['table_uuid']}/regenerate"
+        headers = {"Idempotency-Key": "extract-again"}
+        body = {"prompt": "New prompt", "max_rows": 3}
+        attempted = []
+        create = JobManager.create_job
+
+        def enqueue(manager, **kwargs):
+            attempted.append(kwargs["idempotency_key"])
+            if phase == "jobs" and len(attempted) == 1:
+                raise RuntimeError("queue offline")
+            return create(manager, **kwargs)
+
+        def fail(media, *args, **kwargs):
+            raise DatabaseError("storage unavailable")
+
+        monkeypatch.setattr(JobManager, "create_job", enqueue)
+        with TestClient(app, raise_server_exceptions=False) as client:
+            with monkeypatch.context() as fault:
+                if phase == "media":
+                    fault.setattr(MediaDatabase, "update_data_table", fail)
+                if phase == "response":
+                    fault.setattr(MediaDatabase, "get_data_table_counts", fail)
+                failed = client.post(url, headers=headers, json=body)
+            assert failed.status_code == (503 if phase == "jobs" else 500)  # nosec B101
+            after_failure = db.get_data_table(table_id)
+            if phase == "jobs":
+                assert after_failure["status"] == "failed"  # nosec B101
+            if phase == "media":
+                assert not attempted  # nosec B101
+            assert _s03_content(db, table_id) == original  # nosec B101
+            retry = client.post(url, headers=headers, json=body)
+            assert retry.status_code == 202, retry.text  # nosec B101
+            admitted = db.get_data_table(table_id)
+            assert admitted["status"] == "queued"  # nosec B101
+            if phase == "response":
+                assert admitted == after_failure  # nosec B101
+            mismatch = client.post(url, headers=headers, json={"prompt": "A different request"})
+            assert mismatch.status_code == 409  # nosec B101
+            assert db.get_data_table(table_id) == admitted  # nosec B101
+        assert len(set(attempted)) == 1  # nosec B101
+        acquired = jm.acquire_next_job(domain="data_tables", queue="default", worker_id="only", lease_seconds=60)
+        assert acquired["uuid"] == retry.json()["job_uuid"]  # nosec B101
+        assert jm.acquire_next_job(domain="data_tables", queue="default", worker_id="extra", lease_seconds=60) is None  # nosec B101
+
+
+def test_regeneration_reconciles_a_lost_media_commit_acknowledgement(monkeypatch, tmp_path, data_tables_app_factory):
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+    with _s03_publication_case(monkeypatch, tmp_path, data_tables_app_factory) as case:
+        db, jm, seed, app, original = case
+        url = f"/api/v1/data-tables/{seed['payload']['table_uuid']}/regenerate"
+        headers = {"Idempotency-Key": "media-commit"}
+        update = MediaDatabase.update_data_table
+
+        def lose_media_ack(media, *args, **kwargs):
+            update(media, *args, **kwargs)
+            raise DatabaseError("acknowledgement lost")
+
+        with TestClient(app) as client:
+            with monkeypatch.context() as fault:
+                fault.setattr(MediaDatabase, "update_data_table", lose_media_ack)
+                admitted = client.post(url, headers=headers, json={})
+            assert admitted.status_code == 202, admitted.text  # nosec B101
+            retry = client.post(url, headers=headers, json={})
+            assert retry.json()["job_uuid"] == admitted.json()["job_uuid"]  # nosec B101
+        job = jm.acquire_next_job(domain="data_tables", queue="default", worker_id="new", lease_seconds=60)
+        assert job["uuid"] == admitted.json()["job_uuid"]  # nosec B101
+        assert _s03_content(db, seed["payload"]["table_id"]) == original  # nosec B101
+
+
+@pytest.mark.parametrize("committed", [True, False])
+@pytest.mark.parametrize("edit_after_failure", [True, False])
+def test_regeneration_reconciles_unknown_admission_without_overwriting_edits(
+    monkeypatch, tmp_path, data_tables_app_factory, committed, edit_after_failure
+):
+    from tldw_Server_API.app.core.exceptions import DataTablesJobError
+
+    with _s03_publication_case(monkeypatch, tmp_path, data_tables_app_factory) as case:
+        db, jm, seed, app, _original = case
+        table_id = seed["payload"]["table_id"]
+        url = f"/api/v1/data-tables/{seed['payload']['table_uuid']}"
+        headers = {"Idempotency-Key": "uncertain"}
+        create = JobManager.create_job
+        admitted = []
+
+        def unavailable(manager, **kwargs):
+            raise RuntimeError("lookup unavailable")
+
+        def lose_ack(manager, **kwargs):
+            if committed:
+                admitted.append(create(manager, **kwargs))
+            fault.setattr(JobManager, "get_job_or_archived_by_idempotency_key", unavailable)
+            raise RuntimeError("admission outcome unknown")
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            with monkeypatch.context() as fault:
+                fault.setattr(JobManager, "create_job", lose_ack)
+                failed = client.post(url + "/regenerate", headers=headers, json={})
+            assert failed.status_code == 503  # nosec B101
+            assert db.get_data_table(table_id)["status"] == "queued"  # nosec B101
+            if not edit_after_failure:
+                retry = client.post(url + "/regenerate", headers=headers, json={})
+                assert retry.status_code == 202, retry.text  # nosec B101
+                job = jm.acquire_next_job(domain="data_tables", queue="default", worker_id="late", lease_seconds=60)
+                assert job["uuid"] == retry.json()["job_uuid"]  # nosec B101
+                if committed:
+                    assert job["uuid"] == admitted[0]["uuid"]  # nosec B101
+                return
+            edit = client.put(
+                url + "/content",
+                json={
+                    "columns": [{"name": "User", "column_id": "user", "type": "text"}],
+                    "rows": [{"user": "Keep me"}],
+                },
+            )
+            assert edit.status_code == 200, edit.text  # nosec B101
+            saved = db.get_data_table(table_id)
+            content = _s03_content(db, table_id)
+            retry = client.post(url + "/regenerate", headers=headers, json={})
+            assert retry.status_code == (202 if committed else 409), retry.text  # nosec B101
+            if committed:
+                assert retry.json()["job_uuid"] == admitted[0]["uuid"]  # nosec B101
+                job = jm.acquire_next_job(domain="data_tables", queue="default", worker_id="late", lease_seconds=60)
+                with pytest.raises(DataTablesJobError):
+                    asyncio.run(jobs_worker._handle_job(job, jm))
+            assert db.get_data_table(table_id) == saved  # nosec B101
+            assert _s03_content(db, table_id) == content  # nosec B101
+
+
+def test_regeneration_replay_cannot_reclaim_a_superseded_table(monkeypatch, tmp_path, data_tables_app_factory):
+    with _s03_publication_case(monkeypatch, tmp_path, data_tables_app_factory) as case:
+        db, _jm, seed, app, _original = case
+        url = f"/api/v1/data-tables/{seed['payload']['table_uuid']}/regenerate"
+        headers = {"Idempotency-Key": "previous"}
+        with TestClient(app) as client:
+            first = client.post(url, headers=headers, json={})
+            assert first.status_code == 202  # nosec B101
+            with monkeypatch.context() as changed_queue:
+                changed_queue.setenv("DATA_TABLES_JOBS_QUEUE", "other")
+                retry = client.post(url, headers=headers, json={})
+            assert retry.json()["job_uuid"] == first.json()["job_uuid"]  # nosec B101
+            newer = client.post(url, json={})
+            assert newer.status_code == 202, newer.text  # nosec B101
+            assert newer.json()["job_uuid"] != first.json()["job_uuid"]  # nosec B101
+            saved = db.get_data_table(seed["payload"]["table_id"])
+            stale = client.post(url, headers=headers, json={})
+            assert stale.status_code == 409  # nosec B101
+            assert db.get_data_table(saved["id"]) == saved  # nosec B101
+
+
+def test_regeneration_stale_reservation_cannot_supersede_newer_request(monkeypatch, tmp_path, data_tables_app_factory):
+    with _s03_publication_case(monkeypatch, tmp_path, data_tables_app_factory) as case:
+        db, jm, seed, app, _original = case
+        url = f"/api/v1/data-tables/{seed['payload']['table_uuid']}/regenerate"
+        table_id = seed["payload"]["table_id"]
+        update = MediaDatabase.update_data_table
+        newer = []
+
+        def race(media, *args, **kwargs):
+            if kwargs.get("prompt") == "Stale":
+                with TestClient(app) as client:
+                    response = client.post(url, json={"prompt": "Newer"})
+                assert response.status_code == 202  # nosec B101
+                newer.append(db.get_data_table(table_id))
+            return update(media, *args, **kwargs)
+
+        monkeypatch.setattr(MediaDatabase, "update_data_table", race)
+        with TestClient(app) as client:
+            response = client.post(url, json={"prompt": "Stale"})
+        assert response.status_code == 409  # nosec B101
+        assert db.get_data_table(table_id) == newer[0]  # nosec B101
+        job = jm.acquire_next_job(domain="data_tables", queue="default", worker_id="new", lease_seconds=60)
+        assert job["payload"]["prompt"] == "Newer"  # nosec B101
+        assert jm.acquire_next_job(domain="data_tables", queue="default", worker_id="extra", lease_seconds=60) is None  # nosec B101
 
 
 @pytest.mark.asyncio
@@ -986,3 +1186,50 @@ async def test_regeneration_enforces_real_provider_policy_before_dispatch(
             assert calls == [("allowed-model", None)]  # nosec B101 -- exact allowed default/explicit keyless dispatch.
             assert db.get_data_table(table_id)["status"] == "ready"  # nosec B101 -- actual callback publication.
             assert list(json.loads(db.list_data_table_rows(table_id)[0]["row_json"]).values()) == ["Replacement"]  # nosec B101 -- real saved replacement.
+
+
+@pytest.mark.asyncio
+async def test_replacement_lease_does_not_overwrite_concurrent_content_edit(
+    monkeypatch, tmp_path, data_tables_app_factory
+):
+    from tldw_Server_API.app.core.exceptions import DataTablesJobError
+
+    with _s03_publication_case(monkeypatch, tmp_path, data_tables_app_factory) as case:
+        db, jm, old, app, _original = case
+        table_id = old["payload"]["table_id"]
+        table_uuid = old["payload"]["table_uuid"]
+        # Bind first attempt to the reservation so a replacement lease sees "uuid" in current
+        # and therefore leaves claim_version=None on its transition to status="running".
+        first_reservation = jobs_worker.reservation_for_job(old, old["payload"], bind_attempt=True)
+        db.update_data_table(table_id, status="queued", generation_job=first_reservation)
+        assert jm.release_job(old["id"], worker_id=old["worker_id"], lease_id=old["lease_id"], enforce=True)  # nosec B101
+        replacement = jm.acquire_next_job(
+            domain="data_tables", queue="default", worker_id="replacement-lease", lease_seconds=60
+        )
+        assert replacement["uuid"] == old["uuid"] and replacement["lease_id"] != old["lease_id"]  # nosec B101
+
+        real_update = MediaDatabase.update_data_table
+        edited_snapshot: list[tuple[dict[str, object], dict[str, object]]] = []
+
+        def race_put_content(media, tid, **kwargs):
+            if kwargs.get("status") == "running" and not edited_snapshot:
+                with TestClient(app) as client:
+                    resp = client.put(
+                        f"/api/v1/data-tables/{table_uuid}/content",
+                        json={
+                            "columns": [{"name": "User", "column_id": "user", "type": "text"}],
+                            "rows": [{"user": "Edited concurrently"}],
+                        },
+                    )
+                assert resp.status_code == 200, resp.text  # nosec B101
+                edited_snapshot.append((db.get_data_table(table_id), _s03_content(db, table_id)))
+            return real_update(media, tid, **kwargs)
+
+        monkeypatch.setattr(MediaDatabase, "update_data_table", race_put_content)
+        with pytest.raises(DataTablesJobError, match="generation_state_changed"):
+            await jobs_worker._handle_job(replacement, jm)
+        assert len(edited_snapshot) == 1  # nosec B101
+        saved_table, saved_content = edited_snapshot[0]
+        assert saved_table["status"] == "ready"  # nosec B101
+        assert db.get_data_table(table_id) == saved_table  # nosec B101
+        assert _s03_content(db, table_id) == saved_content  # nosec B101

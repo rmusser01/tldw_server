@@ -39,11 +39,12 @@ def public_generation_result(job: dict[str, Any], publication_status: str | None
     return public
 
 
-def read_generation_reservation(raw: str) -> dict[str, str]:
+def read_generation_reservation(raw: str, *, include_pending: bool = False) -> dict[str, str]:
     """Validate the private durable lookup identity before accessing Jobs."""
     value = json.loads(raw)
     if not isinstance(value, dict) or set(value) not in (
         {"key", "owner", "queue"},
+        {"key", "owner", "queue", "request_hash", "reserved_version"},
         {"key", "owner", "queue", "uuid"},
         {"key", "owner", "queue", "uuid", "attempt"},
     ):
@@ -57,6 +58,16 @@ def read_generation_reservation(raw: str) -> dict[str, str]:
         len(value["attempt"]) != 64 or any(c not in "0123456789abcdef" for c in value["attempt"])
     ):
         raise ValueError("invalid_generation_attempt")
+    if "request_hash" in value:
+        digest = value["request_hash"]
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("invalid_regeneration_request")
+        version = int(value["reserved_version"])
+        if version < 1 or str(version) != value["reserved_version"]:
+            raise ValueError("invalid_regeneration_version")
+        # The worker replaces these retry guards with its exact lease identity.
+        if not include_pending:
+            del value["request_hash"], value["reserved_version"]
     return value
 
 
