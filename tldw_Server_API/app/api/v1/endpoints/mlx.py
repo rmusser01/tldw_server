@@ -47,7 +47,8 @@ def _normalize_model_path(value: Any) -> str | None:
     summary="Load or swap the active MLX model",
     dependencies=[Depends(check_rate_limit), Depends(RequireRole("admin"))],
 )
-async def load_mlx_model(
+# Sync handler runs in FastAPI's worker pool so model load and warmup stay off the event loop.
+def load_mlx_model(
     payload: MLXLoadRequest = Body(default_factory=MLXLoadRequest),
     registry: MLXSessionRegistry = Depends(_resolve_mlx_registry),
 ) -> dict[str, Any]:
