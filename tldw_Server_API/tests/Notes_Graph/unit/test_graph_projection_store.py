@@ -155,7 +155,7 @@ def test_postgres_scalar_projection_reads_use_mapping_columns() -> None:
         client_id = "owner-1"
 
         @staticmethod
-        def execute_query(query: str, _params: tuple[object, ...] = ()) -> _Cursor:
+        def execute_query(query: str, _params: tuple[object, ...] = (), *, read_only: bool = False) -> _Cursor:
             if "dirty_count" in query:
                 return _Cursor({"dirty_count": 3})
             if "FROM note_graph_revisions" in query:
@@ -201,9 +201,9 @@ def test_orphan_query_plan_uses_endpoint_indexes_without_relationship_scans(
     captured: list[tuple[str, tuple[object, ...]]] = []
     original_execute = graph_db.execute_query
 
-    def execute(query: str, params: tuple[object, ...] = ()):
+    def execute(query: str, params: tuple[object, ...] = (), **options):
         captured.append((query, params))
-        return original_execute(query, params)
+        return original_execute(query, params, **options)
 
     monkeypatch.setattr(graph_db, "execute_query", execute)
     assert graph_db.note_graph_projection_store.list_orphan_note_ids(

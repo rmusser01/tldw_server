@@ -2,9 +2,11 @@ import { bgRequest } from "@/services/background-proxy"
 import { buildQuery } from "../client-utils"
 import { appendPathQuery } from "../path-utils"
 import type { ScopedRequestOptions } from "../TldwApiClient"
+import { createServicePromptScopeChangedError } from "../request-scope-change"
 import { requestScopeFields } from "./service-prompts"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 import type { OffsetPaginationMeta } from "@/services/response-envelope"
+import { vectorIndexCommandSchema, type VectorIndexCommand } from "@/types/workspace"
 import type {
   SkillBulkDeleteItem,
   SkillBulkDeleteResponse,
@@ -24,7 +26,9 @@ import type {
   WorkspaceAssistantDefaults,
   WorkspaceAssistantKind,
   WorkspacePersonaMemoryMode,
-  WorkspaceSourceReviewState
+  WorkspaceSourceReviewState,
+  WorkspaceVectorIndex,
+  WorkspaceVectorSummary
 } from "@/types/workspace"
 import type {
   WorkspaceSourceSavedViewInvalidReason,
@@ -162,6 +166,7 @@ export interface WorkspaceListApiResponse {
 }
 
 export interface WorkspaceSourceApiResponse {
+  vector_index?: WorkspaceVectorIndex | null
   id: string
   workspace_id: string
   media_id: number
@@ -213,6 +218,7 @@ export interface WorkspaceSourceJobStatus {
 }
 
 export interface WorkspaceSourceStatusApiResponse {
+  vector_index?: WorkspaceVectorIndex | null
   id: string
   workspace_id: string
   media_id: number | null
@@ -236,7 +242,14 @@ export interface WorkspaceSourceStatusApiResponse {
   updated_at: string | null
 }
 
+export interface WorkspaceVectorCommandResult {
+  outcome: "accepted" | "replayed" | "checked"
+  job_uuid: string | null
+  source: WorkspaceSourceStatusApiResponse
+}
+
 export interface WorkspaceSourceStatusSummary {
+  vector_search?: WorkspaceVectorSummary | null
   total: number
   selected: number
   queryable: number
@@ -418,6 +431,9 @@ export interface WorkspaceSourcePreviewSummary {
 }
 
 export interface WorkspaceContextSource extends WorkspaceSourceApiResponse {
+  next_action?: string | null
+  retry_eligible?: boolean
+  stale?: boolean
   state: WorkspaceSourceLifecycleState
   status_reason: string
   readiness: WorkspaceSourceReadiness
@@ -921,6 +937,14 @@ const workspacePath = (workspaceId: string, suffix = ""): AllowedPath =>
     "workspaceId"
   )}${suffix}` as AllowedPath
 
+const workspaceStatusScopeFields = (options?: ScopedRequestOptions) => {
+  const fields = requestScopeFields(options?.requestScope)
+  if (fields.servicePromptConfig) {
+    fields.servicePromptConfig = { ...fields.servicePromptConfig, preserveServerBase: true }
+  }
+  return { ...fields, abortSignal: options?.signal }
+}
+
 const trimmedOptionalString = (value: string | undefined): string | undefined => {
   if (typeof value !== "string") {
     return undefined
@@ -1054,7 +1078,7 @@ export const normalizeWorkspaceApiResponse = (
   )
 })
 
-const serializeWorkspacePatchRequest = (
+export const serializeWorkspacePatchRequest = (
   data: WorkspacePatchRequest
 ): WorkspacePatchRequest => {
   const body: WorkspacePatchRequest = { ...data }
@@ -1779,20 +1803,59 @@ export const workspaceApiMethods = {
   },
 
   async getWorkspaceSourcesStatus(
-    workspaceId: string
+    workspaceId: string,
+    options?: ScopedRequestOptions
   ): Promise<WorkspaceSourceStatusListResponse> {
     return await bgRequest<WorkspaceSourceStatusListResponse>({
       path: workspacePath(workspaceId, "/sources/status"),
-      method: "GET"
+      method: "GET",
+      ...workspaceStatusScopeFields(options)
+    })
+  },
+
+  async submitWorkspaceVectorCommand(
+    workspaceId: string,
+    sourceId: string,
+    command: VectorIndexCommand,
+    expectedUserId: string | number,
+    options?: ScopedRequestOptions
+  ): Promise<WorkspaceVectorCommandResult> {
+    if (typeof expectedUserId === "string" ? !expectedUserId.trim() : !Number.isSafeInteger(expectedUserId)) {
+      throw new Error("Workspace vector commands require an expected user")
+    }
+    if (options?.requestScope && String(options.requestScope.userId) !== String(expectedUserId)) {
+      throw createServicePromptScopeChangedError()
+    }
+    const encodedSourceId = encodeWorkspacePathSegment(sourceId, "sourceId")
+    return await bgRequest<WorkspaceVectorCommandResult>({
+      path: workspacePath(workspaceId, `/sources/${encodedSourceId}/vector-index`),
+      method: "POST",
+      ...workspaceStatusScopeFields(options),
+      headers: {
+        "Content-Type": "application/json",
+        "X-TLDW-Expected-User-ID": String(expectedUserId)
+      },
+      body: vectorIndexCommandSchema.parse(command)
+    })
+  },
+
+  /** Indexing uses the ingest Jobs domain, whose cancel route checks the job's owner. */
+  async cancelWorkspaceVectorJob(jobId: number, options?: ScopedRequestOptions): Promise<void> {
+    await bgRequest<unknown>({
+      path: `/api/v1/media/ingest/jobs/${encodeURIComponent(String(jobId))}`,
+      method: "DELETE",
+      ...workspaceStatusScopeFields(options)
     })
   },
 
   async getWorkspaceCapabilities(
-    workspaceId: string
+    workspaceId: string,
+    options?: ScopedRequestOptions
   ): Promise<WorkspaceCapabilitiesResponse> {
     return await bgRequest<WorkspaceCapabilitiesResponse>({
       path: workspacePath(workspaceId, "/capabilities"),
-      method: "GET"
+      method: "GET",
+      ...workspaceStatusScopeFields(options)
     })
   },
 
@@ -1803,8 +1866,7 @@ export const workspaceApiMethods = {
     return await bgRequest<WorkspaceContextResponse>({
       path: workspacePath(workspaceId, "/context"),
       method: "GET",
-      ...requestScopeFields(options?.requestScope),
-      abortSignal: options?.signal
+      ...workspaceStatusScopeFields(options)
     })
   },
 

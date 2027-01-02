@@ -189,7 +189,7 @@ class StorageSession:
                 system = cache.get(identifier)
                 if system is not None and system is not previous:
                     self.sdk = system
-                    self._stop = lambda: _stop_system(system, identifier, cache)
+                    self._stop = lambda: _stop_partial_system(system, identifier, cache)
 
 
 def _stop_client(client) -> None:
@@ -199,6 +199,20 @@ def _stop_client(client) -> None:
         close()
         return
     _stop_system(client._system, client._identifier, type(client)._identifier_to_system)
+
+
+def _stop_partial_system(system, identifier, cache) -> None:
+    """Stop a system whose start failed, for example on a full or read-only disk.
+
+    RustBindingsAPI.stop() deletes its native runtime and fails if the constructor raised. Then there is
+    no runtime to stop, and quarantining the store would lock its owner out until this process restarts.
+    """
+    from chromadb.api.rust import RustBindingsAPI
+
+    for component in system._instances.values():
+        if isinstance(component, RustBindingsAPI) and not hasattr(component, "bindings"):
+            component.bindings = None
+    _stop_system(system, identifier, cache)
 
 
 def _stop_system(system, identifier, cache) -> None:

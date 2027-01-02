@@ -15,6 +15,7 @@ from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_use
 from tldw_Server_API.app.api.v1.endpoints import workspaces as workspaces_endpoint
 from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import WORKSPACES_READ_RATE_LIMIT
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Workspaces import vector_status
 from tldw_Server_API.app.core.Workspaces.job_status import (
     list_recent_workspace_source_ingest_jobs,
 )
@@ -203,7 +204,8 @@ def test_workspace_sources_status_reports_readiness_and_missing_media(
         "selected": 3,
         "queryable": 1,
         "partially_queryable": 1,
-        "processing": 1,
+        "processing": 0,
+        "vector_search": None,
         "failed": 0,
         "missing": 1,
     }
@@ -222,8 +224,12 @@ def test_workspace_sources_status_reports_readiness_and_missing_media(
     assert sources["src-indexing"]["state"] == "partially_queryable"
     assert sources["src-indexing"]["readiness"]["fts_ready"] is True
     assert sources["src-indexing"]["readiness"]["vector_ready"] is False
-    assert sources["src-indexing"]["status_reason"] == "vector_index_pending"
-    assert sources["src-indexing"]["next_action"] == "vector_indexing_pending"
+    assert sources["src-indexing"]["readiness"]["citation_ready"] is True
+    assert sources["src-indexing"]["job"] is None
+    assert sources["src-indexing"]["progress_percent"] is None
+    assert all(source["vector_index"] is None for source in sources.values())
+    assert sources["src-indexing"]["status_reason"] == "text_ready"
+    assert sources["src-indexing"]["next_action"] == "ask_grounded_questions"
     assert sources["src-indexing"]["retry_eligible"] is False
     assert sources["src-indexing"]["stale"] is False
 
@@ -235,10 +241,15 @@ def test_workspace_sources_status_reports_readiness_and_missing_media(
 
 
 @pytest.mark.integration
-def test_workspace_source_status_treats_vector_ready_media_as_queryable_when_chunking_marker_is_stale(
+@pytest.mark.parametrize("indexing", [False, True])
+def test_workspace_source_status_requires_proof_only_when_indexing_is_enabled(
     workspace_status_app,
     tmp_path,
+    monkeypatch,
+    indexing,
 ):
+    """An embedded source stays ready for everyone who never enables workspace indexing."""
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", str(indexing))
     db = CharactersRAGDB(db_path=str(tmp_path / "stale-chunking.db"), client_id="user-1")
     db.workspace_store.upsert_workspace("ws-stale", "Stale Chunking")
     db.workspace_store.add_workspace_source(
@@ -273,9 +284,87 @@ def test_workspace_source_status_treats_vector_ready_media_as_queryable_when_chu
 
     assert response.status_code == 200, response.text
     source = response.json()["sources"][0]
-    assert source["state"] == "queryable"
-    assert source["status_reason"] == "source_queryable"
-    assert source["readiness"]["vector_ready"] is True
+    assert source["state"] == ("partially_queryable" if indexing else "queryable")
+    assert source["status_reason"] == ("chunking_pending" if indexing else "source_queryable")
+    assert source["readiness"]["fts_ready"] is True
+    assert source["readiness"]["vector_ready"] is not indexing
+    assert bool(source["vector_index"]) is indexing
+    assert bool(response.json()["summary"]["vector_search"]) is indexing
+    assert response.json()["summary"]["processing"] == 0
+
+
+@pytest.mark.unit
+def test_disabled_indexing_keeps_a_ready_source_ready_during_another_ingest(monkeypatch) -> None:
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", "false")
+    result = build_source_status_projection(
+        workspace_id="ws", sources=[{"id": "s", "workspace_id": "ws", "media_id": 7}],
+        media_db=_MediaStatusDB({7: {"content": "text", "vector_processing": 1}}),
+        jobs=[{"id": 1, "job_type": "media_ingest_item", "status": "processing", "payload": {"media_id": 7},
+               "progress_percent": 10}],
+    )
+    [source] = result["sources"]
+    assert (source["state"], source["stale"], source["progress_percent"]) == ("queryable", True, 100.0)
+    assert source["job"]["id"] == 1
+    assert result["summary"]["processing"] == 0
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("indexing", [False, True])
+@pytest.mark.parametrize("job_status", ["failed", "cancelled", "quarantined"])
+@pytest.mark.parametrize("vector_processing,chunking_status", [
+    (0, "completed"), (0, "pending"), (0, "embeddings_error: x"), (-1, "completed"), (1, "completed"), (1, "embeddings_error: x"),
+])
+def test_failed_ingest_of_a_source_with_text(
+    monkeypatch, indexing, job_status, vector_processing, chunking_status
+) -> None:
+    """Without workspace indexing a failed import shows as failed and can be retried."""
+    from tldw_Server_API.app.core.Workspaces.status_projection import (
+        build_source_status_projection,
+        build_workspace_capability_projection,
+    )
+
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", str(indexing))
+    result = build_source_status_projection(
+        workspace_id="ws", sources=[{"id": "s", "workspace_id": "ws", "media_id": 7}],
+        media_db=_MediaStatusDB({7: {
+            "content": "text", "version": 2, "vector_processing": vector_processing, "chunking_status": chunking_status,
+        }}),
+        jobs=[{"id": 1, "job_type": "media_ingest_item", "status": job_status, "payload": {"media_id": 7},
+               "progress_percent": 10, "error_message": "Import failed."}],
+    )
+    [source] = result["sources"]
+    assert source["job"]["id"] == 1
+    if indexing:
+        assert (source["state"], source["retry_eligible"]) == ("partially_queryable", False)
+        assert source["readiness"]["fts_ready"]
+        assert result["summary"]["failed"] == 0
+        return
+    # The values below are origin/dev's.
+    assert {key: source[key] for key in (
+        "state", "status_reason", "retry_eligible", "next_action", "progress_percent", "progress_message",
+        "catalog_item_version", "stale",
+    )} == {
+        "state": "failed", "status_reason": "job_failed", "retry_eligible": True,
+        "next_action": "retry_ingestion_or_readd_source", "progress_percent": 10.0,
+        "progress_message": "Import failed.", "catalog_item_version": None, "stale": False,
+    }
+    assert not any(source["readiness"].values())
+    assert (result["summary"]["failed"], result["summary"]["partially_queryable"]) == (1, 0)
+    capabilities = build_workspace_capability_projection(workspace={"id": "ws"}, status_projection=result)
+    assert capabilities["allowed_actions"]["ask_grounded_questions"]["reason_code"] == "no_queryable_sources"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("indexing", [False, True])
+def test_ingest_reports_the_same_readiness_as_the_status_page(monkeypatch, indexing) -> None:
+    from tldw_Server_API.app.core.Workspaces.status_projection import derive_workspace_source_media_status
+
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", str(indexing))
+    status = derive_workspace_source_media_status({"content": "text", "vector_processing": 1}, media_id=7)
+    assert status["state"] == ("partially_queryable" if indexing else "queryable")
+    assert status["readiness"]["vector_ready"] is not indexing
 
 
 @pytest.mark.integration
@@ -614,7 +703,7 @@ def test_workspace_sources_status_uses_active_media_ingest_job_progress(
             "domain": "media_ingest",
             "job_type": "media_ingest_item",
             "status": "processing",
-            "payload": {"source": "https://example.test/running"},
+            "payload": {"source": "https://example.test/running", "media_id": 7},
             "result": None,
             "progress_percent": 82.5,
             "progress_message": "vector indexing",
@@ -634,6 +723,63 @@ def test_workspace_sources_status_uses_active_media_ingest_job_progress(
     assert source["progress_percent"] == 82.5
     assert source["job"]["id"] == 42
     assert source["job"]["progress_message"] == "vector indexing"
+
+
+@pytest.mark.unit
+def test_same_url_ingest_does_not_activate_established_source() -> None:
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    url = "https://example.test/running"
+    result = build_source_status_projection(
+        workspace_id="ws",
+        sources=[{"id": "existing", "workspace_id": "ws", "media_id": 7, "url": url}],
+        media_db=_MediaStatusDB({7: {"content": "Existing text"}}),
+        jobs=[{
+            "id": 42, "job_type": "media_ingest_item", "status": "processing",
+            "payload": {"source": url}, "progress_percent": 82.5,
+        }],
+    )
+    source = result["sources"][0]
+    assert source["job"] is None
+    assert source["progress_percent"] is None
+    assert source["status_reason"] == "text_ready"
+    assert result["summary"]["processing"] == 0
+    assert result["active_jobs"] == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("count", [1, 2])
+def test_url_only_ingest_requires_unique_unresolved_source(count: int) -> None:
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    url = "https://example.test/pending"
+    result = build_source_status_projection(
+        workspace_id="ws",
+        sources=[{"id": str(i), "workspace_id": "ws", "media_id": None, "url": url} for i in range(count)],
+        jobs=[{
+            "id": 42, "job_type": "media_ingest_item", "status": "processing",
+            "payload": {"source": url},
+        }],
+    )
+    assert [row["id"] for row in result["sources"] if row["job"]] == (["0"] if count == 1 else [])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("identity, expected", [({}, []), ({"workspace_source_id": "b"}, ["b"])])
+def test_ingest_for_duplicate_media_requires_source_identity(
+    identity: dict[str, str], expected: list[str],
+) -> None:
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    result = build_source_status_projection(
+        workspace_id="ws",
+        sources=[{"id": sid, "workspace_id": "ws", "media_id": 7} for sid in ("a", "b")],
+        jobs=[{
+            "id": 42, "job_type": "media_ingest_item", "status": "processing",
+            "payload": {"media_id": 7, **identity},
+        }],
+    )
+    assert [row["id"] for row in result["sources"] if row["job"]] == expected
 
 
 @pytest.mark.integration
@@ -752,10 +898,12 @@ def test_workspace_sources_status_prefers_extracted_media_over_workspace_lifecyc
     assert response.status_code == 200, response.text
     source = response.json()["sources"][0]
     assert source["state"] == "partially_queryable"
-    assert source["status_reason"] == "vector_index_pending"
+    assert source["status_reason"] == "text_ready"
     assert source["readiness"]["text_extracted"] is True
-    assert source["stale"] is True
-    assert source["next_action"] == "vector_indexing_pending"
+    assert source["stale"] is False
+    assert source["next_action"] == "ask_grounded_questions"
+    assert response.json()["summary"]["processing"] == 1
+    assert source["progress_percent"] == 10
     assert source["job"]["id"] == 84
     assert source["job"]["uuid"] == "job-84"
 
@@ -813,6 +961,80 @@ def test_workspace_sources_status_uses_lightweight_media_status_without_content_
     assert source["state"] == "queryable"
     assert source["readiness"]["text_extracted"] is True
     assert source["readiness"]["vector_ready"] is True
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("indexing", [False, True])
+def test_vector_failure_keeps_text_usable_and_ignores_unrelated_jobs(
+    workspace_status_app, workspace_status_db, monkeypatch, indexing,
+):
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", str(indexing))
+
+    async def unenriched(_principal, _workspace_id, _sources, projection, **_kwargs):
+        return projection
+
+    # Live evidence has its own tests. This one compares the shared projection.
+    monkeypatch.setattr(vector_status, "enrich_vector_status", unenriched)
+    media_db = _MediaStatusDB({1: {"id": 1, "content": "Text", "vector_processing": -1}})
+    jobs = [
+        {"id": i, "job_type": job_type, "status": "processing", "payload": payload}
+        for i, (job_type, payload) in enumerate([
+            ("workspace_source_reindex", {"workspace_id": "ws-status", "media_id": 1}),
+            ("media_ingest_item", {"title": "Ready paper"}),
+            ("workspace_source_ingest", {"workspace_id": "ws-other", "media_id": 1}),
+            ("workspace_source_ingest", {"workspace_id": "ws-status", "source_id": "other", "media_id": 1}),
+            ("workspace_source_ingest", {"workspace_id": "ws-status", "source_id": "src-ready", "media_id": 77}),
+        ], start=1)
+    ]
+    _install_overrides(workspace_status_app, workspace_status_db, media_db, jobs)
+    try:
+        with TestClient(workspace_status_app) as client:
+            response = client.get("/api/v1/workspaces/ws-status/sources/status")
+    finally:
+        _clear_overrides(workspace_status_app)
+    assert response.status_code == 200, response.text
+    source = response.json()["sources"][0]
+    assert source["job"] is None
+    assert (source["vector_index"] or {}).get("activity") == ("failed" if indexing else None)
+    assert source["status_reason"] == "vector_index_failed"
+    assert source["readiness"]["fts_ready"]
+    assert source["retry_eligible"] is not indexing
+    assert source["next_action"] == ("ask_grounded_questions" if indexing else "retry_vector_indexing")
+    assert source["progress_percent"] is None
+    assert response.json()["summary"]["processing"] == 0
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("selected", [None, False, True])
+def test_vector_coverage_respects_selection_and_exact_ingest_identity(
+    selected: bool | None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", "true")
+    sources = [
+        {"id": str(i), "media_id": i, "workspace_id": "ws", "title": "Same"}
+        for i in (1, 2)
+    ]
+    if selected is not None:
+        for source in sources:
+            source["selected"] = selected
+    result = build_source_status_projection(
+        workspace_id="ws",
+        sources=sources,
+        media_db=_MediaStatusDB({1: {"content": "text"}, 2: {"content": "text"}}),
+        jobs=[{
+            "id": 1, "job_type": "media_ingest_item", "status": "queued",
+            "payload": {"workspace_id": "ws", "title": "Same", "media_id": 1},
+        }],
+    )
+    assert [bool(row["job"]) for row in result["sources"]] == [True, False]
+    assert result["summary"]["processing"] == 1
+    assert result["summary"]["vector_search"] == {
+        "availability": "unknown" if selected is False else "not_configured",
+        "selected": 0 if selected is False else 2,
+        "verified": 0,
+    }
 
 
 def test_recent_media_ingest_jobs_filters_to_supported_media_ingest_jobs() -> None:

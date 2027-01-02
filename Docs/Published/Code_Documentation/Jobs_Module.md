@@ -127,7 +127,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - `POST /api/v1/jobs/prune` - delete old terminal jobs (supports `dry_run` and `detail_top_k`)
   - `POST /api/v1/jobs/ttl/sweep` - cancel/fail queued-by-age and processing-by-runtime
     - RBAC special-case: with `JOBS_DOMAIN_SCOPED_RBAC` + `JOBS_RBAC_FORCE` and domain provided, returns `{affected:0}` without `X-Confirm`
-  - `POST /api/v1/jobs/batch/cancel` - cancel queued/processing (scoped)
+  - `POST /api/v1/jobs/batch/cancel` - cancel queued/processing (scoped). `force: true` with a `job_id` instead ends one workspace vector attempt whose lease expired and that no worker can recover; it fails with a possible-charge warning
   - `POST /api/v1/jobs/batch/reschedule` - delay or set-now queued jobs (scoped)
   - `POST /api/v1/jobs/batch/requeue_quarantined` - move quarantined back to queued (scoped)
   - `POST /api/v1/jobs/{job_id}/attachments` - add attachment/log (optionally scoped with `domain` for RBAC/RLS)

@@ -46,6 +46,7 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
     prepared_disposition_fingerprint,
 )
 from tldw_Server_API.app.core.Utils.jobs_errors import JobClaimRolledBack
+from tldw_Server_API.app.core.workspace_vector_contract import JOB_TYPE as VECTOR_JOB_TYPE
 
 from .admission import _read_committed_quota_transaction
 
@@ -83,61 +84,6 @@ _ORDER_CLAUSES = {
     ("DESC", "DESC"): (
         " ORDER BY priority DESC, COALESCE(available_at, created_at) DESC, "
         "id DESC LIMIT 1 FOR UPDATE SKIP LOCKED"
-    ),
-}
-
-_RENEW_SQL_VARIANTS = {
-    (False, False, False): (
-        "UPDATE jobs SET leased_until = "
-        "GREATEST(COALESCE(leased_until, %s), %s + (%s || ' seconds')::interval) "
-        "WHERE id = %s AND status = 'processing' "
-        "RETURNING id, leased_until, progress_percent, progress_message"
-    ),
-    (False, True, False): (
-        "UPDATE jobs SET leased_until = "
-        "GREATEST(COALESCE(leased_until, %s), %s + (%s || ' seconds')::interval), "
-        "progress_percent = %s WHERE id = %s AND status = 'processing' "
-        "RETURNING id, leased_until, progress_percent, progress_message"
-    ),
-    (False, False, True): (
-        "UPDATE jobs SET leased_until = "
-        "GREATEST(COALESCE(leased_until, %s), %s + (%s || ' seconds')::interval), "
-        "progress_message = %s WHERE id = %s AND status = 'processing' "
-        "RETURNING id, leased_until, progress_percent, progress_message"
-    ),
-    (False, True, True): (
-        "UPDATE jobs SET leased_until = "
-        "GREATEST(COALESCE(leased_until, %s), %s + (%s || ' seconds')::interval), "
-        "progress_percent = %s, progress_message = %s "
-        "WHERE id = %s AND status = 'processing' "
-        "RETURNING id, leased_until, progress_percent, progress_message"
-    ),
-    (True, False, False): (
-        "UPDATE jobs SET leased_until = "
-        "GREATEST(COALESCE(leased_until, %s), %s + (%s || ' seconds')::interval) "
-        "WHERE id = %s AND status = 'processing' AND worker_id = %s AND lease_id = %s "
-        "RETURNING id, leased_until, progress_percent, progress_message"
-    ),
-    (True, True, False): (
-        "UPDATE jobs SET leased_until = "
-        "GREATEST(COALESCE(leased_until, %s), %s + (%s || ' seconds')::interval), "
-        "progress_percent = %s "
-        "WHERE id = %s AND status = 'processing' AND worker_id = %s AND lease_id = %s "
-        "RETURNING id, leased_until, progress_percent, progress_message"
-    ),
-    (True, False, True): (
-        "UPDATE jobs SET leased_until = "
-        "GREATEST(COALESCE(leased_until, %s), %s + (%s || ' seconds')::interval), "
-        "progress_message = %s "
-        "WHERE id = %s AND status = 'processing' AND worker_id = %s AND lease_id = %s "
-        "RETURNING id, leased_until, progress_percent, progress_message"
-    ),
-    (True, True, True): (
-        "UPDATE jobs SET leased_until = "
-        "GREATEST(COALESCE(leased_until, %s), %s + (%s || ' seconds')::interval), "
-        "progress_percent = %s, progress_message = %s "
-        "WHERE id = %s AND status = 'processing' AND worker_id = %s AND lease_id = %s "
-        "RETURNING id, leased_until, progress_percent, progress_message"
     ),
 }
 
@@ -228,35 +174,37 @@ def _renew_lease_statement(
 ) -> tuple[str, tuple[Any, ...]]:
     """Build the PostgreSQL statement for one lease renewal attempt."""
 
-    has_percent = command.progress_percent is not None
-    has_message = command.progress_message is not None
-    sql = _RENEW_SQL_VARIANTS[(command.enforce, has_percent, has_message)]
-    params: list[Any] = [now, now, command.seconds]
+    # Only ordinary Jobs use the caller's clock. Vector and enrolled leases
+    # must still be live when the database evaluates the guarded UPDATE.
+    database_deadline = "GREATEST(leased_until, clock_timestamp() + %s * interval '1 second')"
+    sql = "UPDATE jobs SET leased_until = "
+    params: list[Any] = []
     if require_unexpired:
-        sql = "UPDATE jobs SET leased_until = GREATEST(leased_until, clock_timestamp() + %s * interval '1 second')"
-        params = [command.seconds]
-    elif enrollment_column:
-        sql = (
-            "UPDATE jobs SET leased_until = CASE WHEN workflow_capability_version IS NULL THEN "
-            "GREATEST(COALESCE(leased_until, %s), %s + (%s || ' seconds')::interval) "
-            "ELSE GREATEST(leased_until,clock_timestamp()+%s*interval '1 second') END"
-        )
-        params.append(command.seconds)
-    if enrollment_column or require_unexpired:
-        if has_percent:
-            sql += ", progress_percent = %s"
-        if has_message:
-            sql += ", progress_message = %s"
-        sql += " WHERE id = %s AND status = 'processing'"
-        if command.enforce:
-            sql += " AND worker_id = %s AND lease_id = %s"
-    if has_percent:
+        sql += database_deadline
+    else:
+        sql += "CASE WHEN job_type <> %s"
+        if enrollment_column:
+            sql += " AND workflow_capability_version IS NULL"
+        sql += " THEN GREATEST(COALESCE(leased_until, %s), %s + (%s || ' seconds')::interval) ELSE "
+        sql += database_deadline + " END"
+        params.extend((VECTOR_JOB_TYPE, now, now, command.seconds))
+    params.append(command.seconds)
+    if command.progress_percent is not None:
+        sql += ", progress_percent = %s"
         params.append(float(command.progress_percent))
-    if has_message:
+    if command.progress_message is not None:
+        sql += ", progress_message = %s"
         params.append(str(command.progress_message))
+    sql += " WHERE id = %s AND status = 'processing'"
     params.append(command.job_id)
     if command.enforce:
+        sql += " AND worker_id = %s AND lease_id = %s"
         params.extend((command.worker_id, command.lease_id))
+    sql += (
+        " AND (job_type <> %s OR (worker_id = %s AND lease_id = %s AND worker_id <> '' AND lease_id <> '' "
+        "AND leased_until > clock_timestamp()))"
+    )
+    params.extend((VECTOR_JOB_TYPE, command.worker_id, command.lease_id))
     if enrollment_column:
         # clock_timestamp is evaluated at the UPDATE, not transaction start or
         # a precheck that can lose a race with lease expiry.
@@ -268,8 +216,7 @@ def _renew_lease_statement(
         params.extend((command.worker_id, command.lease_id))
     if require_unexpired:
         sql += " AND leased_until > clock_timestamp()"
-    if enrollment_column or require_unexpired:
-        sql += " RETURNING id, leased_until, progress_percent, progress_message"
+    sql += " RETURNING id, leased_until, progress_percent, progress_message"
     return sql, tuple(params)
 
 
@@ -315,13 +262,8 @@ def renew_lease(
                         worker_id=command.worker_id,
                         lease_id=command.lease_id,
                     )
-            elif enrollment_column:
-                # An UPDATE qual can run before waiting for an unchanged locked
-                # tuple. Obtain enrolled authority's lock before checking time.
-                cur.execute(
-                    "SELECT id FROM jobs WHERE id=%s AND workflow_capability_version IS NOT NULL FOR UPDATE",
-                    (command.job_id,),
-                )
+            else:
+                _lock_guarded_renewal(cur, command.job_id, enrollment_column)
             cur.execute(sql, params)
             row = cur.fetchone()
             if row is None:
@@ -336,6 +278,17 @@ def renew_lease(
             if require_unexpired:
                 renewed["lease_deadline_monotonic"] = _observed_lease_deadline(cur, renewed["leased_until"])
             return LifecycleResult.applied(row=renewed)
+
+
+def _lock_guarded_renewal(cur: Any, job_id: int, enrollment_column: bool) -> None:
+    """A volatile UPDATE predicate can otherwise run before a row lock wait."""
+    if enrollment_column:
+        cur.execute(
+            "SELECT id FROM jobs WHERE id=%s AND (job_type=%s OR workflow_capability_version IS NOT NULL) FOR UPDATE",
+            (job_id, VECTOR_JOB_TYPE),
+        )
+    else:
+        cur.execute("SELECT id FROM jobs WHERE id=%s AND job_type=%s FOR UPDATE", (job_id, VECTOR_JOB_TYPE))
 
 
 def renew_leases_batch(
@@ -363,11 +316,7 @@ def renew_leases_batch(
                     lease_id=item.lease_id,
                 )
                 sql, params = _renew_lease_statement(item_command, now=now, enrollment_column=enrollment_column)
-                if enrollment_column:
-                    cur.execute(
-                        "SELECT id FROM jobs WHERE id=%s AND workflow_capability_version IS NOT NULL FOR UPDATE",
-                        (item_command.job_id,),
-                    )
+                _lock_guarded_renewal(cur, item_command.job_id, enrollment_column)
                 cur.execute(sql, params)
                 if cur.fetchone() is not None:
                     applied_count += 1
@@ -394,7 +343,9 @@ def release_job(
             cursor_factory(conn) as cur,
             resource_mutation(cur, postgres=True, where="id=%s", params=(command.job_id,), clock=clock) as mutation,
         ):
-            if not mutation.worker_allowed(command.job_id, command.worker_id, command.lease_id):
+            if mutation.vector_phase(command.job_id) == "dispatched" or not mutation.worker_allowed(
+                command.job_id, command.worker_id, command.lease_id
+            ):
                 return LifecycleResult.no_transition(NoTransitionReason.STALE_LEASE)
             target = mutation.rows.get(command.job_id)
             if target is None:
@@ -480,7 +431,7 @@ def _order_clause(command: AcquireJobCommand) -> str:
     return _ORDER_CLAUSES[(command.priority_direction, tie_direction)]
 
 
-def _candidate_sql(command: AcquireJobCommand) -> tuple[str, list[Any]]:
+def _candidate_sql(command: AcquireJobCommand, vector_deployment_id: str | None = None) -> tuple[str, list[Any]]:
     sql = (
         "SELECT id FROM jobs WHERE domain = %s AND queue = %s "
         "AND status = 'queued' AND (available_at IS NULL OR available_at <= NOW())"
@@ -496,6 +447,11 @@ def _candidate_sql(command: AcquireJobCommand) -> tuple[str, list[Any]]:
     elif command.job_types is not None:
         sql += " AND job_type = ANY(%s)"
         params.append(list(command.job_types))
+    if vector_deployment_id:
+        from ..vector_execution import vector_candidate_filter
+
+        sql += vector_candidate_filter(postgres=True)
+        params.append(vector_deployment_id)
     if command.excluded_owner_ids:
         sql += " AND (owner_user_id IS NULL OR NOT (owner_user_id = ANY(%s)))"
         params.append(list(command.excluded_owner_ids))
@@ -503,8 +459,10 @@ def _candidate_sql(command: AcquireJobCommand) -> tuple[str, list[Any]]:
     return sql, params
 
 
-def _single_update_acquire(cur: Any, *, command: AcquireJobCommand) -> dict[str, Any] | None:
-    candidate_sql, candidate_params = _candidate_sql(command)
+def _single_update_acquire(
+    cur: Any, *, command: AcquireJobCommand, vector_deployment_id: str | None = None
+) -> dict[str, Any] | None:
+    candidate_sql, candidate_params = _candidate_sql(command, vector_deployment_id)
     sql = "".join(
         [
             "WITH picked AS (",
@@ -527,8 +485,10 @@ def _single_update_acquire(cur: Any, *, command: AcquireJobCommand) -> dict[str,
     return dict(row) if row else None
 
 
-def _two_step_acquire(cur: Any, *, command: AcquireJobCommand) -> dict[str, Any] | None:
-    candidate_sql, candidate_params = _candidate_sql(command)
+def _two_step_acquire(
+    cur: Any, *, command: AcquireJobCommand, vector_deployment_id: str | None = None
+) -> dict[str, Any] | None:
+    candidate_sql, candidate_params = _candidate_sql(command, vector_deployment_id)
     cur.execute(candidate_sql, candidate_params)
     candidate = cur.fetchone()
     if not candidate:
@@ -610,6 +570,7 @@ def acquire_job(
     now: datetime,
     decode_payload: Callable[..., Any] | None = None,
     cooperative: bool = False,
+    vector_deployment_id: str | None = None,
 ) -> LifecycleResult:
     """Atomically acquire the next eligible Postgres job."""
 
@@ -636,12 +597,15 @@ def acquire_job(
                     return LifecycleResult.no_transition(NoTransitionReason.NO_ELIGIBLE_JOB)
 
             acquired = (
-                _single_update_acquire(cur, command=command)
+                _single_update_acquire(cur, command=command, vector_deployment_id=vector_deployment_id)
                 if command.single_update
-                else _two_step_acquire(cur, command=command)
+                else _two_step_acquire(cur, command=command, vector_deployment_id=vector_deployment_id)
             )
             if acquired is None:
                 return LifecycleResult.no_transition(NoTransitionReason.NO_ELIGIBLE_JOB)
+            from ..vector_execution import validate_vector_claim
+
+            validate_vector_claim(cur, acquired, vector_deployment_id, postgres=True)
             if acquired.get("workflow_capability_version") == 1:
                 cur.execute(
                     "UPDATE jobs SET leased_until=clock_timestamp()+%s*interval '1 second' WHERE uuid=%s RETURNING leased_until",
@@ -1110,12 +1074,15 @@ def ensure_lease_horizon(
                 "COALESCE(leased_until,lease_clock.database_now),"
                 "lease_clock.database_now+(%s || ' seconds')::interval) "
                 "FROM lease_clock WHERE id=%s AND status='processing' "
-                "AND worker_id=%s AND lease_id=%s RETURNING leased_until",
+                "AND worker_id=%s AND lease_id=%s "
+                "AND (job_type<>%s OR (worker_id<>'' AND lease_id<>'' AND leased_until>clock_timestamp())) "
+                "RETURNING leased_until",
                 (
                     command.minimum_seconds,
                     command.job_id,
                     command.worker_id,
                     command.lease_id,
+                    VECTOR_JOB_TYPE,
                 ),
             )
             changed = cur.fetchone()

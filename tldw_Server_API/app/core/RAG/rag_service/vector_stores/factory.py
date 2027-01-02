@@ -121,7 +121,9 @@ class VectorStoreFactory:
 
         # Get embedding configuration
         embedding_config = settings.get("EMBEDDING_CONFIG", {})
-        embedding_dim = embedding_config.get("embedding_dimension", 384)
+        embedding_dim = embedding_config.get("embedding_dimension")
+        if type(embedding_dim) is not int or embedding_dim <= 0:
+            embedding_dim = 384  # config.txt keeps a mistyped width as text, which must not break retrieval
 
         # Get connection parameters based on store type
         connection_params = {}

@@ -1404,6 +1404,70 @@ def _upgrade_legacy_admin_webhook_archives_sqlite(
             )
 
 
+def _ensure_workspace_vector_schema(conn: sqlite3.Connection) -> None:
+    """Keep current receipts independent of live Job and archive retention."""
+    from .operations.sqlite.resource import _digest_sql, _uuid_sql
+
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS workspace_vector_attempts (
+          owner_user_id TEXT NOT NULL CHECK (length(trim(owner_user_id))>0),
+          workspace_id TEXT NOT NULL CHECK (length(workspace_id) BETWEEN 1 AND 128),
+          source_id TEXT NOT NULL CHECK (length(source_id) BETWEEN 1 AND 128),
+          media_uuid TEXT NOT NULL CHECK ({_uuid_sql('media_uuid')}),
+          binding_revision TEXT NOT NULL CHECK ({_digest_sql('binding_revision')}),
+          settings_json TEXT NOT NULL CHECK (json_valid(settings_json) AND json_type(settings_json)='object'),
+          settings_fingerprint TEXT NOT NULL CHECK ({_digest_sql('settings_fingerprint')}),
+          job_uuid TEXT NOT NULL UNIQUE CHECK ({_uuid_sql('job_uuid')}),
+          queue TEXT NOT NULL,
+          authority_uuid TEXT NOT NULL CHECK ({_uuid_sql('authority_uuid')}),
+          resource_generation INTEGER NOT NULL CHECK (typeof(resource_generation)='integer' AND resource_generation>0),
+          media_generation INTEGER NOT NULL CHECK (typeof(media_generation)='integer' AND media_generation>0),
+          status TEXT NOT NULL,
+          phase TEXT NOT NULL CHECK (phase IN ('reserved','dispatched','publishing','reconciling','settled')),
+          removed_at TEXT,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (owner_user_id, workspace_id, source_id)
+        )
+        """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_workspace_vector_attempts_removed "
+        "ON workspace_vector_attempts(removed_at) WHERE removed_at IS NOT NULL AND phase='settled'"
+    )
+    # A missing current pointer cannot prove that the source has never run.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS workspace_vector_epochs (
+          owner_user_id TEXT NOT NULL CHECK (length(trim(owner_user_id))>0),
+          workspace_id TEXT NOT NULL CHECK (length(workspace_id) BETWEEN 1 AND 128),
+          source_id TEXT NOT NULL CHECK (length(source_id) BETWEEN 1 AND 128),
+          PRIMARY KEY (owner_user_id, workspace_id, source_id)
+        )
+        """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS vector_epoch_immutable BEFORE UPDATE ON workspace_vector_epochs
+        BEGIN SELECT RAISE(ABORT, 'workspace vector epoch is immutable'); END
+        """)
+    # WHERE disambiguates SQLite's INSERT ... SELECT ... ON CONFLICT grammar.
+    conn.execute("""
+        INSERT INTO workspace_vector_epochs (owner_user_id, workspace_id, source_id)
+        SELECT owner_user_id, workspace_id, source_id FROM workspace_vector_attempts WHERE true
+        ON CONFLICT (owner_user_id, workspace_id, source_id) DO NOTHING
+        """)
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS workspace_vector_capabilities (
+          queue TEXT NOT NULL,
+          worker_id TEXT NOT NULL CHECK (length(trim(worker_id))>0),
+          version INTEGER NOT NULL CHECK (typeof(version)='integer' AND version>0),
+          deployment_id TEXT NOT NULL CHECK ({_digest_sql('deployment_id')}),
+          heartbeat_at TEXT NOT NULL,
+          PRIMARY KEY (queue, worker_id)
+        )
+        """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_workspace_vector_capabilities_fresh "
+        "ON workspace_vector_capabilities(queue, heartbeat_at)"
+    )
+
+
 def ensure_jobs_tables(db_path: Path | None = None) -> Path:
     """Ensure the jobs table exists in the given SQLite database.
 
@@ -1566,6 +1630,7 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
             from .operations.sqlite.resource import ensure_resource_schema
 
             ensure_resource_schema(conn)
+            _ensure_workspace_vector_schema(conn)
             from .study_anchors import CANDIDATE_INDEX_SQL, INDEX_SQL
 
             if "study_anchor_key" not in columns:

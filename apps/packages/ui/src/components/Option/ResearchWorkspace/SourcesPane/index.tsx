@@ -41,11 +41,13 @@ import { READY_STATE_LABEL, getDesignSystemState } from "@/design-system"
 import { isAbsoluteHttpUrl } from "@/utils/absolute-url-guard"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import {
+  isWorkspaceSourceActive,
   isWorkspaceSourcePartiallyQueryable,
   isWorkspaceSourceSelectable
 } from "@/store/workspace-source-status"
 import { useWorkspaceStore } from "@/store/workspace"
 import type {
+  VectorIndexCommand,
   WorkspaceSource,
   WorkspaceSourceReadiness,
   WorkspaceSourceReviewState,
@@ -72,6 +74,7 @@ import {
   getSourceSelectionOrigin
 } from "@/store/workspace-organization"
 import { AddSourceModal } from "./AddSourceModal"
+import VectorIndexAction from "./VectorIndexAction"
 import { WorkspaceSourcePreview } from "./WorkspaceSourcePreview"
 import type { ResearchWorkspaceCapabilitiesResponse } from "../research-workspace-capabilities"
 import {
@@ -266,7 +269,7 @@ const describeNextStatusAction = (
     case "retrying":
       return "Wait for the retry attempt to finish."
     case "partially_queryable":
-      return "You can inspect extracted text, but wait for full indexing before relying on citations."
+      return "Check the readiness list for available search and citation options."
     case "failed":
       return "Review the failure message, then retry ingestion or re-add the source."
     case "missing_media":
@@ -400,6 +403,14 @@ const SourcesPanePreview = (
 }
 
 interface SourcesPaneProps {
+  vectorCommands?: {
+    scopeKey: string
+    isCurrent: (source: WorkspaceSource) => boolean
+    submit: (source: WorkspaceSource, command: VectorIndexCommand) => Promise<void>
+    cancel: (source: WorkspaceSource) => Promise<void>
+  }
+  /** Status loaded without a verified user, so no index command can be offered. */
+  vectorAccountUnverified?: boolean
   onCaptureArticle?: (source: WorkspaceSource) => void
   citationPreviewRequest?: { sourceId: string; excerpt?: string } | null
   onCitationPreviewOpened?: () => void
@@ -433,6 +444,8 @@ interface SourcesPaneProps {
  * SourcesPane - Left pane for managing research sources
  */
 export const SourcesPane: React.FC<SourcesPaneProps> = ({
+  vectorCommands,
+  vectorAccountUnverified = false,
   onCaptureArticle,
   citationPreviewRequest,
   onCitationPreviewOpened,
@@ -1787,7 +1800,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     const showStatusDrilldown =
       statusGuardrailsEnabled && hasSourceStatusDrilldown(source, sourceStatus)
     const isReady = sourceStatus === "ready"
-    const isProcessing = sourceStatus === "processing"
+    const isProcessing = statusGuardrailsEnabled && isWorkspaceSourceActive(source)
     const isError = sourceStatus === "error"
     const isPartiallyQueryable = isWorkspaceSourcePartiallyQueryable(source)
     const isSelectable = isWorkspaceSourceSelectable(source)
@@ -1807,14 +1820,16 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         ? t("playground:sources.statusProcessing", "Processing")
       : isError
         ? t("playground:sources.statusErrorShort", "Error")
-        : readyStateLabel
+        : isReady ? readyStateLabel : t("playground:sources.notReady", "Not ready")
     const sourceStatusClass = isPartiallyQueryable
       ? "border-warning/30 bg-warning/10 text-warning"
       : isProcessing
         ? "border-primary/30 bg-primary/10 text-primary"
       : isError
         ? "border-error/30 bg-error/10 text-error"
-        : "border-success/30 bg-success/10 text-success"
+        : isReady
+          ? "border-success/30 bg-success/10 text-success"
+          : "border-warning/30 bg-warning/10 text-warning"
     const reviewState = source.reviewState ?? "unset"
     const reviewBadge = SOURCE_REVIEW_BADGES[reviewState]
 
@@ -2505,11 +2520,17 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         {statusDetailsSource &&
           (() => {
             const details = statusDetailsSource.statusDetails
-            const sourceStatus = statusGuardrailsEnabled
-              ? statusDetailsSource.status || "ready"
-              : "ready"
-            const lifecycleLabel =
-              humanizeStatusToken(details?.lifecycleState) ||
+            const active = isWorkspaceSourceActive(statusDetailsSource)
+            const unavailable = !active && statusDetailsSource.status === "processing" &&
+              !isWorkspaceSourceSelectable(statusDetailsSource)
+            const sourceStatus = active ? "processing" : unavailable ? "unavailable" :
+              statusDetailsSource.status === "error" ? "error" : "ready"
+            const inactivePartial = !active && details?.lifecycleState === "partially_queryable"
+            const vector = details?.vectorIndex
+            const commands = vectorCommands?.isCurrent(statusDetailsSource) ? vectorCommands : undefined
+            const lifecycleLabel = unavailable
+              ? t("playground:sources.textUnavailable", "Text unavailable")
+              : humanizeStatusToken(details?.lifecycleState) ||
               (sourceStatus === "processing"
                 ? t("playground:sources.statusProcessing", "Processing")
                 : sourceStatus === "error"
@@ -2517,15 +2538,14 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                   : t("playground:sources.statusReady", readyStateLabel))
             const statusReason =
               details?.statusReason ||
-              details?.progressMessage ||
-              statusDetailsSource.statusMessage ||
+              (!inactivePartial && (details?.progressMessage || statusDetailsSource.statusMessage)) ||
               t("playground:sources.notReported", "Not reported")
             const readiness = statusDetailsSource.readiness
             const readinessReadyCount = readiness
               ? READINESS_LABELS.filter(({ key }) => readiness[key]).length
               : null
-            const progressPercent = getProgressPercent(details)
-            const progressMessage = getProgressMessage(details)
+            const progressPercent = inactivePartial ? null : getProgressPercent(details)
+            const progressMessage = inactivePartial ? null : getProgressMessage(details)
             const progressSummary =
               progressPercent !== null && progressMessage
                 ? `${progressPercent}% - ${progressMessage}`
@@ -2567,6 +2587,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                       className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
                         sourceStatus === "error"
                           ? "border-error/30 bg-error/10 text-error"
+                          : unavailable ? "border-warning/30 bg-warning/10 text-warning"
                           : sourceStatus === "processing"
                             ? "border-primary/30 bg-primary/10 text-primary"
                             : "border-success/30 bg-success/10 text-success"
@@ -2583,6 +2604,27 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                   >
                     {lifecycleLabel}
                   </StatusDetailRow>
+                  {vector && (
+                    <StatusDetailRow label={t("playground:sources.vectorSearch", "Vector search")}>
+                      {t(`playground:sources.vector.${vector.availability}`,
+                        vector.availability === "needs_indexing" ? "Not indexed" : humanizeStatusToken(vector.availability) ?? "Unknown")}
+                      {vector.activity !== "idle" && (
+                        <> · {t(`playground:sources.activity.${vector.activity}`, humanizeStatusToken(vector.activity) ?? "Unknown")}</>
+                      )}
+                      <VectorIndexAction
+                        scopeKey={commands?.scopeKey}
+                        source={statusDetailsSource}
+                        onSubmit={commands && (command => commands.submit(statusDetailsSource, command))}
+                        onCancel={commands && (() => commands.cancel(statusDetailsSource))}
+                      />
+                      {vectorAccountUnverified && (
+                        <div className="text-xs">
+                          {t("playground:sources.vectorAction.unverified",
+                            "Indexing is not available here because this workspace could not verify your account.")}
+                        </div>
+                      )}
+                    </StatusDetailRow>
+                  )}
                   <StatusDetailRow
                     label={t(
                       "playground:sources.statusReasonLabel",
@@ -2712,7 +2754,9 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                   <StatusDetailRow
                     label={t("playground:sources.nextActionLabel", "Next action")}
                   >
-                    {describeNextStatusAction(sourceStatus, details)}
+                    {unavailable
+                      ? t("playground:sources.checkAvailability", "Check source availability.")
+                      : describeNextStatusAction(sourceStatus, details)}
                   </StatusDetailRow>
                 </dl>
               </div>

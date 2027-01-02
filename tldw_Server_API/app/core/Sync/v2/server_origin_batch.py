@@ -42,6 +42,7 @@ from .models import (
     SyncOperation,
     is_server_note_create,
     server_frontend_mutation_enabled_for_policy,
+    workspace_tags_ready,
 )
 from .mutation_group_validation import (
     SYNC_MUTATION_GROUP_MAX_SIZE,
@@ -126,6 +127,34 @@ class SyncServerOriginBatchAppendError(SyncStoreError):
         self.mutation_group_id = mutation_group_id
 
 
+def _require_workspace_tag_plan(dataset: SyncDataset, plan: Sequence[ServerOriginMutationStep]) -> None:
+    """Bind every link to the same native conversation before any envelope is accepted."""
+    parent = plan[0]
+    witness = parent.payload
+    if (
+        parent.domain != "chat.conversation" or parent.operation != "upsert"
+        or witness.get("scope_type") != "workspace" or witness.get("workspace_id") != dataset.workspace_id
+        or not witness.get("source_incarnation_id") or not isinstance(witness.get("keyword_sync_ids"), list)
+    ):
+        raise SyncStoreError("workspace_tag_plan_invalid")
+    linked = set()
+    for step in plan[1:]:
+        if step.domain == "notes.keyword" and step.operation == "upsert":
+            continue
+        if (
+            step.domain != "notes.keyword_link"
+            or step.payload.get("subject_type") != "conversation"
+            or step.payload.get("subject_id") != parent.object_id
+            or any(step.routing_metadata.get(k) != witness.get(k) for k in (
+                "workspace_id", "source_incarnation_id", "history_version", "version",
+            ))
+        ):
+            raise SyncStoreError("workspace_tag_plan_invalid")
+        linked.add(step.payload.get("keyword_sync_id"))
+    if any(step.domain == "notes.keyword" and step.object_id not in linked for step in plan):
+        raise SyncStoreError("workspace_tag_plan_invalid")
+
+
 def capture_server_origin_mutation_batch(
     *,
     service: SyncV2Service,
@@ -133,6 +162,7 @@ def capture_server_origin_mutation_batch(
     steps: Sequence[ServerOriginMutationStep],
     source: str,
     idempotency_key: str,
+    workspace_tag_dataset_id: str | None = None,
     trusted_notes_organization_bootstrap_id: str | None = None,
     trusted_notes_link_bootstrap_id: str | None = None,
     trusted_notes_provenance_bootstrap_id: str | None = None,
@@ -157,6 +187,12 @@ def capture_server_origin_mutation_batch(
         raise SyncStoreError("Sync server-origin mutation batch must contain at least one step")
     if len(plan) > SYNC_MUTATION_GROUP_MAX_SIZE:
         raise SyncStoreError("Sync server-origin mutation batch exceeds the 1000-step limit")
+    journal_projection = (
+        source == "conversation-keyword-update" and service.store.projection_checkpoints_deferred
+        and all(step.domain in {"notes.keyword", "notes.keyword_link"} for step in plan)
+    )
+    if not journal_projection:
+        service._require_outside_product_publication(step.domain for step in plan)
     normalized_key = idempotency_key.strip()
     if not normalized_key:
         raise SyncStoreError("Sync server-origin mutation batch requires an idempotency key")
@@ -191,7 +227,14 @@ def capture_server_origin_mutation_batch(
     if trusted_bootstrap_id is not None and bootstrap_step_verifier is None:
         raise SyncStoreError("Sync bootstrap capture requires a source-step verifier")
 
-    dataset = _active_default_personal_dataset(service, user_id)
+    if workspace_tag_dataset_id is None:
+        dataset = _active_default_personal_dataset(service, user_id)
+    else:
+        dataset = service._require_dataset_access(user_id=user_id, dataset_id=workspace_tag_dataset_id)
+        if (not workspace_tags_ready(dataset) or trusted_contexts or source != "workspace-auto-tag"
+                or dataset.owner_user_id != user_id):
+            raise SyncStoreError("workspace_tag_capture_not_ready")
+        _require_workspace_tag_plan(dataset, plan)
     _require_batch_write_ready(
         dataset,
         {step.domain for step in plan},
@@ -1018,7 +1061,7 @@ def _materialize_group_guarded(
             # the previous applied head, including on an exact request retry.
             group = store.retire_unprojected_research_group(group)
             return _materialization_result(dataset, group), False
-        if materialization.status == "skipped" and current.apply_status != "applied":
+        if materialization.status == "skipped" and current.apply_status not in {"applied", "superseded"}:
             if current.server_cursor is None:
                 raise SyncIdempotencyConflictError(
                     "Sync stored mutation group step has no server cursor"
@@ -1371,7 +1414,7 @@ def _require_batch_write_ready(
             or current_bootstrap_id != trusted_bootstrap_id
         ):
             raise SyncStoreError("notes_attachment_sync_not_ready")
-    if domains.intersection(NOTES_ORGANIZATION_DOMAINS):
+    if domains.intersection(NOTES_ORGANIZATION_DOMAINS) and not workspace_tags_ready(dataset):
         metadata = dataset.metadata.get("notes_organization_v1")
         state = metadata.get("state") if isinstance(metadata, Mapping) else None
         current_bootstrap_id = (

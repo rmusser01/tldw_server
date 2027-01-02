@@ -531,18 +531,11 @@ def test_media_db_factory_close_does_not_close_factory_managed_shared_pool(monke
         backend=backend,
     )
 
-    monkeypatch.setattr(
-        media_db_session,
-        "is_factory_managed_backend",
-        lambda candidate: candidate is backend,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        media_db_session,
-        "release_managed_backend",
-        lambda candidate: released.append(candidate),
-        raising=False,
-    )
+    def release(candidate: object) -> bool:
+        released.append(candidate)
+        return candidate is backend
+
+    monkeypatch.setattr(media_db_session, "release_managed_backend", release)
 
     factory.close()
 
@@ -568,18 +561,11 @@ def test_media_db_factory_close_releases_managed_backend_at_most_once(
         backend=backend,
     )
 
-    monkeypatch.setattr(
-        media_db_session,
-        "is_factory_managed_backend",
-        lambda candidate: candidate is backend,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        media_db_session,
-        "release_managed_backend",
-        lambda candidate: released.append(candidate),
-        raising=False,
-    )
+    def release(candidate: object) -> bool:
+        released.append(candidate)
+        return candidate is backend
+
+    monkeypatch.setattr(media_db_session, "release_managed_backend", release)
 
     factory.close()
     factory.close()
@@ -595,7 +581,7 @@ def test_media_db_factory_close_with_real_managed_sqlite_backend_avoids_pool_shu
     )
     backend = factory.backend
     assert backend is not None
-    assert media_db_session.is_factory_managed_backend(backend) is True
+    assert backend_factory.is_factory_managed_backend(backend) is True
 
     pool = backend.get_pool()
     closed: list[str] = []
@@ -612,7 +598,7 @@ def test_media_db_factory_close_with_real_managed_sqlite_backend_avoids_pool_shu
         pool.close_all = original_close_all
 
     assert closed == []
-    assert media_db_session.is_factory_managed_backend(backend) is True
+    assert backend_factory.is_factory_managed_backend(backend) is True
 
 
 def test_media_db_factory_close_tolerates_backend_retired_by_registry_reset(tmp_path) -> None:
@@ -627,7 +613,7 @@ def test_media_db_factory_close_tolerates_backend_retired_by_registry_reset(tmp_
     backend = factory.backend
     backend.get_pool()
     backend_factory.reset_managed_sqlite_backends(mode="hard", backends=[backend])
-    assert media_db_session.is_factory_managed_backend(backend) is False
+    assert backend_factory.is_factory_managed_backend(backend) is False
 
     factory.close()
 
@@ -655,18 +641,7 @@ def test_media_db_factory_close_skips_sqlite_release_for_postgres_backend(monkey
         backend=backend,
     )
 
-    monkeypatch.setattr(
-        media_db_session,
-        "is_factory_managed_backend",
-        lambda candidate: True,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        media_db_session,
-        "release_managed_backend",
-        lambda candidate: released.append(candidate),
-        raising=False,
-    )
+    monkeypatch.setattr(media_db_session, "release_managed_backend", lambda candidate: released.append(candidate))
 
     factory.close()
 

@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
+  cloneContext: vi.fn(),
   bgRequest: vi.fn(),
   emitSplashAfterLoginSuccess: vi.fn(),
   getConfig: vi.fn(),
   updateConfig: vi.fn(),
   getCurrentUserProfile: vi.fn()
+}))
+
+vi.mock("@/services/tldw/domains/shared-workspaces", () => ({
+  createSharedWorkspaceCloneContext: mocks.cloneContext
 }))
 
 vi.mock("@/services/background-proxy", () => ({
@@ -41,6 +46,8 @@ describe("TldwAuthService hosted mode", () => {
     mocks.updateConfig.mockResolvedValue(undefined)
     mocks.getCurrentUserProfile.mockResolvedValue({ active_org_id: 23 })
     sessionStorage.clear()
+    localStorage.clear()
+    mocks.cloneContext.mockReset()
   })
 
   afterEach(() => {
@@ -129,11 +136,32 @@ describe("TldwAuthService hosted mode", () => {
       }
     })
     sessionStorage.setItem("unrelated", "keep")
+    const { cloneRecoveryKey, CLONE_RECOVERY_KEY } = await import("@/services/shared-clone-recovery")
+    mocks.cloneContext.mockResolvedValue({ scope: "owner" })
+    const foreign = JSON.stringify({ version: 1, scope: "foreign", records: [] })
+    localStorage.setItem(CLONE_RECOVERY_KEY, foreign)
+    localStorage.setItem(cloneRecoveryKey("foreign"), foreign)
+    localStorage.setItem(cloneRecoveryKey("owner"), JSON.stringify({ version: 1, scope: "owner", records: [] }))
 
     await new TldwAuthService().logout()
 
     expect(loadSourceReviewHandoff(handoffToken, false)).toBeNull()
     expect(sessionStorage.getItem("unrelated")).toBe("keep")
+    expect(localStorage.getItem(cloneRecoveryKey("owner"))).toBeNull()
+    expect(localStorage.getItem(cloneRecoveryKey("foreign"))).toBe(foreign)
+    expect(localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(foreign)
+  })
+
+  it("preserves recovery if the departing account cannot be verified", async () => {
+    mocks.getConfig.mockResolvedValue({ authMode: "multi-user" })
+    mocks.bgRequest.mockResolvedValue(undefined)
+    mocks.cloneContext.mockRejectedValue(new Error("offline"))
+    const { TldwAuthService } = await import("@/services/tldw/TldwAuth")
+    const { CLONE_RECOVERY_KEY } = await import("@/services/shared-clone-recovery")
+    const raw = JSON.stringify({ version: 1, scope: "foreign", records: [] })
+    localStorage.setItem(CLONE_RECOVERY_KEY, raw)
+    await new TldwAuthService().logout()
+    expect(localStorage.getItem(CLONE_RECOVERY_KEY)).toBe(raw)
   })
 
   it("finishes a cookie-backed challenge on a fresh hosted connection", async () => {

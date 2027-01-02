@@ -496,3 +496,21 @@ def test_documented_precedence_exceptions_are_in_the_env_vars_doc() -> None:
     doc = (REPO_ROOT / "Docs" / "Operations" / "Env_Vars.md").read_text(encoding="utf-8")
     assert DOCUMENTED_PRECEDENCE_EXCEPTIONS
     assert all(name in doc for name in ("ROUTES_STABLE_ONLY", "ROUTES_DISABLE", "ROUTES_ENABLE", "ROUTES_EXPERIMENTAL"))
+
+
+@pytest.mark.parametrize("dimension,window,expected", [
+    ("1024", "8192", (1024, 8192)),
+    ("", "", (None, None)),
+    ("wide", "-1", ("wide", "-1")),
+])
+def test_embedding_model_facts_reach_the_vector_route(tmp_path, monkeypatch, dimension, window, expected) -> None:
+    """The operator states what a self-hosted model cannot. A malformed value must not read as unset."""
+    (tmp_path / "config.txt").write_text(
+        "[Embeddings]\nembedding_provider = local_api\nembedding_model = bge-m3:latest\n"
+        f"embedding_dimension = {dimension}\nembedding_max_tokens = {window}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TLDW_CONFIG_PATH", str(tmp_path / "config.txt"))
+    settings = load_settings_for_test()
+    limits = settings["EMBEDDING_MODEL_MAX_TOKENS"]
+    assert (settings["EMBEDDING_CONFIG"].get("embedding_dimension"), limits.get("local_api:bge-m3:latest")) == expected

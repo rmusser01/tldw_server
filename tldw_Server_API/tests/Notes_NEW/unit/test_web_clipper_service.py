@@ -103,7 +103,7 @@ def _save_request(
 
 
 def _canonical_note(db: CharactersRAGDB, clip_id: str) -> dict:
-    document = db.get_note_clipper_document_by_clip_id(clip_id)
+    document = db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
     assert document is not None
     note = db.get_note_by_id(str(document["note_id"]))
     assert note is not None
@@ -188,7 +188,7 @@ def test_save_clip_creates_canonical_note_and_sidecar(clipper_db):
     assert "Capture date:" in note["content"]
     assert "Clip type: article" in note["content"]
 
-    clip_doc = clipper_db.get_note_clipper_document_by_clip_id("clip-123")
+    clip_doc = clipper_db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-123")
     assert clip_doc is not None
     assert clip_doc["note_id"] == expected_note_id
 
@@ -211,7 +211,7 @@ def test_save_clip_rejects_existing_non_clipper_note_id(clipper_db):
     assert note is not None
     assert note["title"] == "Existing user note"
     assert note["content"] == "This note must not be claimed by a clipper request."
-    assert clipper_db.get_note_clipper_document_by_clip_id("existing-note") is None
+    assert clipper_db.note_clipper_store.get_note_clipper_document_by_clip_id("existing-note") is None
 
 
 def test_concurrent_first_clip_saves_and_retry_preserve_ordinary_note(clipper_db, monkeypatch):
@@ -256,10 +256,10 @@ def test_concurrent_first_clip_saves_and_retry_preserve_ordinary_note(clipper_db
     assert first.note.version == second.note.version == retry.note.version
 
     assert clipper_db.get_note_by_id(clip_id) == ordinary_note
-    assert clipper_db.get_note_clipper_document_by_note_id(clip_id) is None
+    assert clipper_db.note_clipper_store.get_note_clipper_document_by_note_id(clip_id) is None
     assert clipper_db.count_notes(include_deleted=True) == 2
     assert _canonical_note(clipper_db, clip_id)["id"] == expected_note_id
-    assert clipper_db.get_note_clipper_document_by_note_id(expected_note_id)["clip_id"] == clip_id
+    assert clipper_db.note_clipper_store.get_note_clipper_document_by_note_id(expected_note_id)["clip_id"] == clip_id
 
 
 @pytest.mark.parametrize("clip_id, note_id", [
@@ -268,7 +268,7 @@ def test_concurrent_first_clip_saves_and_retry_preserve_ordinary_note(clipper_db
 ])
 def test_existing_clip_with_historical_note_id_reuses_its_association(clipper_db, clip_id, note_id):
     clipper_db.add_note(title="Previous clip title", content="Previous body", note_id=note_id)
-    clipper_db.upsert_note_clipper_document(
+    clipper_db.note_clipper_store.upsert_note_clipper_document(
         clip_id=clip_id,
         note_id=note_id,
         clip_type="article",
@@ -344,7 +344,7 @@ def test_save_clip_rejects_oversized_merged_capture_metadata(clipper_db):
     existing_metadata = {"stored": "x" * (MAX_CAPTURE_METADATA_JSON_CHARS - len(json.dumps({"stored": ""})) - 64)}
     note_id = stable_note_id("web-clipper", "1\0clip-metadata")
     clipper_db.add_note(title="Existing Clip", content="Previous body", note_id=note_id)
-    clipper_db.upsert_note_clipper_document(
+    clipper_db.note_clipper_store.upsert_note_clipper_document(
         clip_id="clip-metadata",
         note_id=note_id,
         clip_type="article",
@@ -497,7 +497,7 @@ def test_persist_enrichment_skips_inline_writeback_on_version_mismatch_but_store
     assert enrichment.inline_applied is False
     assert enrichment.conflict_reason == "source_note_version_mismatch"
 
-    clip_doc = clipper_db.get_note_clipper_document_by_clip_id("clip-123")
+    clip_doc = clipper_db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-123")
     assert clip_doc is not None
     assert clip_doc["analysis_json"]["ocr"]["structured_payload"]["raw_text"] == "Captured text summary."
 
@@ -545,7 +545,7 @@ def test_persist_enrichment_stores_ocr_and_vlm_structured_payloads_when_inline_w
     assert vlm_enrichment.inline_applied is False
     assert vlm_enrichment.conflict_reason == "source_note_version_mismatch"
 
-    clip_doc = clipper_db.get_note_clipper_document_by_clip_id("clip-enrichment-mismatch")
+    clip_doc = clipper_db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-enrichment-mismatch")
     assert clip_doc is not None
     assert clip_doc["analysis_json"]["ocr"]["structured_payload"]["raw_text"] == "OCR raw text"
     assert clip_doc["analysis_json"]["vlm"]["structured_payload"]["caption"] == "VLM caption"
@@ -626,7 +626,7 @@ def test_persist_enrichment_clamps_inline_summaries_to_per_type_and_combined_bud
     assert vlm_result.inline_applied is True
     assert len(vlm_result.inline_summary or "") == 1000
 
-    clip_doc = clipper_db.get_note_clipper_document_by_clip_id("clip-enrichment-budgets")
+    clip_doc = clipper_db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-enrichment-budgets")
     assert clip_doc is not None
     assert len(clip_doc["analysis_json"]["ocr"]["inline_summary"]) == 1500
     assert len(clip_doc["analysis_json"]["vlm"]["inline_summary"]) == 1000
@@ -653,7 +653,7 @@ def test_save_clip_prefers_visible_body_over_full_extract(clipper_db):
     service.save_clip(request)
 
     note = _canonical_note(clipper_db, "clip-visible-vs-full")
-    clip_doc = clipper_db.get_note_clipper_document_by_clip_id("clip-visible-vs-full")
+    clip_doc = clipper_db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-visible-vs-full")
     assert note is not None
     assert clip_doc is not None
     assert note["content"].endswith("VISIBLE BODY")
@@ -679,7 +679,7 @@ def test_save_clip_truncates_visible_body_to_content_budget(clipper_db):
     assert "Truncated. Full extract attached." not in note["content"]
     assert "Truncated. Full extract preserved in clip metadata." in note["content"]
 
-    clip_doc = clipper_db.get_note_clipper_document_by_clip_id("clip-123")
+    clip_doc = clipper_db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-123")
     assert clip_doc is not None
     assert clip_doc["content_budget_json"]["visible_body_truncated"] is True
     assert len(clip_doc["content_budget_json"]["visible_body"]) <= 12029
@@ -822,7 +822,7 @@ def test_save_clip_returns_failed_when_canonical_note_cannot_be_created(clipper_
 
     assert result.status == "failed"
     assert result.note is None
-    assert clipper_db.get_note_clipper_document_by_clip_id("clip-123") is None
+    assert clipper_db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-123") is None
 
 
 def test_save_clip_rejects_oversized_attachment_payloads_as_warnings(clipper_db, tmp_path, monkeypatch):
@@ -938,7 +938,7 @@ def test_capture_digest_rejected_before_note_save(clipper_db, media_db, text):
     service = WebClipperService(db=clipper_db, media_db=media_db, user_id=1, promote_workspace_sources=True)
     with pytest.raises(InputError, match="full_extract|SHA-256"):
         service.save_clip(request)
-    assert clipper_db.get_note_clipper_document_by_clip_id(request.clip_id) is None
+    assert clipper_db.note_clipper_store.get_note_clipper_document_by_clip_id(request.clip_id) is None
     assert clipper_db.get_note_by_id(stable_note_id("web-clipper", f"1\0{request.clip_id}")) is None
     assert clipper_db.workspace_store.list_workspace_sources("ws-1") == []
 

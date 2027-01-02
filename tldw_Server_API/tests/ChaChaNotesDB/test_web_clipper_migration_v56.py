@@ -116,12 +116,12 @@ def test_v55_to_v56_rekeys_only_non_uuid_note_and_preserves_public_mapping(tmp_p
                 "SELECT version FROM db_schema_version WHERE schema_name = ?",
                 (CharactersRAGDB._SCHEMA_NAME,),
             ).fetchone()["version"]
-            legacy_document = migrated._fetch_note_clipper_document_row(
+            legacy_document = migrated.note_clipper_store._fetch_note_clipper_document_row(
                 column="clip_id",
                 value=legacy_clip_id,
                 conn=conn,
             )
-            canonical_document = migrated._fetch_note_clipper_document_row(
+            canonical_document = migrated.note_clipper_store._fetch_note_clipper_document_row(
                 column="clip_id",
                 value=canonical_id,
                 conn=conn,
@@ -157,7 +157,7 @@ def test_v55_to_v56_rekeys_only_non_uuid_note_and_preserves_public_mapping(tmp_p
 
     reopened = CharactersRAGDB(str(db_path), client_id="web-clipper-v56-reopen")
     try:
-        reopened_document = reopened.get_note_clipper_document_by_clip_id(legacy_clip_id)
+        reopened_document = reopened.note_clipper_store.get_note_clipper_document_by_clip_id(legacy_clip_id)
         assert reopened_document is not None
         assert reopened_document["note_id"] == legacy_document["note_id"]
     finally:

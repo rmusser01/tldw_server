@@ -258,6 +258,7 @@ class VisualIdentityRepository:
               AND (? = 1 OR status != 'deleted')
             """,
             (pack_id, owner_user_id, owner_user_id, int(include_deleted)),
+            read_only=True,
         )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -278,6 +279,7 @@ class VisualIdentityRepository:
             ORDER BY id ASC
             """,
             (owner_user_id, status, status),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
@@ -399,6 +401,7 @@ class VisualIdentityRepository:
             cursor = self.db.execute_query(
                 "SELECT * FROM visual_identity_pack_drafts WHERE id = ?",
                 (draft_id,),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -407,6 +410,7 @@ class VisualIdentityRepository:
                 WHERE id = ? AND owner_user_id = ?
                 """,
                 (draft_id, owner_user_id),
+                read_only=True,
             )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -566,6 +570,7 @@ class VisualIdentityRepository:
             cursor = self.db.execute_query(
                 "SELECT * FROM visual_identity_pack_versions WHERE id = ?",
                 (pack_version_id,),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -574,6 +579,7 @@ class VisualIdentityRepository:
                 WHERE id = ? AND owner_user_id = ?
                 """,
                 (pack_version_id, owner_user_id),
+                read_only=True,
             )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -713,6 +719,7 @@ class VisualIdentityRepository:
               AND (? = 1 OR deleted = 0)
             """,
             (asset_id, owner_user_id, owner_user_id, int(include_deleted)),
+            read_only=True,
         )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -733,6 +740,7 @@ class VisualIdentityRepository:
             ORDER BY id ASC
             """,
             (pack_version_id, owner_user_id),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
@@ -752,6 +760,7 @@ class VisualIdentityRepository:
             ORDER BY id ASC
             """,
             (draft_id, owner_user_id),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
@@ -882,6 +891,7 @@ class VisualIdentityRepository:
               AND (? = 1 OR status = 'active')
             """,
             (binding_id, owner_user_id, owner_user_id, int(include_deleted)),
+            read_only=True,
         )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -904,6 +914,7 @@ class VisualIdentityRepository:
               AND status = 'active'
             """,
             (owner_user_id, actor_kind, normalized_actor_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -940,6 +951,7 @@ class VisualIdentityRepository:
               AND p.status = 'active'
             """,
             (owner_user_id, actor_kind, normalized_actor_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return dict(row) if row is not None else None
@@ -1353,6 +1365,7 @@ class VisualIdentityRepository:
               AND idempotency_key = ?
             """,
             (owner_user_id, scope, resource_id, idempotency_key),
+            read_only=True,
         )
         row = cursor.fetchone()
         return dict(row) if row is not None else None

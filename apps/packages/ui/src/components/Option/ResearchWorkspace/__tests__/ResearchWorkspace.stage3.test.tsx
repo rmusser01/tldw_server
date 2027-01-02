@@ -8,10 +8,13 @@ import {
 } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
 import React from "react"
+import userEvent from "@testing-library/user-event"
 import { Modal } from "antd"
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import axe from "axe-core"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import type { OwnedWorkspaceBundle } from "@/store/workspace-api"
+import type { OwnedWorkspaceState } from "@/store/workspace-slices/owned-workspace-slice"
 import { ResearchWorkspace } from "../index"
 import type { ServerWorkspaceCache } from "@/store/workspace-api"
 import type { WorkspaceState } from "@/store/workspace"
@@ -43,6 +46,7 @@ const {
   mockFlushWorkspacePersistence,
   mockChatPaneProps,
   mockStatusBarProps,
+  mockConsumePrefill,
   mockBgRequest,
   mockReadResearchWebCaptures
 } = vi.hoisted(() => ({
@@ -73,6 +77,7 @@ const {
     workspaceContextStatus?: unknown
   }>,
   mockBgRequest: vi.fn(),
+  mockConsumePrefill: vi.fn(),
   mockReadResearchWebCaptures: vi.fn()
 }))
 
@@ -93,6 +98,9 @@ const testState = {
   studyMaterialsPolicy: null as "general" | "workspace" | null,
   serverWorkspace: null as ServerWorkspaceCache | null,
   workspaceTag: "workspace:test",
+  activeWorkspaceOrigin: { kind: "legacy-local" } as OwnedWorkspaceState["activeWorkspaceOrigin"],
+  ownedWorkspaceBundle: null as OwnedWorkspaceBundle | null,
+  ownedWorkspaceAttempt: null as OwnedWorkspaceState["ownedWorkspaceAttempt"],
   workspaceChatReferenceId: "",
   notes: "",
   workspaceBanner: { title: "", subtitle: "", image: null },
@@ -116,7 +124,7 @@ const testState = {
   focusSourceById: vi.fn(() => true),
   focusChatMessageById: vi.fn(() => true),
   focusWorkspaceNote: vi.fn(),
-  setSourceStatusByMediaId: vi.fn(),
+  setSourceStatusById: vi.fn(),
   sources: [] as Array<{
     id: string
     mediaId: number
@@ -193,6 +201,10 @@ vi.mock("@/store/workspace", async (importOriginal) => {
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
+    getConfig: async () => ({
+      serverUrl: "https://workspace.test",
+      authMode: "single-user"
+    }),
     getMediaDetails: mockGetMediaDetails,
     upsertWorkspace: mockUpsertWorkspace,
     getWorkspaceSources: mockGetWorkspaceSources,
@@ -221,7 +233,9 @@ vi.mock("@/store/workspace-migration", async (importOriginal) => ({
 vi.mock("@/services/service-prompts", () => ({
   loadServicePromptSnapshot: async (_ids: unknown, options: { signal: AbortSignal } = { signal: new AbortController().signal }) => ({
     scopeKey: "workspace-alice",
-    requestScope: { config: { serverUrl: "https://workspace.test", authMode: "multi-user" }, userId: "alice" },
+    requestScope: testState.activeWorkspaceOrigin.kind === "server-owned"
+      ? { config: { serverUrl: "https://research.example", authMode: "multi-user" }, userId: 3 }
+      : { config: { serverUrl: "https://workspace.test", authMode: "multi-user" }, userId: "alice" },
     scopeSignal: options.signal,
     scopeInvalidatedSignal: realWorkspace.enabled ? realWorkspace.invalidated.signal : options.signal,
     release: vi.fn()
@@ -231,19 +245,10 @@ vi.mock("@/services/service-prompts", () => ({
 // Stage 3 has no captured-article checkpoints; retain the real owner and restore logic.
 vi.mock("@/utils/research-workspace-prefill", async original => ({
   ...await original<typeof import("@/utils/research-workspace-prefill")>(),
+  consumeResearchWorkspacePrefill: mockConsumePrefill,
   readResearchWebCaptures: mockReadResearchWebCaptures
 }))
 
-vi.mock("@/utils/use-research-workspace-prefill", () => ({
-  useResearchWorkspacePrefill: () => ({
-    attached: 0,
-    pending: 0,
-    failed: 0,
-    importing: false,
-    error: null,
-    retry: vi.fn(),
-  }),
-}))
 
 vi.mock("../undo-manager", () => ({
   WORKSPACE_UNDO_WINDOW_MS: 10000,
@@ -262,7 +267,12 @@ vi.mock("../SourcesPane", () => ({
 vi.mock("../ChatPane", () => ({
   ChatPane: (props: any) => {
     mockChatPaneProps.push(props)
-    return <div data-testid="workspace-chat-pane">Chat</div>
+    return (
+      <div data-testid="workspace-chat-pane">
+        Chat
+        <textarea aria-label="Workspace composer" />
+      </div>
+    )
   }
 }))
 
@@ -680,12 +690,16 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     testState.studyMaterialsPolicy = null
     testState.serverWorkspace = null
     testState.workspaceTag = "workspace:test"
+    testState.activeWorkspaceOrigin = { kind: "legacy-local" }
+    testState.ownedWorkspaceBundle = null
+    testState.ownedWorkspaceAttempt = null
+    mockConsumePrefill.mockReset().mockResolvedValue(null)
     testState.selectedSourceIds = []
     testState.generatedArtifacts = []
     testState.isGeneratingOutput = false
     testState.generatingOutputType = null
     testState.sources = []
-    testState.setSourceStatusByMediaId = vi.fn()
+    testState.setSourceStatusById = vi.fn()
     testState.workspaceChatSessions = {}
     mockChatPaneProps.length = 0
     mockStatusBarProps.length = 0
@@ -763,6 +777,249 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       }
       return { notes: [] }
     })
+  })
+
+  const activateOwnedFixture = () => {
+    testState.activeWorkspaceOrigin = {
+      kind: "server-owned",
+      scope: {
+        serverBase: "https://research.example",
+        principalId: "3",
+        organizationId: null
+      }
+    }
+    testState.ownedWorkspaceBundle = {
+      workspace: {
+        id: "workspace-1",
+        name: "New Research",
+        version: 2,
+        archived: false,
+        deleted: false,
+        workspace_profile: "research",
+        study_materials_policy: "general",
+        banner_title: null,
+        banner_subtitle: null,
+        banner_color: null,
+        audio_provider: null,
+        audio_model: null,
+        audio_voice: null,
+        audio_speed: null,
+        created_at: "2026-09-13T12:00:00Z",
+        last_modified: "2026-09-13T12:00:00Z"
+      },
+      sources: [],
+      artifacts: [],
+      notes: [
+        {
+          id: 88,
+          workspace_id: "workspace-1",
+          title: "Canonical association note",
+          content: "Evidence without a workspace tag",
+          keywords_json: '["evidence"]',
+          version: 3,
+          created_at: "2026-09-13T12:00:00Z",
+          last_modified: "2026-09-13T12:00:00Z"
+        }
+      ]
+    }
+  }
+
+  it.each([false, true])(
+    "owned opening skips legacy writes and enables status reads (StrictMode=%s)",
+    async (strict) => {
+      activateOwnedFixture()
+      window.localStorage.setItem(
+        "tldw-workspace",
+        JSON.stringify({ state: { workspaceId: "workspace-1" } })
+      )
+      const page = <ResearchWorkspace />
+      render(strict ? <React.StrictMode>{page}</React.StrictMode> : page)
+      await waitFor(() =>
+        expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledWith("workspace-1", expect.objectContaining({
+          requestScope: { config: { serverUrl: "https://research.example", authMode: "multi-user" }, userId: 3 }
+        }))
+      )
+      expect(mockUpsertWorkspace).not.toHaveBeenCalled()
+      expect(mockAddWorkspaceSource).not.toHaveBeenCalled()
+      expect(mockUpdateWorkspaceSourceSelection).not.toHaveBeenCalled()
+      expect(mockRunResearchWorkspaceMigration).not.toHaveBeenCalled()
+      expect(mockConsumePrefill).not.toHaveBeenCalled()
+      expect(testState.initializeWorkspace).not.toHaveBeenCalled()
+    }
+  )
+
+  it("does not treat an owned target without a matching validated bundle as ready", async () => {
+    activateOwnedFixture()
+    testState.ownedWorkspaceBundle = null
+    render(<ResearchWorkspace />)
+    await act(async () => {})
+    expect(mockUpsertWorkspace).not.toHaveBeenCalled()
+    expect(mockGetWorkspaceSourcesStatus).not.toHaveBeenCalled()
+    expect(mockConsumePrefill).not.toHaveBeenCalled()
+  })
+
+  it("owned global search only loads associated notes without generic note requests", async () => {
+    activateOwnedFixture()
+    mockBgRequest.mockResolvedValue([
+      {
+        id: 99,
+        title: "Unrelated tag note",
+        content: "Unrelated",
+        keywords: ["workspace:test"]
+      }
+    ])
+    render(<ResearchWorkspace />)
+    fireEvent.keyDown(window, { key: "k", altKey: true })
+    const search = await screen.findByPlaceholderText(
+      "Search sources, chat, and notes..."
+    )
+    fireEvent.change(search, { target: { value: "Canonical association note" } })
+    fireEvent.click(
+      await screen.findByRole("option", { name: /Canonical association note/ })
+    )
+    await waitFor(() =>
+      expect(testState.loadNote).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 88,
+          content: "Evidence without a workspace tag",
+          keywords: ["evidence"],
+          version: 3
+        })
+      )
+    )
+    expect(
+      mockBgRequest.mock.calls.filter(([request]) =>
+        String(request.path).includes("/notes")
+      )
+    ).toEqual([])
+    fireEvent.keyDown(window, { key: "k", altKey: true })
+    fireEvent.change(
+      await screen.findByPlaceholderText("Search sources, chat, and notes..."),
+      { target: { value: "Unrelated tag note" } }
+    )
+    expect(
+      screen.queryByRole("option", { name: /Unrelated tag note/ })
+    ).not.toBeInTheDocument()
+  })
+
+  it("does not load a selected owned note after its page unmounts", async () => {
+    activateOwnedFixture()
+    const view = render(<ResearchWorkspace />)
+    fireEvent.keyDown(window, { key: "k", altKey: true })
+    fireEvent.change(
+      await screen.findByPlaceholderText("Search sources, chat, and notes..."),
+      { target: { value: "Canonical association note" } }
+    )
+    fireEvent.click(await screen.findByRole("option", {
+      name: /Canonical association note/
+    }))
+    view.unmount()
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    expect(testState.loadNote).not.toHaveBeenCalled()
+    expect(testState.focusWorkspaceNote).not.toHaveBeenCalled()
+  })
+
+  it("stops pending legacy reconciliation when the same ID becomes server-owned", async () => {
+    const upsert = createDeferred<Record<string, unknown>>()
+    mockUpsertWorkspace.mockReturnValueOnce(upsert.promise)
+    const { rerender } = render(<ResearchWorkspace />)
+    await waitFor(() => expect(mockUpsertWorkspace).toHaveBeenCalledTimes(1))
+    activateOwnedFixture()
+    rerender(<ResearchWorkspace />)
+    await act(async () => {
+      upsert.resolve({ id: "workspace-1" })
+    })
+    expect(mockGetWorkspaceSources).not.toHaveBeenCalled()
+    expect(mockAddWorkspaceSource).not.toHaveBeenCalled()
+    expect(mockUpdateWorkspaceSourceSelection).not.toHaveBeenCalled()
+  })
+
+  it("rejects migration callbacks after leaving their legacy view", async () => {
+    window.localStorage.setItem("tldw-workspace", "legacy data")
+    const { rerender } = render(<ResearchWorkspace />)
+    await waitFor(() =>
+      expect(mockRunResearchWorkspaceMigration).toHaveBeenCalledTimes(1)
+    )
+    const migration = mockRunResearchWorkspaceMigration.mock.calls[0][0]
+    expect(migration.isCurrent()).toBe(true)
+    activateOwnedFixture()
+    rerender(<ResearchWorkspace />)
+    // The migration runner checks this before every request and local cleanup.
+    expect(migration.isCurrent()).toBe(false)
+    expect(window.localStorage.getItem("tldw-workspace")).toBe("legacy data")
+    testState.activeWorkspaceOrigin = { kind: "legacy-local" }
+    testState.ownedWorkspaceBundle = null
+    rerender(<ResearchWorkspace />)
+    expect(migration.isCurrent()).toBe(false)
+  })
+
+  it("discards source status from another principal with the same workspace ID", async () => {
+    activateOwnedFixture()
+    testState.sources = [{ id: "source-ready", mediaId: 987, title: "Source", type: "pdf", addedAt: new Date() }]
+    const status = createDeferred<ReturnType<typeof makeStatusPayload>>()
+    mockGetWorkspaceSourcesStatus.mockReturnValueOnce(status.promise)
+    const { rerender } = render(<ResearchWorkspace />)
+    await waitFor(() =>
+      expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledTimes(1)
+    )
+    testState.activeWorkspaceOrigin = {
+      kind: "server-owned",
+      scope: {
+        serverBase: "https://research.example",
+        principalId: "4",
+        organizationId: null
+      }
+    }
+    rerender(<ResearchWorkspace />)
+    await act(async () => {
+      status.resolve(
+        makeStatusPayload({ sources: [makeStatusSource({ media_id: 987 })] })
+      )
+    })
+    expect(
+      testState.setSourceStatusById.mock.calls.some(([id]) => id === "source-ready")
+    ).toBe(false)
+    expect(mockUpsertWorkspace).not.toHaveBeenCalled()
+  })
+
+  it("does not apply a late legacy prefill to an owned workspace", async () => {
+    const prefill = createDeferred<Record<string, unknown>>()
+    mockConsumePrefill.mockReturnValueOnce(prefill.promise)
+    const { rerender } = render(<ResearchWorkspace />)
+    await waitFor(() => expect(mockConsumePrefill).toHaveBeenCalledTimes(1))
+    activateOwnedFixture()
+    rerender(<ResearchWorkspace />)
+    await act(async () => {
+      prefill.resolve({
+        kind: "knowledge_qa_thread",
+        query: "old account",
+        sources: [{ mediaId: 9, title: "Old source", type: "pdf" }]
+      })
+    })
+    expect(testState.addSources).not.toHaveBeenCalled()
+    expect(testState.captureToCurrentNote).not.toHaveBeenCalled()
+  })
+
+  it("does not replace failed owned status reads with generic media readiness", async () => {
+    activateOwnedFixture()
+    testState.sources = [
+      {
+        id: "processing",
+        mediaId: 101,
+        title: "Processing",
+        type: "pdf",
+        addedAt: new Date(),
+        status: "processing"
+      }
+    ]
+    mockGetWorkspaceSourcesStatus.mockRejectedValue(
+      new Error("Status unavailable")
+    )
+    render(<ResearchWorkspace />)
+    await waitFor(() => expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalled())
+    await act(async () => {})
+    expect(mockGetMediaDetails).not.toHaveBeenCalled()
+    expect(testState.setSourceStatusById).not.toHaveBeenCalled()
   })
 
   it("does not show a migration details action when there is no migration notice", async () => {
@@ -1450,6 +1707,109 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     expect(testState.createNewWorkspace).toHaveBeenCalledTimes(1)
   })
 
+  it("keeps focus out of the composer while owned archive completion recovery blocks editing", async () => {
+    activateOwnedFixture()
+    const user = userEvent.setup()
+    const view = render(
+      <>
+        <ResearchWorkspace />
+        <div data-workspace-blocking-recovery="workspace-1">
+          <button>Finish archiving</button>
+        </div>
+      </>
+    )
+    const recovery = screen.getByRole("button", { name: "Finish archiving" })
+    recovery.focus()
+    await user.keyboard("{Alt>}{Shift>}2{/Shift}{/Alt}")
+    expect(recovery).toHaveFocus()
+    expect(
+      screen.getByRole("textbox", { name: "Workspace composer" })
+    ).not.toHaveFocus()
+
+    view.rerender(
+      <>
+        <ResearchWorkspace />
+        <div />
+      </>
+    )
+    await user.keyboard("{Alt>}{Shift>}2{/Shift}{/Alt}")
+    await waitFor(() => expect(
+      screen.getByRole("textbox", { name: "Workspace composer" })
+    ).toHaveFocus())
+  })
+
+  it("blocks workspace creation and search behind active owned archive recovery", async () => {
+    activateOwnedFixture()
+    render(
+      <>
+        <ResearchWorkspace />
+        <div data-workspace-blocking-recovery="workspace-1">
+          <button>Finish archiving</button>
+        </div>
+      </>
+    )
+    const recovery = screen.getByRole("button", { name: "Finish archiving" })
+    recovery.focus()
+    fireEvent.keyDown(recovery, { key: "N", altKey: true, shiftKey: true })
+    fireEvent.keyDown(recovery, { key: "k", altKey: true })
+    expect(testState.createNewWorkspace).not.toHaveBeenCalled()
+    expect(
+      screen.queryByRole("dialog", { name: "Search workspace" })
+    ).not.toBeInTheDocument()
+    expect(recovery).toHaveFocus()
+  })
+
+  it("leaves Tab and Enter available to the recovery action", async () => {
+    activateOwnedFixture()
+    const finish = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <>
+        <ResearchWorkspace />
+        <div data-workspace-blocking-recovery="workspace-1">
+          <button>Recovery details</button>
+          <button onClick={finish}>Finish archiving</button>
+        </div>
+      </>
+    )
+    screen.getByRole("button", { name: "Recovery details" }).focus()
+    await user.tab()
+    expect(
+      screen.getByRole("button", { name: "Finish archiving" })
+    ).toHaveFocus()
+    await user.keyboard("{Enter}")
+    expect(finish).toHaveBeenCalledTimes(1)
+    expect(testState.createNewWorkspace).not.toHaveBeenCalled()
+  })
+
+  it.each(["legacy", "other-workspace", "inactive"])(
+    "does not block workspace shortcuts for a %s recovery marker",
+    async (kind) => {
+      if (kind !== "legacy") activateOwnedFixture()
+      const user = userEvent.setup()
+      render(
+        <>
+          <ResearchWorkspace />
+          <div
+            data-workspace-blocking-recovery={
+              kind === "inactive"
+                ? undefined
+                : kind === "other-workspace"
+                  ? "other"
+                  : "workspace-1"
+            }
+          />
+        </>
+      )
+      fireEvent.keyDown(window, { key: "N", altKey: true, shiftKey: true })
+      expect(testState.createNewWorkspace).toHaveBeenCalledTimes(1)
+      await user.keyboard("{Alt>}{Shift>}2{/Shift}{/Alt}")
+      await waitFor(() => expect(
+        screen.getByRole("textbox", { name: "Workspace composer" })
+      ).toHaveFocus())
+    }
+  )
+
   it("starts a new note draft with Alt+N", () => {
     testState.currentNote = {
       id: undefined,
@@ -1758,13 +2118,13 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       )
     })
 
-    expect(testState.setSourceStatusByMediaId).not.toHaveBeenCalledWith(
-      808,
+    expect(testState.setSourceStatusById).not.toHaveBeenCalledWith(
+      "source-processing",
       "ready"
     )
   })
 
-  it("does not let media-detail fallback override a partial workspace status projection", async () => {
+  it("does not let media-detail fallback override active ingest on a partial source", async () => {
     const partialReadiness = {
       metadata_ready: true,
       text_extracted: true,
@@ -1793,6 +2153,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
             title: "Partially queryable source",
             state: "partially_queryable",
             status_reason: "vector_index_pending",
+            stale: false,
+            job: { status: "processing", job_type: "workspace_source_ingest", id: 17 },
             readiness: partialReadiness,
             progress_percent: 75,
             progress_message:
@@ -1819,8 +2181,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     render(<ResearchWorkspace />)
 
     await waitFor(() => {
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        808,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-partial",
         "processing",
         "Text search is available while vector indexing continues.",
         partialReadiness,
@@ -1836,17 +2198,12 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
         })
       )
     })
-    await waitFor(() => {
-      expect(mockGetMediaDetails).toHaveBeenCalledWith(
-        808,
-        expect.objectContaining({
-          include_content: true
-        })
-      )
-    })
+    // Reads may start only before the server covers this source; later answers would be discarded.
+    const covered = mockGetWorkspaceSourcesStatus.mock.invocationCallOrder[0]
+    expect(mockGetMediaDetails.mock.invocationCallOrder.filter(order => order > covered)).toEqual([])
 
-    expect(testState.setSourceStatusByMediaId).toHaveBeenLastCalledWith(
-      808,
+    expect(testState.setSourceStatusById).toHaveBeenLastCalledWith(
+      "source-partial",
       "processing",
       "Text search is available while vector indexing continues.",
       partialReadiness,
@@ -2044,8 +2401,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     })
 
     await waitFor(() => {
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        101,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-ready",
         "ready",
         "Ready for grounded questions.",
         expect.objectContaining({
@@ -2062,8 +2419,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
           retryEligible: false
         })
       )
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        102,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-indexing",
         "processing",
         "Indexing",
         expect.objectContaining({
@@ -2080,8 +2437,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
           retryEligible: false
         })
       )
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        103,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-missing",
         "error",
         "Media item is missing.",
         expect.objectContaining({
@@ -2102,6 +2459,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
   })
 
   it("reconciles source status when capabilities fail independently", async () => {
+    testState.sources = [{ id: "source-ready", mediaId: 101, title: "Source", type: "pdf", addedAt: new Date() }]
     mockGetWorkspaceSourcesStatus.mockResolvedValueOnce(makeStatusPayload())
     mockGetWorkspaceCapabilities.mockRejectedValueOnce(
       new Error("Capabilities unavailable")
@@ -2110,8 +2468,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     render(<ResearchWorkspace />)
 
     await waitFor(() => {
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        101,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-ready",
         "ready",
         "Ready for grounded questions.",
         expect.objectContaining({
@@ -2143,6 +2501,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
   })
 
   it("uses the canonical workspace context envelope when available", async () => {
+    testState.sources = [{ id: "source-ready", mediaId: 404, title: "Source", type: "pdf", addedAt: new Date() }]
     ;(tldwClient as unknown as { getWorkspaceContext: typeof mockGetWorkspaceContext }).getWorkspaceContext =
       mockGetWorkspaceContext
     mockGetWorkspaceContext.mockResolvedValueOnce(
@@ -2173,8 +2532,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     })
     expect(mockGetWorkspaceSourcesStatus).not.toHaveBeenCalled()
     expect(mockGetWorkspaceCapabilities).not.toHaveBeenCalled()
-    expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-      404,
+    expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+      "source-ready",
       "ready",
       "Context source ready",
       expect.objectContaining({
@@ -2522,6 +2881,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
   })
 
   it("ignores source status projection responses for a previous workspace", async () => {
+    testState.sources = [{ id: "source-ready", mediaId: 201, title: "Source", type: "pdf", addedAt: new Date() }]
     mockGetWorkspaceSourcesStatus.mockResolvedValueOnce(
       makeStatusPayload({
         workspace_id: "workspace-other",
@@ -2545,14 +2905,14 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       expect(mockGetWorkspaceCapabilities).toHaveBeenCalledWith("workspace-1")
     })
 
-    expect(testState.setSourceStatusByMediaId).not.toHaveBeenCalledWith(
-      201,
-      expect.any(String),
-      expect.any(String)
-    )
+    expect(testState.setSourceStatusById).not.toHaveBeenCalled()
   })
 
   it("fails closed for unknown lifecycle states and ignores nullable media ids", async () => {
+    testState.sources = [
+      { id: "source-null-media", mediaId: 301, title: "Missing", type: "pdf", addedAt: new Date() },
+      { id: "source-unknown-state", mediaId: 302, title: "Unknown", type: "pdf", addedAt: new Date() }
+    ]
     mockGetWorkspaceSourcesStatus.mockResolvedValueOnce(
       makeStatusPayload({
         sources: [
@@ -2585,8 +2945,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     render(<ResearchWorkspace />)
 
     await waitFor(() => {
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        302,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-unknown-state",
         "error",
         "unrecognized_lifecycle_state",
         expect.objectContaining({
@@ -2602,11 +2962,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
         })
       )
     })
-    expect(testState.setSourceStatusByMediaId).not.toHaveBeenCalledWith(
-      null,
-      expect.any(String),
-      expect.any(String)
-    )
+    expect(testState.setSourceStatusById).toHaveBeenCalledTimes(1)
   })
 
   it("does not start overlapping source status projection polls", async () => {
@@ -2675,8 +3031,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
           include_content: true
         })
       )
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        808,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-processing",
         "ready"
       )
     })
@@ -2709,8 +3065,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
           include_content: true
         })
       )
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        808,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-processing",
         "ready"
       )
     })
@@ -2767,7 +3123,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     await waitFor(() => {
       expect(mockGetMediaDetails).toHaveBeenCalledTimes(1)
     })
-    expect(testState.setSourceStatusByMediaId).not.toHaveBeenCalled()
+    expect(testState.setSourceStatusById).not.toHaveBeenCalled()
 
     statusDeferred.resolve(makeStatusPayload())
     capabilitiesDeferred.resolve(makeCapabilitiesPayload())
@@ -2778,8 +3134,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
 
     await waitFor(() => {
       expect(mockGetMediaDetails).toHaveBeenCalledTimes(2)
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        909,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-processing-error",
         "error",
         "Malformed metadata"
       )

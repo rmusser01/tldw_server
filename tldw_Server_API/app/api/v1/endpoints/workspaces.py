@@ -5,6 +5,8 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import os
+from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
@@ -23,18 +25,26 @@ from fastapi import (
     WebSocketException,
     status,
 )
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from loguru import logger
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import MutableHeaders
+from starlette.types import Message, Receive, Scope, Send
 
 import tldw_Server_API.app.api.v1.API_Deps.jobs_deps as _jobs_deps
 import tldw_Server_API.app.core.Sharing.workspace_deletion_hook as _workspace_deletion_hook
 import tldw_Server_API.app.core.Workspaces.service_capabilities as _service_capabilities
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     User,
+    get_auth_principal,
     get_request_user,
+    rbac_rate_limit,
+    require_api_key_scope,
     require_expected_user,
     require_expected_user_if_present,
+    require_permissions,
 )
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
@@ -49,6 +59,9 @@ from tldw_Server_API.app.api.v1.schemas.research_workspace_outputs import (
 )
 from tldw_Server_API.app.api.v1.schemas.workspace_schemas import (
     StatusResponse,
+    VectorIndexCommand,
+    VectorIndexCommandResponse,
+    VectorIndexErrorResponse,
     WorkspaceArtifactCreateRequest,
     WorkspaceArtifactExportRequest,
     WorkspaceArtifactExportResponse,
@@ -57,6 +70,7 @@ from tldw_Server_API.app.api.v1.schemas.workspace_schemas import (
     WorkspaceAssistantDefaults,
     WorkspaceCapabilitiesResponse,
     WorkspaceContextResponse,
+    WorkspaceDeletionStatusResponse,
     WorkspaceEffectiveAssistantDefault,
     WorkspaceFileInventoryEntryKind,
     WorkspaceFileInventoryItemsResponse,
@@ -109,15 +123,20 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_READ_RATE_LIMIT,
     WORKSPACES_WRITE_RATE_LIMIT,
 )
+from tldw_Server_API.app.core.AuthNZ.permissions import WORKSPACES_SOURCES_INDEX
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
 from tldw_Server_API.app.core.config_sections.workspaces import workspace_pty_enabled
 from tldw_Server_API.app.core.DB_Management import research_studio_exchange, research_studio_history
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation, current_connection_state
 from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import ResearchQuickNoteCheckpointPending
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
     WorkspaceSourceSavedViewConflictError,
     WorkspaceSourceSavedViewNotFoundError,
 )
@@ -133,6 +152,7 @@ from tldw_Server_API.app.core.Research_Workspace.output_jobs import (
 from tldw_Server_API.app.core.Sandbox.store import get_store as get_sandbox_store
 from tldw_Server_API.app.core.Sandbox.workspace_volumes import SandboxWorkspaceVolumeService
 from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import MAX_FILE_BYTES
+from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Workspaces.activity_index import WorkspaceActivityIndexService
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
     WorkspacePersonaProfileCache,
@@ -147,7 +167,7 @@ from tldw_Server_API.app.core.Workspaces.file_inventory_jobs import (
     enqueue_workspace_file_inventory_scan_job,
 )
 from tldw_Server_API.app.core.Workspaces.job_status import (
-    list_recent_workspace_source_ingest_jobs,
+    read_workspace_ingest_snapshot,
 )
 from tldw_Server_API.app.core.Workspaces.membership_request_metadata import (
     build_workspace_membership_request_metadata,
@@ -194,7 +214,20 @@ from tldw_Server_API.app.core.Workspaces.workspace_artifact_exports import (
 
 router = APIRouter(route_class=NotesPublicationRoute)
 
-WORKSPACE_ACTIVE_JOB_STATUSES = {"queued", "processing", "running", "retrying"}
+
+class _WorkspaceDeletionStatusRoute(APIRoute):
+    """Prevent caching of deletion-state responses, including dependency errors."""
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def no_store_send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+            await send(message)
+
+        # Let Starlette dispatch registered exception handlers before decorating their responses.
+        await super().handle(scope, receive, no_store_send)
+
+
 JOB_ERROR_CODE_ALLOWED_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
 )
@@ -516,17 +549,9 @@ def _context_source_payload(
     source: dict[str, Any],
     source_status: dict[str, Any],
 ) -> dict[str, Any]:
-    base = _src_to_response(source).model_dump()
-    source_status = {"id": source["id"], **source_status}
     return {
-        **base,
-        "state": source_status.get("state") or "missing_media",
-        "status_reason": source_status.get("status_reason") or "unknown",
-        "readiness": source_status.get("readiness") or {},
-        "progress_percent": source_status.get("progress_percent"),
-        "progress_message": source_status.get("progress_message"),
-        "job": source_status.get("job"),
-        "updated_at": source_status.get("updated_at") or "",
+        **_src_to_response(source).model_dump(),
+        **source_status,
         "preview": _source_preview_summary(workspace_id, source_status),
     }
 
@@ -1036,75 +1061,6 @@ def try_get_workspace_job_manager() -> JobManager | None:
         return None
 
 
-def _normalize_job_mapping(value: Any) -> dict[str, Any]:
-    """Normalize Jobs payload/result fields that may arrive as JSON strings."""
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, str):
-        try:
-            parsed = json.loads(value)
-        except json.JSONDecodeError:
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
-    return {}
-
-
-def _workspace_source_match_keys(sources: list[dict[str, Any]]) -> set[str]:
-    keys: set[str] = set()
-    for source in sources:
-        media_id = source.get("media_id")
-        if media_id is not None:
-            keys.add(f"media:{media_id}")
-        for field in ("id",):
-            raw = source.get(field)
-            if raw:
-                keys.add(f"{field}:{str(raw).strip()}")
-    return keys
-
-
-def _job_match_keys(job: dict[str, Any]) -> set[str]:
-    keys: set[str] = set()
-    payload = _normalize_job_mapping(job.get("payload"))
-    result = _normalize_job_mapping(job.get("result"))
-    for container in (payload, result):
-        media_id = container.get("media_id")
-        if media_id is not None:
-            keys.add(f"media:{media_id}")
-    for field in ("source_id", "workspace_source_id"):
-        raw = payload.get(field) or result.get(field)
-        if raw:
-            keys.add(f"id:{str(raw).strip()}")
-    return keys
-
-
-def _job_workspace_id(job: dict[str, Any]) -> str | None:
-    payload = _normalize_job_mapping(job.get("payload"))
-    result = _normalize_job_mapping(job.get("result"))
-    raw = payload.get("workspace_id") or result.get("workspace_id")
-    return str(raw).strip() if raw else None
-
-
-def _active_workspace_jobs(
-    jobs: list[dict[str, Any]],
-    sources: list[dict[str, Any]],
-    workspace_id: str,
-) -> list[dict[str, Any]]:
-    source_keys = _workspace_source_match_keys(sources)
-    if not source_keys:
-        return []
-    active_jobs: list[dict[str, Any]] = []
-    for job in jobs:
-        status_value = str(job.get("status") or "").strip().lower()
-        if status_value not in WORKSPACE_ACTIVE_JOB_STATUSES:
-            continue
-        matched_workspace_id = _job_workspace_id(job)
-        if matched_workspace_id != workspace_id:
-            continue
-        if _job_match_keys(job).intersection(source_keys):
-            active_jobs.append(job)
-    return active_jobs
-
-
 def _enqueue_workspace_source_ingest_job(
     *,
     jm: JobManager | None,
@@ -1126,7 +1082,7 @@ def _enqueue_workspace_source_ingest_job(
 @router.get(
     "/",
     response_model=WorkspaceListResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="List workspaces",
 )
 async def list_workspaces(
@@ -1207,7 +1163,7 @@ async def upsert_workspace(
 @router.patch(
     "/{workspace_id}",
     response_model=WorkspaceResponse,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Update workspace",
 )
 async def patch_workspace(
@@ -1242,21 +1198,44 @@ async def patch_workspace(
 @router.delete(
     "/{workspace_id}",
     status_code=204,
-    dependencies=[Depends(WORKSPACES_DELETE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_DELETE_RATE_LIMIT)],
     summary="Delete workspace",
 )
 async def delete_workspace(
     workspace_id: str,
+    expected_version: int | None = Query(
+        default=None, ge=1, le=2_147_483_646,
+        description="Observed version; reserves a signed 32-bit successor for the tombstone.",
+    ),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
     """Soft-delete a workspace and cascade soft-delete its conversations."""
-    ws = _require_workspace(db, workspace_id)
     owner_user_id = current_user.id_int
     if owner_user_id is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid_user_id")
+
+    def delete_operation() -> None:
+        # A cancelled request may retire its checkout between the two commits.
+        # Give the worker its own lifetime, but never escape a caller transaction.
+        state = current_connection_state(db) if db.backend_type == BackendType.POSTGRESQL else None
+        if state is not None and (state.borrowed or state.tx_depth or (state.conn is not None and chacha_in_transaction(db))):
+            raise ConflictError("Workspace deletion requires an outermost transaction boundary.",
+                                entity="workspaces", entity_id=workspace_id)
+        try:
+            with chacha_operation(independent=True) if state is not None else contextlib.nullcontext():
+                ws = _require_workspace(db, workspace_id)
+                version = ws["version"] if expected_version is None else expected_version
+                db.workspace_store.delete_workspace(workspace_id, version)
+        finally:
+            if state is None:
+                db.close_connection()
+
     try:
-        db.workspace_store.delete_workspace(workspace_id, ws["version"])
+        await run_in_threadpool(delete_operation)
+    except KeywordPublicationCommittedCleanupError:
+        # The store only exposes this after the final cascade commits, not after admission closure.
+        logger.warning("Workspace {} was deleted but database checkout cleanup failed", workspace_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to delete workspace") from exc
     try:
@@ -1268,6 +1247,47 @@ async def delete_workspace(
             workspace_id,
             current_user.id,
         )
+
+
+async def get_workspace_deletion_status(
+    workspace_id: str,
+    response: Response,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+):
+    """Read owner-only canonical state, not attribution of who caused deletion."""
+    response.headers["Cache-Control"] = "no-store"
+
+    def status_operation() -> dict[str, Any] | None:
+        request_owned = db.backend_type == BackendType.POSTGRESQL and current_connection_state(db) is not None
+        try:
+            return db.workspace_store.get_workspace(workspace_id, include_deleted=True)
+        finally:
+            if not request_owned:
+                db.close_connection()
+
+    try:
+        ws = await run_in_threadpool(status_operation)
+    except (ConflictError, InputError, CharactersRAGDBError) as exc:
+        error = map_db_error_to_http(exc, default_detail="Failed to fetch workspace deletion status")
+        error.headers = {**(error.headers or {}), "Cache-Control": "no-store"}
+        raise error from exc
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Workspace not found", headers={"Cache-Control": "no-store"})
+    return WorkspaceDeletionStatusResponse(
+        workspace_id=workspace_id, deleted=ws["deleted"], version=ws["version"],
+    )
+
+
+router.add_api_route(
+    "/{workspace_id}/deletion-status",
+    get_workspace_deletion_status,
+    methods=["GET"],
+    response_model=WorkspaceDeletionStatusResponse,
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
+    summary="Get owner workspace deletion state",
+    route_class_override=_WorkspaceDeletionStatusRoute,
+)
 
 
 # ── Memberships ─────────────────────────────────────────────────
@@ -1767,10 +1787,199 @@ async def list_sources(
     return [_src_to_response(s) for s in sources]
 
 
+class _VectorCommandRoute(NotesPublicationRoute):
+    """Keep invalid input, including unknown field names and discriminators, out of errors."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                raise HTTPException(422, detail={"code": "vector_invalid_command"}) from None
+            except HTTPException as exc:
+                if isinstance(exc.detail, dict) and "code" in exc.detail:
+                    raise
+                reason = {
+                    400: "vector_invalid_command",
+                    401: "authentication_required",
+                    403: "vector_permission_denied",
+                    404: "vector_source_unavailable",
+                    429: "vector_rate_limited",
+                }.get(exc.status_code, "vector_unavailable")
+                raise HTTPException(exc.status_code, detail={"code": reason}, headers=exc.headers) from None
+
+        return handle
+
+
+async def _require_vector_user(
+    expected_user_id: str = Header(alias="X-TLDW-Expected-User-ID"),
+    principal: AuthPrincipal = Depends(get_auth_principal),
+) -> None:
+    """Unlike legacy reads, commands require the caller's account assertion."""
+    await require_expected_user(expected_user_id, principal)
+
+
+def _has_vector_grant(principal: AuthPrincipal) -> bool:
+    """Match the explicit, reproducible user authority required by vector policy."""
+    return (
+        principal.kind == "user" and not principal.impersonation and principal.api_key_id is None
+        and principal.user_id is not None and principal.user_id > 0
+        and WORKSPACES_SOURCES_INDEX in principal.permissions
+    )
+
+
+def _active_vector_owner(
+    principal: AuthPrincipal, db: CharactersRAGDB, workspace: dict[str, Any],
+) -> bool:
+    """Only the open, active owner namespace can authorize source commands."""
+    return (
+        str(principal.user_id) == db.owner_user_id
+        and workspace.get("access_level", "owner") == "owner"
+        and not workspace.get("archived")
+        and not workspace.get("native_chat_admission_closed")
+    )
+
+
+async def _workspace_source_projection(
+    principal: AuthPrincipal | None,
+    workspace_id: str,
+    workspace: dict[str, Any],
+    sources: list[dict[str, Any]],
+    *,
+    db: CharactersRAGDB,
+    current_user: User,
+    media_db: Any,
+    jm: JobManager | None,
+    allow_paid: bool = True,
+    complete_selection: bool = True,
+) -> dict[str, Any]:
+    """Enrich the existing selection once, without requiring indexing rights for coverage."""
+    from tldw_Server_API.app.core.Workspaces import vector_status
+
+    # Legacy implicit-all workspaces can have no stored selection flags.
+    # Missing mode metadata and an explicit empty selection must stay empty.
+    mode = workspace.get("source_selection_explicit")
+    if mode is not None and not mode and not any(source.get("selected") for source in sources):
+        # A command only projects its target. Check the other flags before inferring all.
+        if complete_selection or not any(
+            item.get("selected") for item in db.workspace_store.list_workspace_sources(workspace_id)
+        ):
+            sources = [{**source, "selected": True} for source in sources]
+    projection = build_source_status_projection(
+        workspace_id=workspace_id,
+        sources=sources,
+        media_db=media_db,
+        jobs=read_workspace_ingest_snapshot(jm, owner_user_id=current_user.id),
+    )
+    # Direct calls outside FastAPI may not have resolved the dependency.
+    if not isinstance(principal, AuthPrincipal):
+        principal = None
+    enriched = await vector_status.enrich_vector_status(
+        principal, workspace_id, sources, projection,
+        media_db=media_db, jm=jm, workspace=workspace, allow_paid=allow_paid,
+    )
+    may_offer = (
+        is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED"))
+        and principal is not None
+        and _has_vector_grant(principal)
+        and str(principal.user_id) == str(current_user.id)
+        and _active_vector_owner(principal, db, workspace)
+    )
+    if not may_offer:
+        for source in enriched["sources"]:
+            vector = source.get("vector_index")
+            if vector:
+                source["vector_index"] = {
+                    key: vector[key] for key in ("availability", "activity", "reason", "verified_at") if key in vector
+                }
+    return enriched
+
+
+def _require_vector_source(
+    db: CharactersRAGDB, principal: AuthPrincipal, workspace_id: str, source_id: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Resolve the exact visible binding before submission and again for the response."""
+    workspace = _require_workspace(db, workspace_id)
+    if not _active_vector_owner(principal, db, workspace):
+        raise HTTPException(404, detail={"code": "vector_source_unavailable"})
+    source = db.workspace_store.get_workspace_source(workspace_id, source_id)
+    if not source or source.get("workspace_id") != workspace_id or source.get("id") != source_id:
+        raise HTTPException(404, detail={"code": "vector_source_unavailable"})
+    return workspace, source
+
+
+async def index_workspace_source(
+    workspace_id: str,
+    source_id: str,
+    body: VectorIndexCommand,
+    response: Response,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+    current_user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    media_db: Any | None = Depends(try_get_media_db_for_user),
+    jm: JobManager | None = Depends(try_get_workspace_job_manager),
+) -> VectorIndexCommandResponse:
+    """Submit an explicit source command and return current status, even on receipt replay."""
+    from tldw_Server_API.app.core.Workspaces import vector_commands
+
+    if not _has_vector_grant(principal):
+        raise HTTPException(403, detail={"code": "vector_permission_denied"})
+    if str(principal.user_id) != str(current_user.id):
+        raise HTTPException(404, detail={"code": "vector_source_unavailable"})
+    if not is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED")):
+        raise HTTPException(503, detail={"code": "vector_disabled"})
+    try:
+        _require_vector_source(db, principal, workspace_id, source_id)
+        result = await vector_commands.submit_vector_command(
+            principal, workspace_id, source_id, body.model_dump(),
+        )
+        workspace, source = _require_vector_source(db, principal, workspace_id, source_id)
+        projection = await _workspace_source_projection(
+            principal, workspace_id, workspace, [source],
+            db=db, current_user=current_user, media_db=media_db, jm=jm,
+            allow_paid=result.outcome != "replayed" and body.root.action != "recheck",
+            complete_selection=False,
+        )
+        response.status_code = status.HTTP_202_ACCEPTED if result.active else status.HTTP_200_OK
+        response.headers["Cache-Control"] = "no-store"
+        return VectorIndexCommandResponse(
+            outcome=result.outcome, job_uuid=result.job_uuid, source=projection["sources"][0],
+        )
+    except vector_commands.VectorCommandError as exc:
+        raise HTTPException(exc.status_code, detail={"code": exc.code}) from None
+    except (CharactersRAGDBError, ConflictError, InputError, RuntimeError, OSError, ValueError):
+        raise HTTPException(503, detail={"code": "vector_unavailable"}) from None
+
+
+router.add_api_route(
+    "/{workspace_id}/sources/{source_id}/vector-index",
+    index_workspace_source,
+    methods=["POST"],
+    dependencies=[
+        Depends(_require_vector_user),
+        Depends(require_permissions(WORKSPACES_SOURCES_INDEX)),
+        # Grants nothing: _has_vector_grant refuses every account API key. It only stops an
+        # under-scoped key with 403 before the rate limits and body validation can answer.
+        Depends(require_api_key_scope("write", allow_admin_bypass=False)),
+        Depends(WORKSPACES_WRITE_RATE_LIMIT),
+        Depends(rbac_rate_limit("embeddings.create")),
+    ],
+    response_model=VectorIndexCommandResponse,
+    responses={
+        202: {"model": VectorIndexCommandResponse, "description": "Active admission or replay"},
+        **{code: {"model": VectorIndexErrorResponse} for code in (401, 403, 404, 409, 412, 413, 422, 429, 503)},
+    },
+    route_class_override=_VectorCommandRoute,
+    summary="Index or check an owned workspace source",
+)
+
+
 @router.get(
     "/{workspace_id}/sources/status",
     response_model=WorkspaceSourceStatusListResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="Get workspace source ingestion and indexing status",
 )
 async def get_sources_status(
@@ -1779,22 +1988,17 @@ async def get_sources_status(
     media_db: Any | None = Depends(try_get_media_db_for_user),
     jm: JobManager | None = Depends(try_get_workspace_job_manager),
     current_user: User = Depends(get_request_user),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> WorkspaceSourceStatusListResponse:
     """Return read-computed ingestion, extraction, chunking, and indexing status."""
-    _require_workspace(db, workspace_id)
+    workspace = _require_workspace(db, workspace_id)
     try:
         sources = db.workspace_store.list_workspace_sources(workspace_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace source status") from exc
-    jobs = list_recent_workspace_source_ingest_jobs(
-        jm,
-        owner_user_id=current_user.id,
-    )
-    payload = build_source_status_projection(
-        workspace_id=workspace_id,
-        sources=sources,
-        media_db=media_db,
-        jobs=jobs,
+    payload = await _workspace_source_projection(
+        principal, workspace_id, workspace, sources,
+        db=db, current_user=current_user, media_db=media_db, jm=jm,
     )
     return WorkspaceSourceStatusListResponse(**payload)
 
@@ -1802,7 +2006,7 @@ async def get_sources_status(
 @router.get(
     "/{workspace_id}/capabilities",
     response_model=WorkspaceCapabilitiesResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="Get workspace capability gates",
 )
 async def get_workspace_capabilities(
@@ -1823,7 +2027,7 @@ async def get_workspace_capabilities(
         workspace_id=workspace_id,
         sources=sources,
         media_db=media_db,
-        jobs=list_recent_workspace_source_ingest_jobs(
+        jobs=read_workspace_ingest_snapshot(
             jm,
             owner_user_id=current_user.id,
         ),
@@ -1842,7 +2046,7 @@ async def get_workspace_capabilities(
 @router.get(
     "/{workspace_id}/context",
     response_model=WorkspaceContextResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="Get workspace page context",
 )
 async def get_workspace_context(
@@ -1851,6 +2055,7 @@ async def get_workspace_context(
     media_db: Any | None = Depends(try_get_media_db_for_user),
     jm: JobManager | None = Depends(try_get_workspace_job_manager),
     current_user: User = Depends(get_request_user),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> WorkspaceContextResponse:
     """Return the canonical read model for the workspace page shell."""
     workspace = _require_workspace(db, workspace_id)
@@ -1864,15 +2069,9 @@ async def get_workspace_context(
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace context") from exc
 
-    jobs = list_recent_workspace_source_ingest_jobs(
-        jm,
-        owner_user_id=current_user.id,
-    )
-    status_payload = build_source_status_projection(
-        workspace_id=workspace_id,
-        sources=sources,
-        media_db=media_db,
-        jobs=jobs,
+    status_payload = await _workspace_source_projection(
+        principal, workspace_id, workspace, sources,
+        db=db, current_user=current_user, media_db=media_db, jm=jm,
     )
     capability_payload = build_workspace_capability_projection(
         workspace=workspace_projection,
@@ -1935,10 +2134,7 @@ async def get_workspace_context(
         )
         for source in sources
     ]
-    active_jobs = [
-        _job_status_payload(job)
-        for job in _active_workspace_jobs(jobs, sources, workspace_id)
-    ]
+    active_jobs = status_payload["active_jobs"]
     return WorkspaceContextResponse.model_validate(
         {
             "workspace_id": workspace_id,
@@ -2400,7 +2596,7 @@ async def list_workspace_file_inventory_items(
 @router.get(
     "/{workspace_id}/sources/{source_id}/preview",
     response_model=WorkspaceSourcePreviewResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="Preview workspace source content and evidence",
 )
 async def get_source_preview(
@@ -2428,7 +2624,7 @@ async def get_source_preview(
         workspace_id=workspace_id,
         sources=[source],
         media_db=media_db,
-        jobs=list_recent_workspace_source_ingest_jobs(
+        jobs=read_workspace_ingest_snapshot(
             jm,
             owner_user_id=current_user.id,
         ),
@@ -2695,7 +2891,7 @@ async def get_workspace_output_status(
 @router.get(
     "/{workspace_id}/artifacts",
     response_model=list[WorkspaceArtifactResponse],
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="List workspace artifacts",
 )
 async def list_artifacts(
@@ -2716,7 +2912,7 @@ async def list_artifacts(
     "/{workspace_id}/artifacts",
     response_model=WorkspaceArtifactResponse,
     status_code=201,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Add artifact to workspace",
 )
 async def add_artifact(
@@ -2739,7 +2935,7 @@ async def add_artifact(
 @router.put(
     "/{workspace_id}/artifacts/{artifact_id}",
     response_model=WorkspaceArtifactResponse,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Update workspace artifact",
 )
 async def update_artifact(
@@ -3004,7 +3200,7 @@ async def list_notes(
     "/{workspace_id}/notes",
     response_model=WorkspaceNoteResponse,
     status_code=201,
-    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Add note to workspace",
 )
 async def add_note(
@@ -3025,7 +3221,7 @@ async def add_note(
 @router.put(
     "/{workspace_id}/notes/{note_id}",
     response_model=WorkspaceNoteResponse,
-    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Update workspace note",
 )
 async def update_note(
@@ -3052,7 +3248,7 @@ async def update_note(
 @router.delete(
     "/{workspace_id}/notes/{note_id}",
     status_code=204,
-    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_DELETE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_DELETE_RATE_LIMIT)],
     summary="Delete workspace note",
 )
 async def delete_note(
@@ -3088,6 +3284,7 @@ async def unlink_workspace_note_version(
 # ── Horizon 3: Scratch, Files, Turn Diffs, Persistent PTY & Worktrees ────────
 
 
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import chacha_in_transaction
 from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import (
     HOST_PTY_UNAVAILABLE,
     PTYQuotaExceededError,

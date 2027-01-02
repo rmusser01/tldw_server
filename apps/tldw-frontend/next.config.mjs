@@ -230,6 +230,9 @@ const nextConfig = {
     ignoreBuildErrors: true,
   },
   experimental: {
+    // Next 16.5 otherwise inlines a different bootstrap per page. Static pages
+    // cannot nonce it, and our script-src permits only the fixed theme snippet.
+    turbopackSharedRuntime: false,
     // Generation already allows 180s on the client. Next's 30s rewrite default
     // otherwise drops valid backend responses before that budget expires.
     ...(deploymentMode === 'quickstart' ? {
@@ -242,6 +245,11 @@ const nextConfig = {
   },
   turbopack: {
     root: repoWorkspaceRoot,
+    // Turbopack resolves the shared viewer's Vite ?raw glob even on the web.
+    rules: {
+      '*.md': { condition: { path: /extension\/docs\/User_Documentation\// }, type: 'raw' },
+      '*.mdx': { condition: { path: /extension\/docs\/User_Documentation\// }, type: 'raw' },
+    },
     // Keep Turbopack aliases aligned with shared UI + web shims.
     resolveAlias: {
       '@tldw/ui': '../packages/ui/src',

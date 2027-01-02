@@ -11,7 +11,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Callable, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Protocol, TypeVar, cast
 from uuid import UUID, uuid4
 
 from loguru import logger
@@ -21,6 +21,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
     DatabaseError,
     InputError,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunks_repository import (
+    chunks_are_outdated,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.keywords_repository import (
     KeywordsRepository,
@@ -34,6 +37,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import (
 )
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from tldw_Server_API.app.core.Sharing.clone_models import MediaCloneSnapshot
 
 _SnapshotResult = TypeVar("_SnapshotResult")
@@ -460,6 +465,14 @@ def _json_column(value: Any) -> str | None:
         separators=(",", ":"),
         sort_keys=True,
     )
+
+
+class _MediaFtsWriter(Protocol):
+    """Additional session capability required when publishing a clone."""
+
+    def _update_fts_media(
+        self, conn: sqlite3.Connection, media_id: int, title: str, content: str | None,
+    ) -> None: ...
 
 
 class CloneSnapshotRepository:
@@ -1066,7 +1079,9 @@ class CloneSnapshotRepository:
         media_id: int,
         chunks: Sequence[Mapping[str, Any]],
         now: str,
+        outdated: bool = False,
     ) -> None:
+        """Copy chunks. Those older than their text keep their time, so the copy shows it too."""
         for chunk in chunks:
             chunk_text = chunk.get("chunk_text")
             chunk_index = chunk.get("chunk_index")
@@ -1093,7 +1108,7 @@ class CloneSnapshotRepository:
                     self._active_value(),
                     _json_column(_normalize_source_chunk_metadata(chunk.get("metadata"))),
                     str(uuid4()),
-                    now,
+                    _normalize_persisted_value(chunk["last_modified"]) if outdated else now,
                     self.session.client_id,
                     self._active_value(),
                 ),
@@ -1224,6 +1239,7 @@ class CloneSnapshotRepository:
                     media_id=media_id,
                     chunks=snapshot.chunks,
                     now=now,
+                    outdated=bool(snapshot.media.get("chunks_outdated")),
                 )
                 self._insert_transcripts(
                     connection,
@@ -1573,7 +1589,7 @@ class CloneSnapshotRepository:
             )
             if candidate is None:
                 return 0
-            self._verify_persisted_logical_copy(
+            projection = self._verify_persisted_logical_copy(
                 connection,
                 media_id=int(candidate["id"]),
                 operation_id=operation_id,
@@ -1611,6 +1627,12 @@ class CloneSnapshotRepository:
             )
             if cursor.rowcount != 1:
                 raise _operation_conflict()
+            cast(_MediaFtsWriter, self.session)._update_fts_media(
+                connection,
+                media_id,
+                projection["media"]["title"],
+                projection["media"]["content"],
+            )
             return 1
 
     def read(self, media_ids: Sequence[int]) -> dict[int, MediaCloneSnapshot]:
@@ -1705,6 +1727,13 @@ class CloneSnapshotRepository:
             for media_id in requested_ids:
                 media_row = dict(media_by_id[media_id])
                 media_row["keywords"] = tuple(keywords_by_media[media_id])
+                rows = chunks_by_media[media_id]
+                if rows and chunks_are_outdated(
+                    read_rows, media_id, media_row["content"],
+                    [(row["chunk_text"], row["start_char"], row["end_char"]) for row in rows],
+                    min(row["last_modified"] for row in rows),
+                ):
+                    media_row["chunks_outdated"] = True
                 snapshots[media_id] = MediaCloneSnapshot.from_rows(
                     media=media_row,
                     chunks=chunks_by_media[media_id],

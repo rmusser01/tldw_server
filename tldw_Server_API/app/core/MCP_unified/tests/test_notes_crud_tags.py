@@ -1,9 +1,11 @@
-import pytest
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
-from tldw_Server_API.app.core.MCP_unified.modules.implementations.notes_module import NotesModule
+import pytest
+
 from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
+from tldw_Server_API.app.core.MCP_unified.modules.implementations.notes_module import NotesModule
 
 
 class FakeNotesDB:
@@ -13,6 +15,16 @@ class FakeNotesDB:
         self._keywords: Dict[int, str] = {}
         self._keywords_by_text: Dict[str, int] = {}
         self._note_keywords: Dict[str, set[int]] = {}
+        self.keyword_store = self
+
+    def _keyword_publication(self):
+        return nullcontext(self)
+
+    def resolve_desired_keywords(self, conn, tags):
+        return [{"id": self.add_keyword(tag)} for tag in tags]
+
+    def resolve_removal_keyword_ids(self, conn, tags):
+        return {row["id"] for tag in tags if (row := self.get_keyword_by_text(tag))}
 
     def add_note(self, title: str, content: str, note_id: str | None = None, **_kwargs) -> str:
         self._note_counter += 1

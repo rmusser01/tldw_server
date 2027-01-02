@@ -7,7 +7,12 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+    InputError,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.owner_isolation]
 
@@ -242,7 +247,7 @@ def test_owned_note_lifecycle_and_rollback_remain_available(note_owners):
     assert db.update_note(note_owners.own, {"content": "Updated own body"}, expected_version=1)
     assert db.get_note_by_id(note_owners.own)["version"] == 2
     with pytest.raises(RuntimeError, match="caller rollback"):
-        with db.transaction():
+        with db._keyword_publication():
             assert db.update_note(note_owners.own, {"title": "Pending title"}, expected_version=2)
             raise RuntimeError("caller rollback")
     assert db.get_note_by_id(note_owners.own)["title"] == "Bob private Indigo"
@@ -316,10 +321,6 @@ def test_collection_owner_scope(note_owners, operation):
         assert f.bob.count_keyword_collections() == 1
     elif operation == "search":
         assert f.bob.search_keyword_collections("Amber") == []
-    elif operation == "parent-create" and f.bob.backend_type.value == "sqlite":
-        # Historical SQLite collection schema accepts this local integer reference.
-        child = f.bob.add_keyword_collection("Legacy local child", parent_id=foreign)
-        assert f.bob.get_keyword_collection_by_id(child)["parent_id"] == foreign
     else:
         with pytest.raises((ConflictError, CharactersRAGDBError)):
             if operation == "update":
@@ -330,6 +331,8 @@ def test_collection_owner_scope(note_owners, operation):
                 f.bob.add_keyword_collection("Wrong parent child", parent_id=foreign)
             else:
                 f.bob.update_keyword_collection(own, {"parent_id": foreign}, expected_version=1)
+        if operation == "parent-create":
+            assert f.bob.get_keyword_collection_by_name("Wrong parent child") is None
         assert f.alice.get_keyword_collection_by_id(foreign) == before
         assert f.bob.get_keyword_collection_by_id(own)["version"] == 1
 
@@ -376,9 +379,11 @@ def test_owned_organization_reuse_and_transaction_controls(note_owners, operatio
         assert f.alice.get_keyword_by_id(foreign)["version"] == 1
     else:
         with pytest.raises(RuntimeError, match="organization rollback"):
-            with f.bob.transaction():
+            with f.bob._keyword_publication():
                 f.bob.rename_keyword(own, "Pending rename", expected_version=1)
                 f.bob.update_keyword_collection(own_collection, {"name": "Pending collection"}, expected_version=1)
+                assert f.bob.get_keyword_by_id(own)["keyword"] == "Pending rename"
+                assert f.bob.get_keyword_collection_by_id(own_collection)["name"] == "Pending collection"
                 raise RuntimeError("organization rollback")
         assert f.bob.get_keyword_by_id(own)["keyword"] == "Shared keyword label"
         assert f.bob.get_keyword_collection_by_id(own_collection)["name"] == "Owned collection"
@@ -615,34 +620,52 @@ def test_graph_edge_and_sync_snapshot_reads_are_owner_scoped(note_owners, operat
             )
 
 
-@pytest.mark.parametrize("mode", ["nested", "raw-begin", "supplied-connection"])
-def test_note_and_organization_changes_preserve_caller_rollback(note_owners, mode):
+def test_admitted_note_and_organization_changes_preserve_caller_rollback(note_owners):
     f = note_owners
     kw = f.bob.add_keyword("Caller keyword")
     collection = f.bob.add_keyword_collection("Caller collection")
     before = f.bob.get_note_by_id(f.own)
+    with pytest.raises(RuntimeError, match="outer decision"):
+        with f.bob._keyword_publication() as conn:
+            with f.bob.transaction():
+                f.bob.rename_keyword(kw, "Pending caller keyword", expected_version=1)
+                f.bob.link_collection_to_keyword(collection, kw)
+                f.bob.sync_note_folders(f.own, ["Pending/Folder"])
+            f.bob.update_note(f.own, {"content": "Pending caller body"}, expected_version=1, conn=conn)
+            raise RuntimeError("outer decision")
+    assert f.bob.get_note_by_id(f.own) == before
+    assert f.bob.get_keyword_by_id(kw)["keyword"] == "Caller keyword"
+    assert f.bob.get_keywords_for_collection(collection) == []
+    assert f.bob.get_note_folders_for_note(f.own) == []
+
+
+@pytest.mark.parametrize("mode", ["raw-begin", "managed"])
+def test_note_update_refuses_ordinary_supplied_connection_without_touching_caller_work(note_owners, mode):
+    f = note_owners
+    before = f.bob.get_note_by_id(f.own)
+
+    def check(conn):
+        conn.execute("UPDATE notes SET title = ? WHERE id = ?", ("Pending title", f.own))
+        with pytest.raises(InputError, match="current admitted generation"):
+            f.bob.update_note(f.own, {"content": "Refused body"}, expected_version=1, conn=conn)
+        pending = f.bob.get_note_by_id(f.own)
+        assert (pending["title"], pending["content"], pending["version"]) == (
+            "Pending title", before["content"], before["version"]
+        )
+
     if mode == "raw-begin":
         conn = f.bob.get_connection()
         conn.execute("BEGIN")
         try:
-            assert f.bob.update_note(f.own, {"content": "Pending raw write"}, expected_version=1, conn=conn)
-            assert f.bob.get_note_by_id(f.own)["version"] == 2
+            check(conn)
         finally:
             conn.execute("ROLLBACK")
     else:
         with pytest.raises(RuntimeError, match="outer decision"):
             with f.bob.transaction() as conn:
-                if mode == "nested":
-                    with f.bob.transaction():
-                        f.bob.rename_keyword(kw, "Pending caller keyword", expected_version=1)
-                        f.bob.link_collection_to_keyword(collection, kw)
-                        f.bob.sync_note_folders(f.own, ["Pending/Folder"])
-                f.bob.update_note(f.own, {"content": "Pending caller body"}, expected_version=1, conn=conn)
+                check(conn)
                 raise RuntimeError("outer decision")
     assert f.bob.get_note_by_id(f.own) == before
-    assert f.bob.get_keyword_by_id(kw)["keyword"] == "Caller keyword"
-    assert f.bob.get_keywords_for_collection(collection) == []
-    assert f.bob.get_note_folders_for_note(f.own) == []
 
 
 @pytest.mark.parametrize("note_owners", ["postgres"], indirect=True)

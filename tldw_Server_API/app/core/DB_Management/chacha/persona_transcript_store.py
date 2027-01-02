@@ -182,6 +182,7 @@ class PersonaTranscriptStore:
             "SELECT t.* FROM persona_session_transcripts t JOIN persona_sessions s ON s.id=t.session_id "
             "WHERE t.session_id=? AND t.user_id=? AND s.user_id=? AND s.persona_id=t.persona_id AND s.deleted=0",
             (session_id, user_id, user_id),
+            read_only=True,
         ).fetchone()
         if row is None:
             return None
@@ -222,6 +223,7 @@ class PersonaTranscriptStore:
             "WHERE t.user_id=? AND s.user_id=? AND s.persona_id=t.persona_id AND s.deleted=0 "
             f"AND t.session_id IN ({placeholders})",  # nosec B608 -- Only bounded parameter placeholders are interpolated.
             (user_id, user_id, *ids),
+            read_only=True,
         ).fetchall()
         cutoff = (self._now() - timedelta(seconds=TTL_SECONDS)).isoformat()
         return {str(row["session_id"]): self._snapshot(row, cutoff=cutoff, include_turns=False) for row in rows}

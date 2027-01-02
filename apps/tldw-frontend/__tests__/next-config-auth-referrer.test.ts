@@ -15,6 +15,18 @@ const loadConfig = async (mode: string, internalOrigin: string) => {
 
 afterEach(() => vi.unstubAllEnvs());
 
+describe('static WebUI bootstrap', () => {
+  it('keeps the per-page runtime external under the hash-only inline script policy', async () => {
+    const config = await loadConfig('self_host', '');
+    const [global] = await config.headers();
+    const csp = global.headers.find(({ key }: { key: string }) => key === 'Content-Security-Policy');
+    const scripts = csp.value.split(';').find((rule: string) => rule.trim().startsWith('script-src '));
+    expect(scripts).toContain("'sha256-");
+    expect(scripts).not.toContain("'unsafe-inline'");
+    expect(config.experimental.turbopackSharedRuntime).toBe(false);
+  });
+});
+
 describe('auth pages referrer policy', () => {
   it.each([['self_host', ''], ['quickstart', 'http://app:8000']])(
     'serves /auth pages with Referrer-Policy no-referrer after the global rule (%s)',

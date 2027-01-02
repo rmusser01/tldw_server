@@ -10,7 +10,7 @@ In-tree callers build a `RagRunConfig` and call `run_rag_pipeline(rcfg)`; `unifi
 
 ## Auxiliary model calls
 
-HyDE reports `hyde_generation` as `llm` or `heuristic`. The separate `hyde_applied` flag records whether a vector was produced. Provider errors cannot supply search terms, scores, critiques or verification. Check `verification_available` before using a fallback grade or score.
+HyDE reports `hyde_generation` as `llm` or `heuristic`. The separate `hyde_applied` flag records whether a vector was produced. When a run searches a selected embedding space, it records whether the HyDE search returned documents instead. Provider errors cannot supply search terms, scores, critiques or verification. Check `verification_available` before using a fallback grade or score.
 
 ## Active Entrypoints
 

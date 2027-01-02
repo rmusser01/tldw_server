@@ -79,7 +79,7 @@ def test_deleted_conversation_cannot_be_updated(conversation_db, conversation):
 def test_outer_rollback_restores_update_and_search(conversation_db, conversation):
     before = conversation_db.get_conversation_by_id(conversation)
     with pytest.raises(RuntimeError, match="rollback control"):
-        with conversation_db.transaction():
+        with conversation_db._keyword_publication():
             conversation_db.update_conversation(conversation, {"title": "Topaz temporary"}, before["version"])
             raise RuntimeError("rollback control")
     assert conversation_db.get_conversation_by_id(conversation) == before

@@ -604,6 +604,8 @@ def _fail_postgres(manager: JobManager, op: FailureOperation, conn: Any) -> bool
             elem = cur.fetchone()
             if elem is None or (op.expected_uuid is not None and str(elem.get("uuid") or "") != str(op.expected_uuid)):
                 return False
+            if op.retryable and mutation.vector_phase(int(op.job_id)) == "dispatched":
+                return False
             if not mutation.worker_allowed(int(op.job_id), op.worker_id, op.lease_id, op.expected_uuid):
                 return False
             if elem:
@@ -1107,6 +1109,8 @@ def _fail_sqlite(manager: JobManager, op: FailureOperation, conn: Any) -> bool:
             (op.job_id,),
         ).fetchone()
         if rowl is None or (op.expected_uuid is not None and str(rowl["uuid"] or "") != str(op.expected_uuid)):
+            return False
+        if op.retryable and mutation.vector_phase(int(op.job_id)) == "dispatched":
             return False
         if not mutation.worker_allowed(int(op.job_id), op.worker_id, op.lease_id, op.expected_uuid):
             return False

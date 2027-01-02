@@ -67,6 +67,7 @@ def bound_files(service, store, dataset, message_id, payload, *, read):
     if not db.execute_query(
         "SELECT id FROM conversations WHERE id=? AND client_id=? AND scope_type='global' AND deleted=FALSE",
         (parent_id, dataset.owner_user_id),
+        read_only=True,
     ).fetchone():
         raise SyncStoreError("Chat attachment parent is unavailable")
     result = []

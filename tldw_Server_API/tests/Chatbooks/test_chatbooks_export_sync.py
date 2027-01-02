@@ -47,7 +47,7 @@ class FakeDB:
     def transaction(self):
         return _DummyTransaction()
 
-    def execute_query(self, sql, params=(), commit=False):
+    def execute_query(self, sql, params=(), commit=False, read_only=False):
         sql_norm = " ".join(str(sql).strip().split()).lower()
         # Create tables: no-op
         if sql_norm.startswith("create table if not exists export_jobs"):

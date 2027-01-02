@@ -3,12 +3,30 @@
 import csv
 import io
 import json
+import sqlite3
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import notes as endpoint
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    BackendManagedTransaction,
+    BackendType,
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    TransactionContextManager,
+)
+from tldw_Server_API.app.core.Personalization import companion_activity
 from tldw_Server_API.app.core.Sync.v2.factory import default_sync_v2_registry
 from tldw_Server_API.app.core.Sync.v2.notes_provenance_contract import (
     notes_provenance_object_hash,
@@ -648,6 +666,497 @@ def test_inactive_rest_receipt_rolls_back_organization_then_replays_after_reopen
         reopened.close_all_connections()
 
 
+@pytest.fixture()
+def companion_events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Opt the user in to companion activity and collect the events that would be stored."""
+    events: list[dict[str, Any]] = []
+
+    def insert(*, user_id: str, events: list[dict[str, Any]], _stored: list[dict[str, Any]] = events) -> list[str]:
+        _stored.extend(events)
+        return []
+
+    store = SimpleNamespace(insert_companion_activity_events_bulk=insert)
+    monkeypatch.setattr(companion_activity, "is_personalization_enabled", lambda: True)
+    monkeypatch.setattr(companion_activity, "_open_db_for_user", lambda user_id: (store, str(user_id)))
+    monkeypatch.setattr(companion_activity, "_profile_opted_in", lambda *_: True)
+    return events
+
+
+@pytest.fixture()
+def local_provenance_client(
+    tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[TestClient, CharactersRAGDB]]:
+    backend = request.getfixturevalue("pg_restricted_backend") if request.param == "postgres" else None
+    db = CharactersRAGDB(str(tmp_path / "local_notes_provenance.db"), client_id="1", backend=backend)
+    app = FastAPI()
+    if backend is not None:
+        app.add_middleware(ChaChaOperationMiddleware)
+    app.include_router(endpoint.router, prefix=BASE)
+
+    async def user() -> endpoint.User:
+        return endpoint.User(id=1, username="tester", is_active=True, is_admin=True)
+
+    app.dependency_overrides[endpoint.get_request_user] = user
+    app.dependency_overrides[endpoint.get_chacha_db_for_user] = lambda: db
+    app.dependency_overrides[endpoint.get_rate_limiter_dep] = organization_fixtures._NoopRateLimiter
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda _: None,
+    )
+    try:
+        with TestClient(app) as local_client:
+            yield local_client, db
+    finally:
+        db.close_all_connections()
+
+
+_LOCAL_PROVENANCE_BACKENDS = pytest.mark.parametrize(
+    "local_provenance_client", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True,
+)
+
+
+@_LOCAL_PROVENANCE_BACKENDS
+@pytest.mark.parametrize("strategy", ["skip", "overwrite", "create_copy"])
+def test_local_import_settles_note_and_tags_per_row(
+    local_provenance_client: tuple[TestClient, CharactersRAGDB],
+    monkeypatch: pytest.MonkeyPatch,
+    companion_events: list[dict[str, Any]],
+    strategy: str,
+) -> None:
+    client, db = local_provenance_client
+    target = str(uuid4())
+    if strategy != "skip":
+        db.add_note("Original", "Before", note_id=target)
+        assert db.link_note_to_keyword(target, db.add_keyword("Original tag"))
+    original = db.get_note_by_id(target)
+    row = {"id": target, "title": "Changed", "content": "After", "keywords": ["Alpha", "Beta"]}
+    events = companion_events
+
+    def submit(rows):
+        response = client.post(f"{BASE}/import", json={
+            "duplicate_strategy": strategy,
+            "items": [{"file_name": "notes.json", "format": "json", "content": json.dumps(rows)}],
+        })
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def tags(note_id):
+        return {tag["keyword"] for tag in db.get_keywords_for_note(note_id)}
+
+    link = db.link_note_to_keyword
+    pending = []
+
+    def interrupt(note_id, keyword_id):
+        assert link(note_id, keyword_id)
+        if tags(note_id) == {"Alpha", "Beta"}:
+            pending.append(db.get_note_by_id(note_id))
+            if strategy == "create_copy":
+                raise endpoint.ConflictError("Keyword conflict", entity="keywords")
+            if strategy == "overwrite":
+                return False
+            raise CharactersRAGDBError("Late link failure")
+        return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "link_note_to_keyword", interrupt)
+        result = submit([
+            {"title": "First", "content": "One", "keywords": ["First tag"]},
+            row,
+            {"title": "Last", "content": "Three", "keywords": ["Last tag"]},
+        ])
+    assert len(pending) == 1 and pending[0]["content"] == "After"
+    assert (result["created_count"], result["updated_count"], result["failed_count"]) == (2, 0, 1)
+    assert result["files"][0]["errors"][0].startswith("Note 2:")
+    with db.transaction():
+        assert db.get_note_by_id(target) == original
+        assert tags(target) == ({"Original tag"} if original else set())
+        if strategy == "create_copy":
+            assert db.get_note_by_id(pending[0]["id"]) is None
+        assert all(db.get_keyword_by_text(tag) is None for tag in row["keywords"])
+        assert [tags(event["source_id"]) for event in events] == [{"First tag"}, {"Last tag"}]
+
+    retry = submit([row])
+    assert retry["failed_count"] == 0 and len(events) == 3
+    saved_id = events[-1]["source_id"]
+    assert (saved_id != target) == (strategy == "create_copy")
+    saved = db.get_note_by_id(saved_id)
+    assert saved["content"] == "After" and saved["version"] == (2 if strategy == "overwrite" else 1)
+    assert tags(saved_id) == {"Alpha", "Beta"}
+    if strategy == "overwrite":
+        without_tags = {key: value for key, value in row.items() if key != "keywords"}
+        assert submit([without_tags])["updated_count"] == 1
+        assert tags(target) == {"Alpha", "Beta"}
+        assert submit([{**row, "keywords": []}])["updated_count"] == 1
+        assert tags(target) == set()
+
+
+@_LOCAL_PROVENANCE_BACKENDS
+@pytest.mark.parametrize("fault", ["late_exception", "false_link"])
+def test_local_bulk_note_and_keyword_writes_settle_per_item(
+    local_provenance_client: tuple[TestClient, CharactersRAGDB],
+    monkeypatch: pytest.MonkeyPatch,
+    companion_events: list[dict[str, Any]],
+    fault: str,
+) -> None:
+    local_client, db = local_provenance_client
+    first_id, failed_id, last_id = (str(uuid4()) for _ in range(3))
+    alias_id = db.add_keyword("Previous spelling")
+    survivor_id = db.add_keyword("Canonical tag")
+    assert alias_id is not None and survivor_id is not None
+    db.merge_keywords(source_keyword_id=alias_id, target_keyword_id=survivor_id, expected_source_version=1)
+    survivor = db.get_keyword_by_id(survivor_id)
+    assert survivor is not None
+    conversation_id = db.add_conversation({"title": "Bulk note context"})
+    message_id = db.add_message({"conversation_id": conversation_id, "sender": "user", "content": "Source message"})
+    assert conversation_id and message_id
+    failed_tags = ["Discard first tag", "Discard second tag"]
+    failed_item = {"id": failed_id, "title": "Interrupted note", "content": "Atomic body", "keywords": failed_tags}
+    items = [
+        {"id": first_id, "title": "First", "content": "Before", "keywords": ["Previous spelling"]},
+        failed_item,
+        {
+            "id": last_id,
+            "title": "Last",
+            "content": "After",
+            "keywords": ["Previous spelling", "Canonical tag", "New sibling tag"],
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+        },
+    ]
+    attempted = []
+    pending = []
+    original_link = db.link_note_to_keyword
+
+    def snapshot(note_id):
+        return db.get_note_by_id(note_id), {row["keyword"] for row in db.get_keywords_for_note(note_id)}
+
+    def fault_second_link(note_id, keyword_id):
+        if note_id != failed_id:
+            return original_link(note_id, keyword_id)
+        attempted.append(keyword_id)
+        if len(attempted) == 1:
+            return original_link(note_id, keyword_id)
+        if fault == "false_link":
+            pending.append(snapshot(note_id))
+            return False
+        assert original_link(note_id, keyword_id)
+        pending.append(snapshot(note_id))
+        driver_error = BackendDatabaseError if db.backend_type == BackendType.POSTGRESQL else sqlite3.OperationalError
+        diagnostic = "Injected internal keyword write diagnostic"
+        raise CharactersRAGDBError(diagnostic) from driver_error(diagnostic)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "link_note_to_keyword", fault_second_link)
+        response = local_client.post(f"{BASE}/bulk", json={"notes": items})
+
+    assert response.status_code == 207, response.text
+    body = response.json()
+    assert (body["created_count"], body["failed_count"]) == (2, 1)
+    first, rejected, last = body["results"]
+    assert [result["success"] for result in (first, rejected, last)] == [True, False, True]
+    assert rejected["note"] is None
+    assert rejected["error"] == (
+        "Failed to save local note." if fault == "late_exception" else "Note keyword link did not change the relationship"
+    )
+    assert [result["note"]["id"] for result in (first, last)] == [first_id, last_id]
+    assert [event["source_id"] for event in companion_events] == [first_id, last_id]
+
+    assert len(attempted) == 2 and len(pending) == 1
+    pending_note, pending_tags = pending[0]
+    assert pending_note["id"] == failed_id
+    assert pending_tags == (set(failed_tags) if fault == "late_exception" else {failed_tags[0]})
+    # TestClient runs the writer on a different thread and database checkout.
+    with db.transaction():
+        assert snapshot(failed_id) == (None, set())
+        assert all(db.get_keyword_by_text(tag) is None for tag in failed_tags)
+        assert snapshot(first_id)[1] == {"Canonical tag"}
+        assert snapshot(last_id)[1] == {"Canonical tag", "New sibling tag"}
+        assert db.get_keyword_by_id(alias_id) is None
+        assert db.get_keyword_by_id(survivor_id) == survivor
+        last_note, _ = snapshot(last_id)
+        assert (last_note["conversation_id"], last_note["message_id"]) == (conversation_id, message_id)
+
+    retry = local_client.post(f"{BASE}/bulk", json={"notes": [failed_item]})
+    assert retry.status_code == 200, retry.text
+    saved, keywords = snapshot(failed_id)
+    assert saved["content"] == failed_item["content"] and saved["version"] == 1
+    assert keywords == set(failed_tags)
+    assert {row["keyword"] for row in retry.json()["results"][0]["note"]["keywords"]} == keywords
+
+
+@_LOCAL_PROVENANCE_BACKENDS
+def test_local_bulk_tagged_note_acknowledges_committed_snapshot(
+    local_provenance_client: tuple[TestClient, CharactersRAGDB],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    local_client, db = local_provenance_client
+    note_id = str(uuid4())
+    read_provenance = db.note_provenance_store.get
+
+    def fail_after_commit(requested_id, **kwargs):
+        if requested_id == note_id and getattr(db._connection_state(), "publication_admission", None) is None:
+            raise CharactersRAGDBError("Injected post-commit provenance read failure")
+        return read_provenance(requested_id, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db.note_provenance_store, "get", fail_after_commit)
+        response = local_client.post(
+            f"{BASE}/bulk",
+            json={"notes": [{"id": note_id, "title": "Keep acknowledgment", "content": "Body", "keywords": ["Ready"]}]},
+        )
+
+    saved = db.get_note_by_id(note_id)
+    assert saved is not None and saved["version"] == 1
+    assert [row["keyword"] for row in db.get_keywords_for_note(note_id)] == ["Ready"]
+    assert response.status_code == 200, response.text
+    result, = response.json()["results"]
+    assert result["success"] and result["note"]["id"] == note_id
+    assert [row["keyword"] for row in result["note"]["keywords"]] == ["Ready"]
+
+
+@_LOCAL_PROVENANCE_BACKENDS
+@pytest.mark.parametrize("operation", ["create", "replace"])
+def test_local_note_provenance_settles_parent_receipt_and_children_together(
+    local_provenance_client: tuple[TestClient, CharactersRAGDB],
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    local_client, db = local_provenance_client
+    store = db.note_provenance_store
+    note_id = str(uuid4())
+    headers = {"Idempotency-Key": "atomic-provenance"}
+    body = {
+        "title": "Accepted evidence",
+        "content": "Accepted body",
+        "knowledge_provenance": PAYLOAD,
+        "expected_provenance_version": 0,
+        "keywords": ["Evidence"],
+        "folder_paths": ["Sources"],
+    }
+    if operation == "replace":
+        db.add_note("Original", "Original body", note_id=note_id)
+        store.put(note_id, {"origin": "reviewed_sources"}, expected_version=0)
+        original_tag = db.add_keyword("Original")
+        alias = db.add_keyword("Earlier evidence")
+        survivor = db.add_keyword("Evidence")
+        assert original_tag is not None and alias is not None and survivor is not None
+        assert db.link_note_to_keyword(note_id, original_tag)
+        db.sync_note_folders(note_id, ["Original sources"])
+        db.merge_keywords(source_keyword_id=alias, target_keyword_id=survivor, expected_source_version=1)
+        headers["expected-version"] = "1"
+        body["expected_provenance_version"] = 1
+        body["keywords"] = ["Earlier evidence", "Evidence"]
+        method, path, status_code = "PATCH", f"{BASE}/{note_id}", 200
+    else:
+        body["id"] = note_id
+        method, path, status_code = "POST", f"{BASE}/", 201
+
+    def snapshot(conn: Any) -> dict[str, Any]:
+        rows = conn.execute(
+            "SELECT response_json FROM notes_provenance_receipts WHERE owner_user_id = ?", (db.owner_user_id,),
+        ).fetchall()
+        return {
+            "note": db.get_note_by_id(note_id),
+            "provenance": store.get(note_id, include_deleted=True, conn=conn),
+            "receipts": [json.loads(row["response_json"]) if row["response_json"] else None for row in rows],
+            "keywords": [row["keyword"] for row in db.get_keywords_for_note(note_id)],
+            "folders": [row["path"] for row in db.get_note_folders_for_note(note_id)],
+        }
+
+    with db.transaction() as conn:
+        before = snapshot(conn)
+        existing_keyword = db.get_keyword_by_text("Evidence")
+        existing_folders = db.list_note_folders()
+    complete = store.complete_receipt
+    pending = []
+
+    def fail_after_receipt(key, fingerprint, response, conn):
+        complete(key, fingerprint, response, conn)
+        pending.append(snapshot(conn))
+        error = BackendDatabaseError if db.backend_type == BackendType.POSTGRESQL else sqlite3.OperationalError
+        raise error("Injected failure after all pending provenance writes")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "complete_receipt", fail_after_receipt)
+        failed = local_client.request(method, path, json=body, headers=headers)
+
+    assert failed.status_code == 500, failed.text
+    assert failed.json()["detail"] == "A database error occurred while processing your request for note."
+    assert len(pending) == 1
+    with db.transaction() as conn:
+        assert snapshot(conn) == before
+        assert db.get_keyword_by_text("Evidence") == existing_keyword
+        assert db.list_note_folders() == existing_folders
+
+    retried = local_client.request(method, path, json=body, headers=headers)
+    assert retried.status_code == status_code, retried.text
+    response = retried.json()
+    with db.transaction() as conn:
+        saved = snapshot(conn)
+
+    version = 2 if operation == "replace" else 1
+    for state in (pending[0], saved):
+        assert state["note"]["version"] == version
+        assert state["note"]["content"] == body["content"]
+        assert state["provenance"]["version"] == version
+        assert state["provenance"]["payload"] == PAYLOAD
+        assert state["keywords"] == ["Evidence"]
+        assert state["folders"] == ["Sources"]
+        [ack] = state["receipts"]
+        assert (ack["id"], ack["version"], ack["knowledge_provenance_version"]) == (note_id, version, version)
+    assert saved["receipts"] == [response]
+    replay = local_client.request(method, path, json=body, headers=headers)
+    assert replay.status_code == status_code, replay.text
+    assert replay.json() == response
+    with db.transaction() as conn:
+        assert snapshot(conn) == saved
+
+
+@_LOCAL_PROVENANCE_BACKENDS
+def test_local_provenance_receipt_survives_confirmed_commit_cleanup(
+    local_provenance_client: tuple[TestClient, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    local_client, db = local_provenance_client
+    manager_type = BackendManagedTransaction if db.backend_type == BackendType.POSTGRESQL else TransactionContextManager
+    finish = manager_type._finish_publication
+    discarded = []
+
+    def discard_after_commit(manager, *, discard=False):
+        admission = manager._publication_admission
+        if admission.native_outcome == "committed":
+            discarded.append(admission.connection)
+            discard = True
+        return finish(manager, discard=discard)
+
+    body = {"title": "Evidence", "content": "Body", "knowledge_provenance": PAYLOAD, "expected_provenance_version": 0}
+    headers = {"Idempotency-Key": "provenance-confirmed-commit"}
+    with monkeypatch.context() as patch:
+        patch.setattr(manager_type, "_finish_publication", discard_after_commit)
+        response = local_client.post(f"{BASE}/", json=body, headers=headers)
+
+    assert len(discarded) == 1
+    assert response.status_code == 201, response.text
+    ack = response.json()
+    note = db.get_note_by_id(ack["id"])
+    child = db.note_provenance_store.get(ack["id"])
+    assert note is not None and note["version"] == 1
+    assert child is not None and child["payload"] == PAYLOAD
+    replay = local_client.post(f"{BASE}/", json=body, headers=headers)
+    assert replay.status_code == 201, replay.text
+    assert replay.json() == ack
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("local_provenance_client", ["postgres"], indirect=True)
+def test_local_provenance_accepts_link_to_message_on_postgres(
+    local_provenance_client: tuple[TestClient, CharactersRAGDB],
+) -> None:
+    local_client, db = local_provenance_client
+    conversation_id = db.add_conversation({"title": "Source chat"})
+    assert conversation_id is not None
+    message_id = db.add_message({"conversation_id": conversation_id, "sender": "user", "content": "Source message"})
+    assert message_id is not None
+
+    response = local_client.post(
+        f"{BASE}/",
+        json={
+            "title": "Linked evidence",
+            "content": "Body",
+            "message_id": message_id,
+            "conversation_id": conversation_id,
+            "knowledge_provenance": PAYLOAD,
+            "expected_provenance_version": 0,
+        },
+        headers={"Idempotency-Key": "linked-provenance"},
+    )
+
+    assert response.status_code == 201, response.text
+    stored = db.get_note_by_id(response.json()["id"])
+    assert stored is not None
+    assert (stored["conversation_id"], stored["message_id"]) == (conversation_id, message_id)
+    assert response.json()["knowledge_provenance"] == PAYLOAD
+
+
+@_LOCAL_PROVENANCE_BACKENDS
+@pytest.mark.parametrize("method", ["PUT", "PATCH"])
+@pytest.mark.parametrize("delete_after_commit", [False, True], ids=["retained", "deleted"])
+def test_local_provenance_rechecks_receipt_before_parent_version(
+    local_provenance_client: tuple[TestClient, CharactersRAGDB],
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    delete_after_commit: bool,
+) -> None:
+    local_client, db = local_provenance_client
+    store = db.note_provenance_store
+    note_id = db.add_note("Existing note", "Original body")
+    assert note_id is not None
+    body = {"knowledge_provenance": PAYLOAD, "expected_provenance_version": 0, "keywords": ["Evidence"]}
+    headers = {"expected-version": "1", "Idempotency-Key": "concurrent-provenance"}
+    path = f"{BASE}/{note_id}"
+    missed = Event()
+    release = Event()
+    read_receipt = store.read_receipt
+
+    def pause_after_miss(key, fingerprint, conn=None):
+        result = read_receipt(key, fingerprint, conn=conn)
+        if conn is None and result is None and not missed.is_set():
+            missed.set()
+            assert release.wait(15), "Timed out waiting for the winning save to commit"
+        return result
+
+    monkeypatch.setattr(store, "read_receipt", pause_after_miss)
+    # A separate portal lets the winning request finish while the retry is paused.
+    retry_client = TestClient(local_client.app)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        retry = executor.submit(retry_client.request, method, path, headers=headers, json=body)
+        try:
+            assert missed.wait(15), "The retry did not reach receipt preflight"
+            winner = local_client.request(method, path, headers=headers, json=body)
+            assert winner.status_code == 200, winner.text
+            if delete_after_commit:
+                deleted = local_client.delete(path, headers={"expected-version": "2"})
+                assert deleted.status_code == 204, deleted.text
+        finally:
+            release.set()
+        replayed = retry.result(timeout=15)
+
+    assert replayed.status_code == 200, replayed.text
+    assert replayed.json() == winner.json()
+    note = db.get_note_by_id(note_id, include_deleted=True)
+    child = store.get(note_id, include_deleted=True)
+    assert note is not None and note["content"] == "Original body"
+    assert child is not None and child["version"] + 1 == note["version"]
+    assert note["version"] == (3 if delete_after_commit else 2)
+    assert bool(note["deleted"]) is child["deleted"] is delete_after_commit
+
+
+@pytest.mark.parametrize("method", ["PUT", "PATCH"])
+def test_local_provenance_replacement_never_creates_at_version_zero(client, chacha_db, monkeypatch, method):
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda _: None,
+    )
+    body = {"knowledge_provenance": PAYLOAD, "expected_provenance_version": 0, "keywords": ["Evidence"]}
+    note_id = chacha_db.add_note("Existing", "Original body")
+    response = client.request(
+        method, f"{BASE}/{note_id}", headers={"expected-version": "0", "Idempotency-Key": "existing-zero"}, json=body,
+    )
+    assert response.status_code == 409, response.text
+    assert "modified since you last fetched it" in response.json()["detail"]
+    assert chacha_db.get_note_by_id(note_id)["version"] == 1
+    assert chacha_db.note_provenance_store.get(note_id) is None
+
+    missing_id = str(uuid4())
+    missing = client.request(
+        method,
+        f"{BASE}/{missing_id}",
+        headers={"expected-version": "0", "Idempotency-Key": "missing-zero"},
+        json={**body, "title": "Do not create", "content": "Body"},
+    )
+    assert missing.status_code in {404, 409}, missing.text
+    assert chacha_db.get_note_by_id(missing_id) is None
+
+
 @pytest.mark.parametrize("policy", ["withdrawn", "unsupported"])
 def test_acknowledgment_replay_cannot_bypass_read_policy(client, sync_service, monkeypatch, policy):
     from dataclasses import replace
@@ -1103,13 +1612,13 @@ def test_local_provenance_save_refuses_non_object_ack_without_committing(chacha_
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import InputError
     from tldw_Server_API.app.core.Notes.provenance import save_local_note
 
-    def invalid_ack(_note_id):
+    def invalid_ack(_note_id, _conn):
         return "invalid acknowledgment"
 
     if replay:
         with chacha_db.transaction() as conn:
             chacha_db.note_provenance_store.claim_receipt("bad-ack", "same-request", conn)
-            chacha_db.note_provenance_store.complete_receipt("bad-ack", "same-request", invalid_ack("unused"), conn)
+            chacha_db.note_provenance_store.complete_receipt("bad-ack", "same-request", invalid_ack("unused", conn), conn)
     with pytest.raises(InputError):
         save_local_note(
             chacha_db,

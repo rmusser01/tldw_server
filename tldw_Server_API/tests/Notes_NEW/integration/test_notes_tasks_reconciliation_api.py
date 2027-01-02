@@ -252,28 +252,24 @@ def test_title_only_patch_advances_reconciliation_state_without_changing_tasks(
     assert patched_tasks["Beta"]["status"] == original_tasks["Beta"]["status"]
 
 
+@pytest.mark.parametrize("tagged", [False, True], ids=["plain", "tagged"])
 def test_bulk_create_reconciles_checklist_tasks_for_created_note(
     notes_tasks_client: tuple[TestClient, CharactersRAGDB],
+    tagged: bool,
 ) -> None:
     client, db = notes_tasks_client
+    item: dict[str, str | list[str]] = {"title": "Bulk Tasks", "content": "- [ ] Bulk Alpha\n- [x] Bulk Beta\n"}
+    if tagged:
+        item["keywords"] = ["Checklist"]
 
-    response = client.post(
-        "/api/v1/notes/bulk",
-        json={
-            "notes": [
-                {
-                    "title": "Bulk Tasks",
-                    "content": "- [ ] Bulk Alpha\n- [x] Bulk Beta\n",
-                }
-            ]
-        },
-    )
+    response = client.post("/api/v1/notes/bulk", json={"notes": [item]})
 
     assert response.status_code == 200, response.text
     payload = response.json()
     assert payload["created_count"] == 1
     assert payload["failed_count"] == 0
     created_note = payload["results"][0]["note"]
+    assert [keyword["keyword"] for keyword in created_note["keywords"]] == (["Checklist"] if tagged else [])
     note_id = created_note["id"]
     state = db.get_reconciliation_state(
         owner_user_id=TASK_OWNER_USER_ID,

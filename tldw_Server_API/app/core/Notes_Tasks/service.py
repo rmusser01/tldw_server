@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
-from contextlib import nullcontext
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import date
+from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 from uuid import UUID
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError, InputError
+from loguru import logger
+
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    ConflictError,
+    InputError,
+    KeywordPublicationCommittedCleanupError,
+)
 from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
     capture_note_upsert,
@@ -47,6 +54,20 @@ if TYPE_CHECKING:
 _METADATA_TOKEN_ORDER = ("due_date", "priority", "estimate")
 _METADATA_TOKEN_NAMES = {"due_date": "due", "priority": "priority", "estimate": "estimate"}
 _TASK_STATUSES = {"open", "done"}
+
+
+@contextmanager
+def _local_checklist_publication(db: CharactersRAGDB) -> Iterator[TaskConnection]:
+    """Settle the complete local edit and preserve a confirmed commit result."""
+    body_finished = False
+    try:
+        with db._keyword_publication() as conn:
+            yield conn
+            body_finished = True
+    except KeywordPublicationCommittedCleanupError:
+        if not body_finished:
+            raise
+        logger.warning("Local Notes checklist edit committed but database checkout cleanup failed")
 
 
 def _write_note_content(
@@ -561,6 +582,17 @@ def resolve_task_compatibility_scope(
         raise ConflictError("Task scope is unavailable.", entity="tasks", entity_id=owner)  # noqa: TRY003
     dataset = db.resolve_task_compatibility_dataset_id(owner_user_id=owner)  # type: ignore[attr-defined]
     return TaskStoreScope(owner_user_id=owner, dataset_id=dataset)
+
+
+@dataclass(frozen=True, slots=True)
+class TaskStatusChange:
+    """One version-checked item in a status batch."""
+
+    task_id: str
+    status: str
+    expected_task_version: int
+    expected_note_version: int | None
+    record_only: bool
 
 
 class NotesTaskService:
@@ -2445,6 +2477,33 @@ class NotesTaskService:
             dataset_id=scope.dataset_id,
         )
 
+    def _reconcile_checklist_note(
+        self,
+        *,
+        db: CharactersRAGDB,
+        scope: TaskStoreScope,
+        coordinator: NotesOrganizationCoordinator | None,
+        note_id: str,
+        note_version: int,
+        content: str,
+        actor: TaskActor,
+    ) -> ReconciliationResult:
+        # A local edit has already chosen its authority. Do not re-enter Sync
+        # capture from inside an admitted product transaction.
+        reconcile = (
+            partial(self._reconciler.reconcile_note, dataset_id=scope.dataset_id)
+            if coordinator is None
+            else self.reconcile_note
+        )
+        return reconcile(
+            db=db,
+            note_id=note_id,
+            note_version=note_version,
+            content=content,
+            actor=actor,
+            owner_user_id=scope.owner_user_id,
+        )
+
     def reconcile_stale_notes(
         self,
         *,
@@ -2576,16 +2635,17 @@ class NotesTaskService:
         line = f"- [{marker}] {self._render_body(text=text.strip(), metadata=metadata)}"
 
         coordinator = active_coordinator(db, user_id=scope.owner_user_id)
-        transaction = db.transaction() if coordinator is None else nullcontext(None)
+        transaction = _local_checklist_publication(db) if coordinator is None else nullcontext(None)
         with transaction as conn:
             note = self._require_note_version(db, note_id=note_id, expected_note_version=expected_note_version)
-            self.reconcile_note(
+            self._reconcile_checklist_note(
                 db=db,
+                scope=scope,
+                coordinator=coordinator,
                 note_id=note_id,
                 note_version=expected_note_version,
                 content=str(note.get("content") or ""),
                 actor=self._internal_reconciliation_actor(actor),
-                owner_user_id=scope.owner_user_id,
             )
             new_content = self._append_checklist_line(str(note.get("content") or ""), line)
             _write_note_content(
@@ -2597,13 +2657,14 @@ class NotesTaskService:
                 conn=conn,
             )
             updated_note = self._require_note(db, note_id)
-            result = self.reconcile_note(
+            result = self._reconcile_checklist_note(
                 db=db,
+                scope=scope,
+                coordinator=coordinator,
                 note_id=note_id,
                 note_version=int(updated_note["version"]),
                 content=str(updated_note.get("content") or ""),
                 actor=actor,
-                owner_user_id=scope.owner_user_id,
             )
             if not result.created_task_ids:
                 raise ConflictError("Task creation did not create a task record.", entity="tasks", entity_id=note_id)
@@ -3023,6 +3084,41 @@ class NotesTaskService:
             )
         return relinked
 
+    def update_task_status_batch(
+        self,
+        *,
+        db: CharactersRAGDB,
+        owner_user_id: str,
+        updates: Iterable[TaskStatusChange],
+        actor: TaskActor,
+    ) -> list[dict[str, Any]]:
+        """Commit local status changes together; let Sync own each durable mutation."""
+        transaction: AbstractContextManager[TaskConnection | None]
+        scope = resolve_task_compatibility_scope(db, authenticated_owner_user_id=owner_user_id)
+        if self._active_task_coordinator(scope=scope) is not None or active_coordinator(
+            db, user_id=scope.owner_user_id
+        ) is not None:
+            # Sync materialization can write through a different product checkout.
+            transaction = nullcontext()
+            update = partial(self.update_task, owner_user_id=scope.owner_user_id)
+        else:
+            transaction = _local_checklist_publication(db)
+            update = partial(self._update_compatibility_task, scope=scope, coordinator=None)
+        with transaction:
+            tasks = []
+            for item in updates:
+                self._validate_task_status(item.status)
+                tasks.append(update(
+                    db=db,
+                    task_id=item.task_id,
+                    expected_task_version=item.expected_task_version,
+                    expected_note_version=item.expected_note_version,
+                    status=item.status,
+                    actor=actor,
+                    record_only=item.record_only,
+                ))
+            return tasks
+
     def update_task(
         self,
         *,
@@ -3082,8 +3178,39 @@ class NotesTaskService:
                 record_only=record_only,
             )
 
-        coordinator = active_coordinator(db, user_id=scope.owner_user_id)
-        transaction = db.transaction() if coordinator is None else nullcontext(None)
+        return self._update_compatibility_task(
+            db=db,
+            scope=scope,
+            coordinator=active_coordinator(db, user_id=scope.owner_user_id),
+            task_id=task_id,
+            expected_task_version=expected_task_version,
+            expected_note_version=expected_note_version,
+            actor=actor,
+            text=text,
+            status=status,
+            metadata=metadata,
+            record_only=record_only,
+        )
+
+    def _update_compatibility_task(
+        self,
+        *,
+        db: CharactersRAGDB,
+        scope: TaskStoreScope,
+        coordinator: NotesOrganizationCoordinator | None,
+        task_id: str,
+        expected_task_version: int,
+        expected_note_version: int | None,
+        actor: TaskActor,
+        text: str | None = None,
+        status: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        record_only: bool = False,
+    ) -> dict[str, Any]:
+        transaction = (
+            nullcontext(None) if coordinator is not None
+            else db.transaction() if record_only else _local_checklist_publication(db)
+        )
         with transaction as conn:
             if conn is not None:
                 db.task_store.lock_authorized_write_scope(
@@ -3227,13 +3354,14 @@ class NotesTaskService:
                 has_child_content=updated_parsed_item.has_child_content,
                 conn=conn,
             )
-            self.reconcile_note(
+            self._reconcile_checklist_note(
                 db=db,
+                scope=scope,
+                coordinator=coordinator,
                 note_id=str(note["id"]),
                 note_version=updated_note_version,
                 content=new_content,
                 actor=self._internal_reconciliation_actor(actor),
-                owner_user_id=scope.owner_user_id,
             )
             self._capture_task_mutation(
                 db=db,
@@ -3272,7 +3400,10 @@ class NotesTaskService:
                 actor=actor,
             )
         coordinator = active_coordinator(db, user_id=scope.owner_user_id)
-        transaction = db.transaction() if coordinator is None else nullcontext(None)
+        transaction = (
+            nullcontext(None) if coordinator is not None
+            else db.transaction() if record_only else _local_checklist_publication(db)
+        )
         with transaction as conn:
             if conn is not None:
                 db.task_store.lock_authorized_write_scope(
@@ -3380,13 +3511,14 @@ class NotesTaskService:
                 idempotency_key=actor.idempotency_key,
                 conn=conn,
             )
-            self.reconcile_note(
+            self._reconcile_checklist_note(
                 db=db,
+                scope=scope,
+                coordinator=coordinator,
                 note_id=str(note["id"]),
                 note_version=expected_note_version + 1,
                 content=new_content,
                 actor=self._internal_reconciliation_actor(actor),
-                owner_user_id=scope.owner_user_id,
             )
             self._capture_task_mutation(
                 db=db,
@@ -3428,13 +3560,12 @@ class NotesTaskService:
         task_id: str,
         expected_task_version: int,
         scope: TaskStoreScope,
-        conn: TaskConnection,
+        conn: TaskConnection | None,
     ) -> dict[str, Any]:
-        task = db.task_store._fetch_task(
-            task_id,
+        task = db.task_store.get_task(
+            task_id=task_id,
             owner_user_id=scope.owner_user_id,
             dataset_id=scope.dataset_id,
-            include_deleted=False,
             conn=conn,
         )
         if task is None:

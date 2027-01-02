@@ -36,6 +36,7 @@ from tldw_Server_API.app.core.Embeddings import sync_loop_thread as _sync_bridge
 from tldw_Server_API.app.core.Embeddings.async_embeddings import EmbeddingProviderError as RuntimeEmbeddingProviderError
 from tldw_Server_API.app.core.Embeddings.provider_resolution import (
     _embedding_model_spec_from_config,
+    configured_local_embedding_scope,
     embedding_call_target,
     split_provider_model,
 )
@@ -869,6 +870,73 @@ async def _embed_with_adapter(provider: str, request: dict[str, Any]) -> Any:
     if failure is not None:
         raise HTTPException(status_code=failure[0], detail=failure[1])
     return rows
+
+
+async def embed_pinned_local_batch(
+    texts: list[str],
+    *,
+    model: str,
+    dimensions: int,
+    endpoint: str,
+    api_key: str | None,
+    timeout: float,
+) -> list[list[float]]:
+    """One exact deployment request through the runtime adapter, without batching or memoization."""
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.LLM_Calls.providers.engine_embeddings_adapters import LocalAPIEmbeddingsAdapter
+
+    provider = EmbeddingProvider.LOCAL_API.value
+    if not endpoint or not model or not 1 <= len(texts) <= MAX_BATCH_SIZE:
+        raise ValueError("Invalid embedding deployment")
+    _validate_dimensions_request(provider, model, dimensions)
+    _refuse_admin_denied_provider(provider, f"{provider}:{model}")
+    adapter = _embeddings_adapter_registry.get_embeddings_registry().get_adapter(provider)
+    if type(adapter) is not LocalAPIEmbeddingsAdapter:
+        raise ValueError("Unsupported embedding deployment")
+
+    async def run_pinned(request: dict[str, Any]) -> Any:
+        # The regular explicit engine's fetch follows redirects. Preserve its
+        # local_api wire contract but forbid another hop or transport retry.
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        response = await http_client.afetch(
+            method="POST",
+            url=endpoint,
+            headers=headers,
+            json={"texts": request["input"], "model": model},
+            timeout=timeout,
+            retry=http_client.RetryPolicy(attempts=1),
+            allow_redirects=False,
+            sensitive_observability=True,
+            max_response_bytes=8 * 1024 * 1024,
+            transport="httpx",
+            configured_endpoint=configured_local_embedding_scope(endpoint),
+        )
+        try:
+            if not 200 <= response.status_code < 300:
+                raise ValueError(EMBEDDING_SERVICE_FAILED_DETAIL)
+            payload = response.json()
+            if payload.get("model", model) != model:
+                raise ValueError(EMBEDDING_SERVICE_FAILED_DETAIL)
+            return payload["embeddings"]
+        finally:
+            await response.aclose()
+
+    request = _adapter_execution_request(
+        texts,
+        provider=provider,
+        model_id=model,
+        config=build_provider_config(EmbeddingProvider.LOCAL_API, model, api_key, endpoint),
+        metadata=None,
+        dimensions=dimensions,
+    )
+    request["run_engine"] = run_pinned
+    rows = (await adapter.aembed(request)).get("data")
+    vectors = validated_indexed_embedding_data(rows, expected=len(texts))
+    if vectors is None or any(len(vector) != dimensions or not any(vector) for vector in vectors):
+        raise ValueError(EMBEDDING_SERVICE_FAILED_DETAIL)
+    return vectors
 
 
 async def create_embeddings_with_circuit_breaker(

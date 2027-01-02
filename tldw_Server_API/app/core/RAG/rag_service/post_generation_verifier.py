@@ -46,6 +46,7 @@ from tldw_Server_API.app.core.Utils.claims_owner_identity import is_routable_cla
 if TYPE_CHECKING:
     from .claims import ClaimsEngine as ClaimsEngineType
     from .database_retrievers import MultiDatabaseRetriever as MultiDatabaseRetrieverType
+    from .database_retrievers import SelectedSearch
     from .generation import AnswerGenerator as AnswerGeneratorType
     from .types import DataSource, Document
     GenerateHypoFn = Callable[[str, Optional[str], Optional[str]], str]
@@ -202,6 +203,7 @@ class PostGenerationVerifier:
         time_budget_sec: float | None = None,
         use_advanced_rewrites: bool | None = None,
         credential_runtime: Any = None,
+        selected: SelectedSearch | None = None,
     ):
         self._claims_runner = claims_runner
         self._max_retries = max(0, int(max_retries or 0))
@@ -212,6 +214,7 @@ class PostGenerationVerifier:
         self._max_claims = max(1, int(max_claims or 1))
         self._time_budget = float(time_budget_sec) if time_budget_sec is not None else None
         self._credential_runtime = credential_runtime
+        self._selected = selected
         # Toggle for advanced rewrites (HyDE + multi-strategy + diversity). Default enabled.
         if use_advanced_rewrites is None:
             try:
@@ -368,6 +371,58 @@ class PostGenerationVerifier:
         if credential_handle is not None:
             return await await_owned_worker(operation)
         return await operation
+
+    def _usable(self, documents: list[Document]) -> list[Document]:
+        """Drop evidence whose workspace pin a later pass has withdrawn."""
+        if self._selected is None or any(isinstance(doc, dict) for doc in documents):
+            return documents  # A rerun hands over serialized evidence, already checked against its own pin.
+        return self._selected.filter(documents)
+
+    async def _claim_documents(
+        self,
+        c_text: str,
+        limit: int,
+        *,
+        db_paths: dict[str, str | None],
+        user_id: str | None,
+        search_mode: str,
+        hybrid_alpha: float,
+    ) -> list[Document]:
+        """Search Media for one claim, inside the workspace's sources when the request has any."""
+        if self._selected is not None:
+            return await self._selected.retrieve(c_text, limit, media_only=True)
+        if MultiDatabaseRetriever is None:
+            return []
+        mdr = MultiDatabaseRetriever(
+            {name: path for name, path in db_paths.items() if path},
+            user_id=user_id or "0",
+            credential_runtime=self._credential_runtime,
+        )
+        med = mdr.retrievers.get(DataSource.MEDIA_DB)
+        if med is None:
+            return []
+        rh = getattr(med, 'retrieve_hybrid', None)
+        if rh is not None and asyncio.iscoroutinefunction(rh) and search_mode == "hybrid":
+            return list(await rh(query=c_text, alpha=hybrid_alpha))
+        return list(await med.retrieve(query=c_text))
+
+    async def _repair_documents(self, selected: SelectedSearch, query: str, top_k: int) -> list[Document]:
+        """Second-chance retrieval for a workspace. No HyDE: a bare vector names no verified space."""
+        limit = max(5, min(15, top_k))
+        queries = [query]
+        if self._adv and multi_strategy_expansion is not None:
+            try:
+                expanded = await multi_strategy_expansion(query, strategies=["acronym", "synonym", "domain"])
+                queries.extend(q for q in expanded or [] if isinstance(q, str) and q.strip())
+            except Exception:  # noqa: BLE001 - expansion best-effort
+                logger.debug("Adaptive fix query expansion failed; continuing")
+        found: dict[str, Document] = {}
+        for candidate in list(dict.fromkeys(queries))[:4]:
+            for doc in await selected.retrieve(candidate, max(limit, min(30, top_k * 2)), media_only=True):
+                if doc.id not in found or doc.score > found[doc.id].score:
+                    found[doc.id] = doc
+        ranked = sorted(selected.filter(list(found.values())), key=lambda doc: doc.score, reverse=True)
+        return _select_diverse(ranked, k=limit) if self._adv else ranked[:limit]
 
     async def _recheck_repaired_answer(
         self,
@@ -535,31 +590,23 @@ class PostGenerationVerifier:
                         try:
                             if MultiDatabaseRetriever is None:
                                 return base_documents[:limit]
-                            db_paths = {}
-                            if media_db_path:
-                                db_paths["media_db"] = media_db_path
-                            if notes_db_path:
-                                db_paths["notes_db"] = notes_db_path
-                            if character_db_path:
-                                db_paths["character_cards_db"] = character_db_path
-                            mdr = MultiDatabaseRetriever(
-                                db_paths,
-                                user_id=user_id or "0",
-                                credential_runtime=self._credential_runtime,
+                            docs = await self._claim_documents(
+                                c_text,
+                                limit,
+                                db_paths={
+                                    "media_db": media_db_path,
+                                    "notes_db": notes_db_path,
+                                    "character_cards_db": character_db_path,
+                                },
+                                user_id=user_id,
+                                search_mode=search_mode,
+                                hybrid_alpha=hybrid_alpha,
                             )
-                            med = mdr.retrievers.get(DataSource.MEDIA_DB)
-                            docs: list[Document] = []
-                            if med is not None:
-                                rh = getattr(med, 'retrieve_hybrid', None)
-                                if rh is not None and asyncio.iscoroutinefunction(rh) and search_mode == "hybrid":
-                                    docs.extend(await rh(query=c_text, alpha=hybrid_alpha))
-                                else:
-                                    docs.extend(await med.retrieve(query=c_text))
                             if allowed_base_ids:
                                 scoped_docs = [
                                     d for d in docs if str(getattr(d, "id", "")) in allowed_base_ids
                                 ]
-                                docs = scoped_docs or list(base_documents)
+                                docs = scoped_docs or list(self._usable(base_documents))
                             docs = sorted(docs, key=lambda d: getattr(d, 'score', 0.0), reverse=True)
                             return docs[:limit]
                         except (ByokResolutionError, ChatAPIError) as exc:
@@ -568,7 +615,7 @@ class PostGenerationVerifier:
                             return []
                         except Exception as exc:  # noqa: BLE001 - retrieval fallback should be safe
                             _record_embedding_degradation(outcome, exc)
-                            return base_documents[:limit]
+                            return self._usable(base_documents)[:limit]
 
                     run = await self._run_claims_engine_owned(
                         engine,
@@ -660,7 +707,9 @@ class PostGenerationVerifier:
             # Second-chance retrieval: use query rewrites (HyDE + multi-strategy) and apply diversity
             new_docs: list[Document] = base_documents[:]
             try:
-                if not retrieval_provider_failed and MultiDatabaseRetriever is not None and media_db_path:
+                if self._selected is not None:
+                    new_docs = await self._repair_documents(self._selected, query, top_k)
+                elif not retrieval_provider_failed and MultiDatabaseRetriever is not None and media_db_path:
                     mdr = MultiDatabaseRetriever(
                         {"media_db": media_db_path},
                         user_id=user_id or "0",
@@ -777,6 +826,7 @@ class PostGenerationVerifier:
                 break
 
             # Regenerate if possible
+            new_docs = self._usable(new_docs)
             try:
                 if AnswerGenerator is not None:
                     gen_cls = AnswerGenerator

@@ -221,6 +221,7 @@ def capture_server_origin_mutation(
     (``SyncHeadConflictError``).
     """
 
+    service._require_outside_product_publication((domain,))
     if source == NOTES_WIKILINK_REWRITE_SOURCE:
         if (
             domain != "notes.note"
@@ -563,6 +564,7 @@ def capture_applied_server_origin_write(
     domains = list(dict.fromkeys(domain for domain, _object_id in claims))
     if not domains:
         raise SyncStoreError("Sync applied capture requires at least one claimed object")
+    service._require_outside_product_publication(domains)
     dataset = _active_default_personal_dataset(service, user_id, chat_only=set(domains) <= {"chat.conversation", "chat.message"})
     if not server_frontend_mutation_enabled_for_policy(dataset.encryption_policy):
         raise SyncServerOriginMutationNotSupportedError(dataset, domains[0])
@@ -1477,9 +1479,11 @@ def stable_server_origin_envelope_id(
     return f"server-origin-{digest[:32]}"
 
 
-def get_active_server_origin_sync_service_for_user(user_id: str) -> SyncV2Service | None:
-    """Return the active personal service subject to the Notes restore barrier."""
-    return _get_active_server_origin_sync_service(user_id, chat_only=False)
+def get_active_server_origin_sync_service_for_user(
+    user_id: str, *, workspace_tag_dataset_id: str | None = None,
+) -> SyncV2Service | None:
+    """Look up personal Sync or an explicitly requested Workspace capture profile."""
+    return _get_active_server_origin_sync_service(user_id, chat_only=False, workspace_tag_dataset_id=workspace_tag_dataset_id)
 
 
 def get_active_chat_server_origin_sync_service_for_user(user_id: str) -> SyncV2Service | None:
@@ -1487,7 +1491,9 @@ def get_active_chat_server_origin_sync_service_for_user(user_id: str) -> SyncV2S
     return _get_active_server_origin_sync_service(user_id, chat_only=True)
 
 
-def _get_active_server_origin_sync_service(user_id: str, *, chat_only: bool) -> SyncV2Service | None:
+def _get_active_server_origin_sync_service(
+    user_id: str, *, chat_only: bool, workspace_tag_dataset_id: str | None = None,
+) -> SyncV2Service | None:
     """Select the active personal service and enforce the relevant product's enrollment."""
     from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_unconfigured_default
 
@@ -1502,6 +1508,8 @@ def _get_active_server_origin_sync_service(user_id: str, *, chat_only: bool) -> 
     default = service._profile_manager()._default_personal_dataset(user_id, check_notes=False)
     if not chat_only and service.notes_deletion_home is not None:
         service.notes_deletion_home.require_default_selection(user_id, default.dataset_id if default else None)
+    if workspace_tag_dataset_id is not None and service.store.get_dataset(workspace_tag_dataset_id) is not None:
+        return service
     if default is None or default.metadata.get(READING_ONLY_DATASET) is True:
         return None
     if not chat_only and PRODUCT_SELECTIONS not in default.metadata:

@@ -32,6 +32,7 @@ _BASELINE_PERMISSIONS: Sequence[PermissionDef] = (
     ("media.create", "Create media", "media"),
     ("media.update", "Update media", "media"),
     ("media.delete", "Delete media", "media"),
+    ("workspaces.sources.index", "Index an owned workspace source for vector search", "workspaces"),
     ("sql.read", "Run read-only SQL retrieval", "sql"),
     ("sql.target:media_db", "Allow SQL retrieval against media_db target", "sql"),
     ("system.configure", "Configure system", "system"),
@@ -71,6 +72,7 @@ _MCP_PERMISSIONS: Sequence[PermissionDef] = (
 _INTERACTIVE_ROLES = ("admin", "user", "moderator", "reviewer", "viewer")
 _GRANT_ONLY_ON_CATALOG_CREATE = frozenset(
     {
+        "workspaces.sources.index",
         "notes.graph.suggest",
         "notes.graph.semantic.manage",
         "notes.link_keyword",

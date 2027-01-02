@@ -8,6 +8,8 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.chacha.note_graph_suggestion_models import (
     NoteGraphSuggestion,
     NoteGraphSuggestionKind,
@@ -20,7 +22,11 @@ from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store impor
     GuardedKeywordIdentityCollision,
     NotesOrganizationSyncStore,
 )
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError, InputError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    ConflictError,
+    InputError,
+    KeywordPublicationCommittedCleanupError,
+)
 from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import (
     GuardedProductMutation,
 )
@@ -40,6 +46,10 @@ from .suggestion_observability import (
 
 _LINK_SOURCE = "notes.graph.link.create"
 _ORGANIZATION_SOURCE = "notes_graph_suggestion"
+
+
+class _LocalTagConflict(ConflictError):
+    """Release a local acceptance lease only after its product work rolls back."""
 
 
 class SuggestionDecisionService:
@@ -334,6 +344,7 @@ class SuggestionDecisionService:
         fence: NoteGraphSuggestion,
         *,
         now: datetime,
+        publication_conn: Any = None,
     ) -> MutationResult:
         return self.store.mark_acceptance_stale(
             fence=fence,
@@ -344,6 +355,7 @@ class SuggestionDecisionService:
                 for_update=True,
             )[1],
             now=now,
+            publication_conn=publication_conn,
         )
 
     @staticmethod
@@ -463,25 +475,39 @@ class SuggestionDecisionService:
         return finalized[0]
 
     def _accept_local_tag(self, fence: NoteGraphSuggestion) -> MutationResult:
-        """Reuse decision fences while applying the ordinary local tag stores."""
+        """Publish a local keyword, membership and accepted receipt together."""
 
-        keyword_sync_id, stale = self._resolve_keyword(fence)
+        result = None
+        try:
+            with self.note_db._keyword_publication() as conn:
+                result = self._publish_local_tag(fence, conn=conn)
+        except _LocalTagConflict:
+            return self._release(fence)
+        except KeywordPublicationCommittedCleanupError:
+            if result is None:
+                raise
+            logger.warning("Local Notes graph tag acceptance committed but database checkout cleanup failed")
+        return result
+
+    def _publish_local_tag(self, fence: NoteGraphSuggestion, *, conn: Any) -> MutationResult:
+        keyword_sync_id, stale = self._resolve_keyword(fence, conn=conn)
         if stale:
-            return self._mark_keyword_acceptance_stale(fence, now=self._clock())
+            return self._mark_keyword_acceptance_stale(fence, now=self._clock(), publication_conn=conn)
         identity = self._keyword_link_identity(fence, keyword_sync_id) if keyword_sync_id else None
         existing = self.store.finalize_existing_acceptance(
             fence=fence,
             accepted_resource_identity=identity,
             resolved_keyword_sync_id=keyword_sync_id,
             now=self._clock(),
+            publication_conn=conn,
         )
         if existing.disposition != "in_progress":
             return existing
+        fence = self.store.renew_acceptance(fence=fence, now=self._clock(), publication_conn=conn)
         if keyword_sync_id is None:
             key = self._step_key(fence.id, "keyword")
             digest = hashlib.sha256(f"{fence.dataset_id}:notes.keyword:{key}".encode()).digest()[:16]
             keyword_sync_id = str(uuid.UUID(bytes=digest, version=4))
-            fence = self.store.renew_acceptance(fence=fence, now=self._clock())
             try:
                 self.local.create_keyword(
                     keyword_sync_id=keyword_sync_id,
@@ -494,9 +520,8 @@ class SuggestionDecisionService:
                     ),
                 )
             except GuardedKeywordIdentityCollision as exc:
-                keyword_sync_id = exc.canonical_sync_id
+                raise _LocalTagConflict("Suggestion keyword changed during creation") from exc
         identity = self._keyword_link_identity(fence, keyword_sync_id)
-        fence = self.store.renew_acceptance(fence=fence, now=self._clock())
         finalized: list[MutationResult] = []
 
         def before_membership(conn: Any) -> None:
@@ -516,10 +541,8 @@ class SuggestionDecisionService:
                     after=self._after(fence, finalized),
                 ),
             )
-        except (ConflictError, InputError):
-            # Resolution changed under the product guard. Do not finalize using
-            # the earlier target, even if it already has an unrelated membership.
-            return self._release(fence)
+        except (ConflictError, InputError) as exc:
+            raise _LocalTagConflict("Suggestion keyword changed before acceptance") from exc
         if len(finalized) != 1:
             raise RuntimeError("notes_graph_acceptance_finalization_missing")
         return finalized[0]

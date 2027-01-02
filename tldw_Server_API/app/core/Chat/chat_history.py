@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Utils.Utils import generate_unique_filename, logging
@@ -136,8 +137,9 @@ def save_chat_history_to_db_wrapper(
             return conversation_id, "Critical internal error: Could not determine character for chat."
 
         current_conversation_id = conversation_id
+        is_new_conversation = not current_conversation_id
+
         if not current_conversation_id:
-            is_new_conversation = True
             conv_title_base = f"Chat with {final_character_name_for_title}"
             timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
             conversation_title = f"{conv_title_base} ({timestamp_str})"
@@ -170,10 +172,8 @@ def save_chat_history_to_db_wrapper(
             )
 
         try:
-            conv_version_for_update: int | None = None
-            conv_title_for_update: str | None = None
-
-            with db.transaction():
+            with db.transaction() if is_new_conversation else db._keyword_publication():
+                existing_conv_details = None
                 if not is_new_conversation:
                     existing_conv_details = db.get_conversation_by_id(current_conversation_id)
                     if not existing_conv_details:
@@ -201,9 +201,6 @@ def save_chat_history_to_db_wrapper(
                             current_conversation_id,
                             "Error: Mismatch in character association for resaving chat. The conversation belongs to a different character.",
                         )
-
-                    conv_version_for_update = existing_conv_details.get("version")
-                    conv_title_for_update = existing_conv_details.get("title")
 
                 if not chatbot_history:
                     logging.warning("Chatbot history is empty; nothing to save. Returning current conversation ID.")
@@ -302,69 +299,40 @@ def save_chat_history_to_db_wrapper(
                     "Successfully saved %s messages to conversation %s.", message_save_count, current_conversation_id
                 )
 
-                # Update conversation metadata with retry logic for version conflicts
-                # This handles TOCTOU race conditions where another process may have
-                # updated the conversation between our version fetch and update
-                if not is_new_conversation and conv_version_for_update is not None:
-                    max_retries = 3
-                    for retry_attempt in range(max_retries):
-                        try:
-                            if retry_attempt > 0:
-                                # Re-fetch conversation to get fresh version
-                                fresh_conv = db.get_conversation_by_id(current_conversation_id)
-                                if fresh_conv:
-                                    conv_version_for_update = fresh_conv.get("version")
-                                    conv_title_for_update = fresh_conv.get("title")
-                                else:
-                                    logging.warning(
-                                        "Conversation %s disappeared during retry. Messages saved, metadata update skipped.",
-                                        current_conversation_id,
-                                    )
-                                    break
-                            db.update_conversation(
-                                current_conversation_id,
-                                {"title": conv_title_for_update},
-                                conv_version_for_update,
-                            )
-                            break  # Success
-                        except ConflictError:
-                            if retry_attempt < max_retries - 1:
-                                logging.debug(
-                                    "Version conflict on conversation %s (attempt %d/%d), retrying...",
-                                    current_conversation_id,
-                                    retry_attempt + 1,
-                                    max_retries,
-                                )
-                            else:
-                                # Final attempt failed, log warning but continue
-                                # Messages were saved successfully
-                                logging.warning(
-                                    "Version conflict updating conversation %s metadata after %d retries. "
-                                    "Messages were saved successfully.",
-                                    current_conversation_id,
-                                    max_retries,
-                                )
+                # Read the version after replacement writes. A nested conflict
+                # marks this publication rollback-only, so let it unwind.
+                if existing_conv_details is not None and existing_conv_details.get("version") is not None:
+                    current = db.get_conversation_by_id(current_conversation_id)
+                    if not current:
+                        raise ConflictError("Conversation disappeared during history replacement.")
+                    db.update_conversation(
+                        current_conversation_id,
+                        {"title": current.get("title")},
+                        current["version"],
+                    )
 
-                if message_save_count > 0:
-                    try:
-                        from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
-
-                        if owner_user_id is not None:
-                            schedule_auto_tagging(
-                                db,
-                                current_conversation_id,
-                                owner_user_id=owner_user_id,
-                            )
-                    except Exception as exc:
-                        logging.debug(
-                            "Auto-tagging trigger skipped for conversation %s: %s",
-                            current_conversation_id,
-                            exc,
-                        )
-
+        except KeywordPublicationCommittedCleanupError:
+            logging.warning("Chat history committed but publication cleanup failed.")
         except (InputError, ConflictError, CharactersRAGDBError) as exc:
             logging.error("Error saving messages to conversation %s: %s", current_conversation_id, exc, exc_info=True)
             return current_conversation_id, f"Error saving messages: {exc}"
+
+        if message_save_count > 0:
+            try:
+                from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
+
+                if owner_user_id is not None:
+                    schedule_auto_tagging(
+                        db,
+                        current_conversation_id,
+                        owner_user_id=owner_user_id,
+                    )
+            except Exception as exc:
+                logging.debug(
+                    "Auto-tagging trigger skipped for conversation %s: %s",
+                    current_conversation_id,
+                    exc,
+                )
 
         save_duration = time.time() - start_time
         log_histogram("save_chat_history_to_db_duration", save_duration)

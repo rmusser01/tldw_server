@@ -7,6 +7,7 @@
 # - Delete embeddings for a media item
 
 import asyncio
+import sqlite3
 from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -27,6 +28,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 # Local imports
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.DB_Management import media_vector_publication as publication
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
 from tldw_Server_API.app.core.Embeddings import media_embeddings as _media_embeddings
 from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
@@ -525,27 +527,14 @@ async def search_embeddings(
 
 
 def _delete_stored_embeddings(media_id: int, user_id: str) -> None:
-    """Delete the media vectors while acquiring the owner's Chroma lock off the request loop."""
-    manager = _ChromaDB_Library.ChromaDBManager(user_id=user_id, user_embedding_config=_media_embeddings._user_embedding_config())
-    collection_name = f"user_{user_id}_media_embeddings"
-    collection = manager.get_or_create_collection(collection_name)
-    try:
-        # Use where-based delete if supported
-        collection.delete(where={"media_id": str(media_id)})
-    except _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        # Fall back to fetching IDs then deleting by ids
-        logger.warning("Where-delete failed for media embeddings, falling back to id delete")
-        data = collection.get(where={"media_id": str(media_id)}, include=["metadatas"], limit=100000)
-        ids = (data or {}).get("ids") or []
-        if ids:
-            collection.delete(ids=ids)
-    try:
-        remaining = collection.get(where={"media_id": str(media_id)}, include=["metadatas"], limit=1)
-        remaining_ids = (remaining or {}).get("ids") or []
-        if remaining_ids:
-            collection.delete(ids=remaining_ids)
-    except _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        logger.warning("Failed to verify embeddings delete")
+    """Fence even a missing index against already reserved generations."""
+    config = _media_embeddings._user_embedding_config()
+    with _ChromaDB_Library.ChromaDBManager.existing_media_writer(user_id, config) as manager:
+        if manager is None:
+            publication.fence_absent_media(user_id, config, media_id)
+        else:
+            with manager.storage_access():
+                publication.delete_media_generation(manager, media_id)
 
 
 @router.delete(
@@ -567,13 +556,17 @@ async def delete_embeddings(
                 detail=f"Media item {media_id} not found"
             )
 
-        # Delete embeddings from per-user collection using a where filter
         user_id = resolve_user_id_for_request(
             current_user,
             error_status=http_status.HTTP_400_BAD_REQUEST,
         )
-        await asyncio.to_thread(_delete_stored_embeddings, media_id, user_id)
-        _rag_cache.invalidate_rag_caches(current_user, media_id=media_id)
+        try:
+            await _media_embeddings._publish_off_loop(
+                _delete_stored_embeddings, media_id=media_id, user_id=user_id
+            )
+        finally:
+            # A lost acknowledgement can still mean the deletion committed.
+            _rag_cache.invalidate_rag_caches(current_user, media_id=media_id)
 
         return {
             "status": "success",
@@ -581,7 +574,7 @@ async def delete_embeddings(
         }
     except HTTPException:
         raise
-    except _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
+    except (*_MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS, sqlite3.Error, _ChromaDB_Library.ChromaError) as e:
         logger.error("Error deleting embeddings")
         raise HTTPException(
             status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,

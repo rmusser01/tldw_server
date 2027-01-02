@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Awaitable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from loguru import logger
+
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendConnectionWrapper,
     CharactersRAGDB,
+    CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
@@ -348,7 +354,8 @@ class NotesStudioService:
                     studio_document=repaired_studio_document,
                 )
 
-        note = self._require_note(note_id)
+        # Rebuild without a write lock: a diagram may finish while Markdown is parsed.
+        note = self._require_note(note_id, include_studio_summary=coordinator is not None)
         current_version = int(note.get("version") or 0)
         if current_version != expected_version:
             raise ConflictError(
@@ -364,40 +371,67 @@ class NotesStudioService:
             current_markdown=current_markdown,
         )
 
-        if coordinator is not None:
-            captured = capture_note_upsert(
-                coordinator,
-                note_id=note_id,
-                title=rebuilt_title,
-                content=markdown,
-                conversation_id=note.get("conversation_id"),
-                message_id=note.get("message_id"),
-                expected_version=expected_version,
-                source="notes-studio",
-                key=capture_key,
-                request_fingerprint=capture_key,
-            )
-            captured_version = captured["version"]
-            if not isinstance(captured_version, (int, str)):
-                raise ConflictError("Notes Studio mutation returned an invalid note version")
-            note_version = int(captured_version)
-        with self.db.transaction() as conn:
-            if coordinator is None:
-                self.db.update_note(
-                    note_id=note_id,
-                    update_data={"title": rebuilt_title, "content": markdown},
-                    expected_version=expected_version,
-                    conn=conn,
-                )
-                note_version = expected_version + 1
-            updated_studio_document = self._persist_regenerated_sections(
-                conn=conn,
-                note_id=note_id,
-                note_version=note_version,
-                payload=payload,
-                markdown=markdown,
-            )
-        return self._build_state(note_id=note_id, studio_document=updated_studio_document)
+        publication = self.db._keyword_publication() if coordinator is None else nullcontext()
+        result = None
+        try:
+            with publication as conn:
+                if conn is not None:
+                    # Match note lifecycle lock order; a diagram edit can change only the sidecar.
+                    self.db._require_selected_owner_row(conn, "notes", note_id, self.db.client_id)
+                    current = self._require_studio_document(note_id, conn=conn, for_edit=True)
+                    # Diagram-only changes are reconciled by _persist_regenerated_sections.
+                    if any(current.get(key) != studio_document.get(key) for key in (
+                        "dataset_id", "payload_json", "template_type", "handwriting_mode",
+                        "render_version", "source_note_id",
+                    )):
+                        raise ConflictError(
+                            "Studio inputs changed during regeneration.", entity="note_studio", entity_id=note_id,
+                        )
+                if coordinator is None:
+                    self.db.update_note(
+                        note_id=note_id,
+                        update_data={"title": rebuilt_title, "content": markdown},
+                        expected_version=expected_version,
+                        conn=conn,
+                    )
+                else:
+                    captured = capture_note_upsert(
+                        coordinator,
+                        note_id=note_id,
+                        title=rebuilt_title,
+                        content=markdown,
+                        conversation_id=note.get("conversation_id"),
+                        message_id=note.get("message_id"),
+                        expected_version=expected_version,
+                        source="notes-studio",
+                        key=capture_key,
+                        request_fingerprint=capture_key,
+                    )
+                    captured_version = captured["version"]
+                    if not isinstance(captured_version, (int, str)):
+                        raise ConflictError("Notes Studio mutation returned an invalid note version")
+                    note_version = int(captured_version)
+                with self.db.transaction() if coordinator is not None else nullcontext(conn) as sidecar_conn:
+                    if sidecar_conn is None:
+                        raise RuntimeError("Studio regeneration requires a database connection")
+                    updated_studio_document = self._persist_regenerated_sections(
+                        conn=sidecar_conn,
+                        note_id=note_id,
+                        note_version=expected_version + 1 if coordinator is None else note_version,
+                        payload=payload,
+                        markdown=markdown,
+                    )
+                result = self._build_state(note_id=note_id, studio_document=updated_studio_document)
+                return result
+        except KeywordPublicationCommittedCleanupError:
+            if coordinator is not None or result is None:
+                raise
+            logger.warning("Local Notes Studio regeneration committed but database checkout cleanup failed")
+            return result
+        except (sqlite3.Error, BackendDatabaseError):
+            if coordinator is not None:
+                raise
+            raise CharactersRAGDBError("Failed to regenerate note Studio state.") from None
 
     def _persist_regenerated_sections(
         self,
@@ -541,14 +575,20 @@ class NotesStudioService:
         )
         return self._build_state(note_id=note_id, studio_document=updated_studio_document)
 
-    def _require_note(self, note_id: str) -> dict[str, Any]:
-        note = self.db.get_note_by_id(note_id=note_id, include_studio_summary=True)
+    def _require_note(self, note_id: str, *, include_studio_summary: bool = True) -> dict[str, Any]:
+        note = self.db.get_note_by_id(note_id=note_id, include_studio_summary=include_studio_summary)
         if not note:
             raise ConflictError(f"Note ID '{note_id}' not found.", entity="notes", entity_id=note_id)  # noqa: TRY003
         return note
 
-    def _require_studio_document(self, note_id: str, *, for_edit: bool = False) -> dict[str, Any]:
-        studio_document = self.db.get_note_studio_document(note_id)
+    def _require_studio_document(
+        self, note_id: str, *, for_edit: bool = False, conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
+    ) -> dict[str, Any]:
+        studio_document = (
+            self.db.get_note_studio_document(note_id)
+            if conn is None
+            else self.db.get_note_studio_document(note_id, conn=conn, for_update=True)
+        )
         if not studio_document:
             raise ConflictError(
                 f"Note Studio document for note ID '{note_id}' not found.",

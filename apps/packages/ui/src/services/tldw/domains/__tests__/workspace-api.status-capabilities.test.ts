@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { bgRequest } from "@/services/background-proxy"
-import { workspaceApiMethods } from "../workspace-api"
+import type { TldwApiClient } from "@/services/tldw/TldwApiClient"
+import { isServicePromptRequestPath } from "@/services/tldw/service-prompt-scope-error"
+import type { VectorIndexCommand } from "@/types/workspace"
+import { workspaceApiMethods, type WorkspaceVectorCommandResult } from "../workspace-api"
 
 vi.mock("@/services/background-proxy", () => ({
   bgRequest: vi.fn()
@@ -8,7 +11,7 @@ vi.mock("@/services/background-proxy", () => ({
 
 describe("workspace API status and capabilities methods", () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.mocked(bgRequest).mockReset()
   })
 
   it("lists workspaces from the canonical collection endpoint", async () => {
@@ -59,6 +62,94 @@ describe("workspace API status and capabilities methods", () => {
       path: "/api/v1/workspaces/ws-1/sources/status",
       method: "GET"
     })
+  })
+
+  const offer_revision = "a".repeat(64)
+  const predecessor_uuid = "b0d81384-5e29-479f-9dbe-7e514d7c6572"
+  const commands: VectorIndexCommand[] = [
+    { action: "initial", offer_revision },
+    { action: "retry", offer_revision, predecessor_uuid },
+    { action: "rebuild", offer_revision, predecessor_uuid, generation: 3 },
+    { action: "recheck", offer_revision, generation: 3 }
+  ]
+
+  it("pins vector transport and both status paths to the captured server and expected user", async () => {
+    const client: Pick<TldwApiClient, "getWorkspaceContext" | "getWorkspaceSourcesStatus" |
+      "getWorkspaceCapabilities" | "submitWorkspaceVectorCommand"> = workspaceApiMethods
+    const config = { serverUrl: "https://research.example", authMode: "multi-user" as const, orgId: 2 }
+    const options = { requestScope: { config, userId: 7 }, signal: new AbortController().signal }
+    await client.getWorkspaceContext("ws", options)
+    await client.getWorkspaceSourcesStatus("ws", options)
+    await client.getWorkspaceCapabilities("ws", options)
+    await client.submitWorkspaceVectorCommand("ws", "src", commands[0], "7", options)
+    expect(bgRequest).toHaveBeenCalledTimes(4)
+    for (const [request] of vi.mocked(bgRequest).mock.calls) {
+      expect(request).toMatchObject({
+        servicePromptConfig: { ...config, expectedUserId: 7 },
+        headers: { "X-TLDW-Expected-User-ID": "7" },
+        abortSignal: options.signal
+      })
+      expect(isServicePromptRequestPath(request.path, request.method)).toBe(true)
+      expect(isServicePromptRequestPath(request.path, request.method === "POST" ? "GET" : "POST")).toBe(false)
+    }
+  })
+
+  it("rejects vector transport when the captured scope differs from the expected user", async () => {
+    await expect(workspaceApiMethods.submitWorkspaceVectorCommand("ws", "src", commands[0], "7", {
+      requestScope: { config: { serverUrl: "https://research.example", authMode: "multi-user" }, userId: 8 }
+    })).rejects.toMatchObject({ status: 412 })
+    expect(bgRequest).not.toHaveBeenCalled()
+  })
+
+  it.each(commands)("posts the exact $action command for the expected owner", async (command) => {
+    const checked = command.action === "recheck"
+    const response = {
+      outcome: checked ? "checked" : "accepted",
+      job_uuid: checked ? null : predecessor_uuid,
+      source: { id: "src:1", workspace_id: "ws 1" }
+    }
+    vi.mocked(bgRequest).mockResolvedValueOnce(response)
+    const result: WorkspaceVectorCommandResult =
+      await workspaceApiMethods.submitWorkspaceVectorCommand("ws 1", "src:1", command, checked ? "7" : 7)
+    expect(result).toEqual(response)
+    expect(bgRequest).toHaveBeenCalledWith({
+      method: "POST",
+      path: "/api/v1/workspaces/ws%201/sources/src%3A1/vector-index",
+      headers: { "Content-Type": "application/json", "X-TLDW-Expected-User-ID": "7" },
+      body: command
+    })
+  })
+
+  it.each([
+    { ...commands[0], model: "override" },
+    { ...commands[0], generation: 1 },
+    { ...commands[0], offer_revision: "A".repeat(64) },
+    { action: "retry", offer_revision },
+    { ...commands[1], predecessor_uuid: predecessor_uuid.toUpperCase() },
+    { ...commands[2], generation: 0 },
+    { ...commands[3], generation: 1.5 },
+    { ...commands[3], predecessor_uuid }
+  ])("rejects malformed $action commands before dispatch", async (command) => {
+    await expect(workspaceApiMethods.submitWorkspaceVectorCommand(
+      "ws", "src", command as VectorIndexCommand, 7
+    )).rejects.toThrow()
+    expect(bgRequest).not.toHaveBeenCalled()
+  })
+
+  it.each([null, undefined, "  ", NaN])("requires an expected user (%s)", async (owner) => {
+    await expect(workspaceApiMethods.submitWorkspaceVectorCommand(
+      "ws", "src", commands[0], owner as string | number
+    )).rejects.toThrow()
+    expect(bgRequest).not.toHaveBeenCalled()
+  })
+
+  it("preserves structured stale offer errors without resubmitting", async () => {
+    const error = { status: 409, details: { detail: { code: "stale_offer" } } }
+    vi.mocked(bgRequest).mockRejectedValueOnce(error)
+    await expect(workspaceApiMethods.submitWorkspaceVectorCommand(
+      "ws", "src", commands[0], "alice"
+    )).rejects.toBe(error)
+    expect(bgRequest).toHaveBeenCalledTimes(1)
   })
 
   it("fetches workspace capability gates from the authoritative endpoint", async () => {

@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import tempfile
 from datetime import datetime, timezone
 from itertools import chain
@@ -123,6 +124,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _JOB_NONCRITICAL_EXCEPTIONS
@@ -705,6 +707,24 @@ def _prepare_flashcard_update(
     return data, expected_version, tags
 
 
+def _patch_flashcard(card_uuid: str, payload: FlashcardUpdate, db: CharactersRAGDB) -> dict[str, Any]:
+    """Publish one PATCH, including its keyword and managed image changes."""
+    result = None
+    try:
+        with db._keyword_publication() if payload.tags is not None else db.transaction():
+            data, expected_version, tags = _prepare_flashcard_update(card_uuid, payload, db)
+            if not db.flashcard_store.update_flashcard(card_uuid, data, expected_version, tags=tags):
+                raise HTTPException(status_code=404, detail="Flashcard not found or not updated")
+            result = db.flashcard_store.get_flashcard(card_uuid)
+            if not result:
+                raise HTTPException(status_code=404, detail="Flashcard not found")
+    except KeywordPublicationCommittedCleanupError:
+        if result is None:
+            raise
+        logger.warning("Flashcard update committed but keyword publication cleanup failed")
+    return result
+
+
 def _coerce_bulk_update_error(
     code: str,
     detail: str | dict[str, Any] | None,
@@ -1116,6 +1136,35 @@ def get_flashcard_asset_content(
     return Response(content=content, media_type=str(asset.get("mime_type") or "application/octet-stream"))
 
 
+def _publish_created_flashcards(
+    db: CharactersRAGDB, rows: list[dict[str, Any]], *, bulk: bool,
+) -> list[dict[str, Any]]:
+    """Settle all cards, canonical tags and asset references before acknowledging creation."""
+    store = db.flashcard_store
+    tagged = any(row.get("tags_json") is not None for row in rows)
+    result = None
+    try:
+        with db._keyword_publication() if tagged else db.transaction():
+            ids = store.add_flashcards_bulk(rows) if bulk else [store.add_flashcard(rows[0])]
+            if len(ids) != len(rows):
+                raise CharactersRAGDBError("Incomplete flashcard creation")
+            if bulk:
+                by_id = {card["uuid"]: card for card in store.get_flashcards_by_uuids(ids)}
+                if len(by_id) != len(ids) or any(uid not in by_id for uid in ids):
+                    raise CharactersRAGDBError("Incomplete created flashcard lookup")
+                result = [by_id[uid] for uid in ids]
+            else:
+                card = store.get_flashcard(ids[0])
+                if not card:
+                    raise HTTPException(status_code=500, detail="Failed to fetch created flashcard")
+                result = [card]
+    except KeywordPublicationCommittedCleanupError:
+        if result is None:
+            raise
+        logger.warning("Flashcard creation committed but keyword publication cleanup failed")
+    return result
+
+
 @router.post("", response_model=Flashcard)
 def create_flashcard(payload: FlashcardCreate, db: CharactersRAGDB = Depends(get_chacha_db_for_user)):
     try:
@@ -1149,18 +1198,7 @@ def create_flashcard(payload: FlashcardCreate, db: CharactersRAGDB = Depends(get
         data["model_type"] = effective_model
         data["is_cloze"] = eff_is_cloze
         data["reverse"] = eff_reverse
-        card_uuid = db.flashcard_store.add_flashcard(data)
-        # Link keyword tags if provided
-        if tags:
-            try:
-                db.flashcard_store.set_flashcard_tags(card_uuid, tags)
-            except _FLASHCARDS_NONCRITICAL_EXCEPTIONS as _e:
-                logger.warning(f"Failed to link tags->keywords on create: {_e}")
-        # Return the created flashcard via direct fetch
-        card = db.flashcard_store.get_flashcard(card_uuid)
-        if not card:
-            raise HTTPException(status_code=500, detail="Failed to fetch created flashcard")
-        return card
+        return _publish_created_flashcards(db, [data], bulk=False)[0]
     except (InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to create flashcard") from exc
 
@@ -1168,9 +1206,7 @@ def create_flashcard(payload: FlashcardCreate, db: CharactersRAGDB = Depends(get
 @router.post("/bulk", response_model=FlashcardBulkCreateResponse)
 def create_flashcards_bulk(payload: list[FlashcardCreate], db: CharactersRAGDB = Depends(get_chacha_db_for_user)):
     try:
-        card_dicts = []
         raw_list = []
-        tag_lists: list[Optional[list[str]]] = []
         deck_ids_to_validate: set[int] = set()
         for item in payload:
             data = item.model_dump()
@@ -1180,7 +1216,6 @@ def create_flashcards_bulk(payload: list[FlashcardCreate], db: CharactersRAGDB =
             tags = data.pop("tags", None)
             if tags is not None:
                 data["tags_json"] = json.dumps(tags)
-            tag_lists.append(tags)
             if data.get("deck_id") is not None:
                 try:
                     deck_ids_to_validate.add(int(data.get("deck_id")))
@@ -1211,26 +1246,7 @@ def create_flashcards_bulk(payload: list[FlashcardCreate], db: CharactersRAGDB =
                     "message": "Fix or remove invalid deck_id values and retry",
                 },
             )
-        uuids = db.flashcard_store.add_flashcards_bulk(raw_list)
-        # Link keyword tags for each created card
-        for u, tags in zip(uuids, tag_lists):
-            if tags:
-                try:
-                    db.flashcard_store.set_flashcard_tags(u, tags)
-                except _FLASHCARDS_NONCRITICAL_EXCEPTIONS as _e:
-                    logger.warning(f"Failed to link tags for {u}: {_e}")
-        # Fetch created cards precisely by uuid (order-preserving)
-        try:
-            items = db.flashcard_store.get_flashcards_by_uuids(uuids)
-            index = {c["uuid"]: c for c in items}
-            for u in uuids:
-                if u in index:
-                    card_dicts.append(index[u])
-        except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
-            for u in uuids:
-                c = db.flashcard_store.get_flashcard(u)
-                if c:
-                    card_dicts.append(c)
+        card_dicts = _publish_created_flashcards(db, raw_list, bulk=True)
         return {"items": card_dicts, "count": len(card_dicts)}
     except (InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to create flashcards") from exc
@@ -1248,30 +1264,10 @@ def update_flashcards_bulk(
                 update_payload = FlashcardUpdate(
                     **item.model_dump(exclude={"uuid"}, exclude_unset=True)
                 )
-                data, expected_version, tags = _prepare_flashcard_update(item.uuid, update_payload, db)
                 try:
-                    ok = db.flashcard_store.update_flashcard(item.uuid, data, expected_version, tags=tags)
+                    card = _patch_flashcard(item.uuid, update_payload, db)
                 except InvalidClozeFront as exc:
                     raise _invalid_cloze_error() from exc
-                if not ok:
-                    results.append(
-                        FlashcardBulkUpdateResult(
-                            uuid=item.uuid,
-                            status="not_found",
-                            error=_coerce_bulk_update_error("not_found", "Flashcard not found or not updated"),
-                        )
-                    )
-                    continue
-                card = db.flashcard_store.get_flashcard(item.uuid)
-                if not card:
-                    results.append(
-                        FlashcardBulkUpdateResult(
-                            uuid=item.uuid,
-                            status="not_found",
-                            error=_coerce_bulk_update_error("not_found", "Flashcard not found"),
-                        )
-                    )
-                    continue
                 results.append(
                     FlashcardBulkUpdateResult(
                         uuid=item.uuid,
@@ -1448,14 +1444,7 @@ def get_flashcard(card_uuid: str, db: CharactersRAGDB = Depends(get_chacha_db_fo
 @router.patch("/{card_uuid}", response_model=Flashcard)
 def update_flashcard(card_uuid: str, payload: FlashcardUpdate, db: CharactersRAGDB = Depends(get_chacha_db_for_user)):
     try:
-        data, expected_version, tags = _prepare_flashcard_update(card_uuid, payload, db)
-        ok = db.flashcard_store.update_flashcard(card_uuid, data, expected_version, tags=tags)
-        if not ok:
-            raise HTTPException(status_code=404, detail="Flashcard not found or not updated")
-        card = db.flashcard_store.get_flashcard(card_uuid)
-        if not card:
-            raise HTTPException(status_code=404, detail="Flashcard not found")
-        return card
+        return _patch_flashcard(card_uuid, payload, db)
     except InvalidClozeFront as exc:
         raise _invalid_cloze_error() from exc
     except ConflictError as e:
@@ -1583,9 +1572,19 @@ def undo_last_flashcard_review(
 @router.put("/{card_uuid}/tags", response_model=Flashcard)
 def set_flashcard_tags(card_uuid: str, payload: FlashcardTagsUpdate, db: CharactersRAGDB = Depends(get_chacha_db_for_user)):
     try:
-        if not db.flashcard_store.set_flashcard_tags(card_uuid, payload.tags):
-            raise HTTPException(status_code=404, detail="Flashcard not found or not updated")
-        return _fetch_flashcard_or_404(card_uuid, db)
+        card = None
+        try:
+            with db._keyword_publication():
+                if not db.flashcard_store.set_flashcard_tags(card_uuid, payload.tags):
+                    raise HTTPException(status_code=404, detail="Flashcard not found or not updated")
+                card = db.flashcard_store.get_flashcard(card_uuid)
+                if not card:
+                    raise HTTPException(status_code=404, detail="Flashcard not found")
+        except KeywordPublicationCommittedCleanupError:
+            if card is None:
+                raise
+            logger.warning("Flashcard tags committed but publication cleanup failed")
+        return card
     except CharactersRAGDBError as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to set flashcard tags") from exc
 
@@ -1656,6 +1655,31 @@ def preview_structured_qa_import(
     }
 
 
+def _import_flashcard_row(
+    db: CharactersRAGDB,
+    decks: dict[str, int],
+    deck_name: str,
+    description: str | None,
+    data: dict[str, Any],
+) -> dict[str, Any]:
+    """Commit one validated row before exposing its deck to later rows."""
+    deck_id = decks.get(deck_name)
+    result = None
+    scope = db._keyword_publication() if data.get("tags_json") is not None else db.transaction()
+    try:
+        with scope:
+            if deck_id is None:
+                deck_id = db.flashcard_store.add_deck(deck_name, description=description)
+            card_uuid = db.flashcard_store.add_flashcard({**data, "deck_id": deck_id})
+            result = {"uuid": card_uuid, "deck_id": deck_id}
+    except KeywordPublicationCommittedCleanupError:
+        if result is None:
+            raise
+        logger.warning("Flashcard import row committed but keyword publication cleanup failed")
+    decks[deck_name] = deck_id
+    return result
+
+
 text_import_router = APIRouter(route_class=FlashcardsTextImportRoute)
 
 
@@ -1699,19 +1723,11 @@ def import_flashcards(
                 header_map[lname] = idx
                 # Also support variants without underscores (e.g., ModelType -> modeltype)
                 header_map[lname.replace('_', '')] = idx
-        # Build or cache decks by name
-        decks_cache: dict[str, int] = {}
-        # Preload existing decks once
-        existing_decks = {
-            d.get('name'): d.get('id')
+        decks_cache = {
+            d['name']: d['id']
             for d in db.flashcard_store.list_decks(limit=10000, offset=0, include_deleted=False, include_workspace_items=True)
         }
         default_deck_name = 'Default'
-        # Ensure default deck exists in cache
-        if default_deck_name not in existing_decks:
-            did = db.flashcard_store.add_deck(default_deck_name, description=None)
-            existing_decks[default_deck_name] = did
-        decks_cache.update(existing_decks)
         created: list[dict] = []
         attempted = 0
         for i, raw in enumerate(lines, start=1):
@@ -1807,23 +1823,18 @@ def import_flashcards(
                 })
                 continue
 
-            # Resolve deck; default to 'Default' when none provided
-            deck_id = None
-            eff_deck_name = deck_name or default_deck_name
-            if eff_deck_name in decks_cache:
-                deck_id = decks_cache[eff_deck_name]
-            else:
-                if eff_deck_name in existing_decks:
-                    deck_id = existing_decks[eff_deck_name]
-                else:
-                    deck_id = db.flashcard_store.add_deck(eff_deck_name, description=deck_desc)
-                    existing_decks[eff_deck_name] = deck_id
-                decks_cache[eff_deck_name] = deck_id
+            # Stricter cloze rule: if cloze model or flag, require cN pattern in front
+            effective_is_cloze = ((model_type or '') == 'cloze') or (is_cloze_flag is True)
+            if effective_is_cloze and not re.search(r"\{\{c\d+::", front):
+                errors.append({
+                    'line': (i + 1 if payload.has_header else i),
+                    'error': 'Invalid cloze: Front must contain one or more {{cN::...}} patterns'
+                })
+                continue
             # Parse tags from space-delimited
             tags_list = [t for t in (tags_s or '').replace(',', ' ').split() if t]
             # Create card
             data: dict = {
-                'deck_id': deck_id,
                 'front': front,
                 'back': back,
                 'notes': notes,
@@ -1835,11 +1846,7 @@ def import_flashcards(
                 data['extra'] = extra
             if eff_model_type == 'cloze':
                 data['is_cloze'] = True
-            uuid = db.flashcard_store.add_flashcard(data)
-            created.append({'uuid': uuid, 'deck_id': deck_id})
-            # Also ensure keyword links reflect tags
-            if tags_list:
-                db.flashcard_store.set_flashcard_tags(uuid, tags_list)
+            created.append(_import_flashcard_row(db, decks_cache, deck_name or default_deck_name, deck_desc, data))
         return {'imported': len(created), 'items': created, 'errors': errors}
     except HTTPException:
         raise
@@ -1895,13 +1902,7 @@ async def import_flashcards_json(
             except ValueError as exc:
                 errors.append({"index": idx, "error": str(exc)})
                 continue
-            if deck not in decks_cache:
-                decks_cache[deck] = db.flashcard_store.add_deck(deck, description=description)
-            data["deck_id"] = decks_cache[deck]
-            uuid = db.flashcard_store.add_flashcard(data)
-            created.append({"uuid": uuid, "deck_id": data["deck_id"]})
-            if tags:
-                db.flashcard_store.set_flashcard_tags(uuid, tags)
+            created.append(_import_flashcard_row(db, decks_cache, deck, description, data))
         if truncated:
             errors.append({"index": MAX_ITEMS + 1, "error": f"Maximum import item limit reached ({MAX_ITEMS})"})
 
@@ -1959,23 +1960,28 @@ def import_flashcards_apkg(
 
             created = []
             if rows:
-                with db.savepoint_transaction():
-                    decks = {
-                        deck["name"]: deck["id"]
-                        for deck in db.flashcard_store.list_decks(
-                            limit=10000, offset=0, include_deleted=False, include_workspace_items=True
-                        )
-                    }
-                    for row in rows:
-                        deck_name = row.pop("deck_name").strip() or "Default"
-                        if deck_name not in decks:
-                            decks[deck_name] = db.flashcard_store.add_deck(deck_name, description=None)
-                        row["deck_id"] = decks[deck_name]
-                        row["tags"] = row["tags"] or None
-                        media.materialize(row, db.flashcard_store.add_flashcard_asset)
-                        # Structured tags and media links are part of the creation write.
-                        uuid = db.flashcard_store.add_flashcard(row)
-                        created.append({"uuid": uuid, "deck_id": row["deck_id"]})
+                try:
+                    with db._keyword_publication():
+                        decks = {
+                            deck["name"]: deck["id"]
+                            for deck in db.flashcard_store.list_decks(
+                                limit=10000, offset=0, include_deleted=False, include_workspace_items=True
+                            )
+                        }
+                        for row in rows:
+                            deck_name = row.pop("deck_name").strip() or "Default"
+                            if deck_name not in decks:
+                                decks[deck_name] = db.flashcard_store.add_deck(deck_name, description=None)
+                            row["deck_id"] = decks[deck_name]
+                            row["tags"] = row["tags"] or None
+                            media.materialize(row, db.flashcard_store.add_flashcard_asset)
+                            # Structured tags and media links are part of the creation write.
+                            uuid = db.flashcard_store.add_flashcard(row)
+                            created.append({"uuid": uuid, "deck_id": row["deck_id"]})
+                except KeywordPublicationCommittedCleanupError:
+                    if len(created) != len(rows):
+                        raise
+                    logger.warning("APKG import committed but publication cleanup failed")
 
         return {"imported": len(created), "items": created, "errors": errors}
     except APKGImportError as e:

@@ -22,6 +22,19 @@ def resolve_sources(rcfg: RagRunConfig, state: "PipelineState") -> None:
             include_media_ids=rcfg.scope.include_media_ids,
             include_note_ids=rcfg.scope.include_note_ids,
         )
+        from ..database_retrievers import VectorSelection
+
+        selection = VectorSelection.for_workspace(state.workspace_id, rcfg.scope.include_media_ids)
+        # Kept even if no Media is named, so no later pass searches the owner's whole library.
+        state.vector_selection = selection
+        if (
+            selection is not None
+            and not explicit_include_sources
+            and up.DataSource.MEDIA_DB in state.resolved_data_sources
+        ):
+            # An explicit empty workspace is not permission to search the owner's library.
+            state.result.metadata["cache_bypassed"] = {"reason": "empty_workspace_selection"}
+            raise _run_state.EarlyReturn()
         if explicit_include_sources:
             original_retrieval_sources = list(state.retrieval_sources)
             requested_sources = set(state.resolved_data_sources)

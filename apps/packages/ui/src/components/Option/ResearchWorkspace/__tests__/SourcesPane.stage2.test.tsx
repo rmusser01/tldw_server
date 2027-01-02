@@ -5,6 +5,15 @@ import type { WorkspaceSource } from "@/types/workspace"
 import { SourcesPane } from "../SourcesPane"
 import { DEFAULT_SOURCE_LIST_VIEW_STATE } from "../SourcesPane/source-list-view"
 import { WORKSPACE_SOURCE_DRAG_TYPE } from "../drag-source"
+vi.mock("../SourcesPane/VectorIndexAction", () => ({
+  default: ({ source, scopeKey, onSubmit }: {
+    source: WorkspaceSource; scopeKey: string; onSubmit: (command: object) => void
+  }) => (
+    <button onClick={() => onSubmit({ action: "recheck", generation: 2, offer_revision: "a".repeat(64) })}>
+      {scopeKey} {source.title}
+    </button>
+  )
+}))
 const { mockResolveServicePromptScope } = vi.hoisted(() => ({
   mockResolveServicePromptScope: vi.fn()
 }))
@@ -18,7 +27,6 @@ vi.mock("@/services/service-prompts", () => ({
     release: () => {}
   })
 }))
-vi.mock("wxt/browser", () => ({ browser: {} }))
 const { mockScheduleWorkspaceUndoAction, mockUndoWorkspaceAction } = vi.hoisted(
   () => ({
     mockScheduleWorkspaceUndoAction: vi.fn(),
@@ -522,7 +530,9 @@ describe("SourcesPane Stage 2 source highlighting", () => {
         },
         statusDetails: {
           lifecycleState: "partially_queryable",
-          statusReason: "vector_index_pending"
+          statusReason: "vector_index_pending",
+          progressPercent: 75,
+          progressMessage: "Text search is available while vector indexing continues."
         }
       }
     ]
@@ -530,8 +540,9 @@ describe("SourcesPane Stage 2 source highlighting", () => {
     render(<SourcesPane />)
 
     expect(
-      screen.getByText("Text search is available while vector indexing continues.")
-    ).toBeInTheDocument()
+      screen.queryByText("Text search is available while vector indexing continues.")
+    ).not.toBeInTheDocument()
+    expect(screen.getByText("Text searchable")).toBeInTheDocument()
     const partialHitArea = screen.getByTestId("source-checkbox-hitarea-s-partial")
     const checkboxInput = partialHitArea.querySelector(
       "input[type='checkbox']"
@@ -541,6 +552,89 @@ describe("SourcesPane Stage 2 source highlighting", () => {
 
     fireEvent.click(checkboxInput as HTMLInputElement)
     expect(mockToggleSourceSelection).toHaveBeenCalledWith("s-partial")
+    fireEvent.click(screen.getByRole("button", { name: "View source status details for Partial Text Source" }))
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/75%|indexing continues/)
+  })
+
+  it("never describes inactive extraction as ready or running", () => {
+    workspaceStoreState.sources = [{
+      ...defaultSources[1],
+      statusDetails: {
+        lifecycleState: "extracting", statusReason: "extraction_pending", job: null,
+        vectorIndex: { activity: "idle", availability: "not_configured", reason: "not_configured" }
+      }
+    }]
+    render(<SourcesPane />)
+    expect(screen.getByRole("checkbox")).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "View source status details for Source Two" }))
+    expect(screen.getByRole("dialog")).toHaveTextContent("Text unavailable")
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/ready|wait for extraction|processing/i)
+  })
+
+  it("marks an idle source without text as a warning, not a success", () => {
+    workspaceStoreState.sources = [{
+      ...defaultSources[1],
+      statusDetails: { lifecycleState: "extracting", statusReason: "extraction_pending", job: null }
+    }]
+    render(<SourcesPane />)
+    const badge = screen.getByText("Not ready")
+    expect(badge).toHaveClass("text-warning")
+    expect(badge).not.toHaveClass("text-success")
+  })
+
+  it.each([true, false])("explains the missing index action only without a verified account (%s)", unverified => {
+    workspaceStoreState.sources = [{
+      ...defaultSources[0],
+      statusDetails: {
+        lifecycleState: "queryable",
+        vectorIndex: { activity: "idle", availability: "needs_indexing", reason: "vector_needs_indexing" }
+      }
+    }]
+    render(<SourcesPane vectorAccountUnverified={unverified} />)
+    fireEvent.click(screen.getByRole("button", { name: "View source status details for Source One" }))
+    expect(screen.queryAllByText(/could not verify your account/)).toHaveLength(unverified ? 1 : 0)
+  })
+
+  it("binds the current source in details only for a live owned projection", () => {
+    const source: WorkspaceSource = {
+      ...defaultSources[0],
+      statusDetails: {
+        lifecycleState: "queryable",
+        vectorIndex: { activity: "idle", availability: "ready", reason: "verified" }
+      }
+    }
+    workspaceStoreState.sources = [source]
+    const submit = vi.fn()
+    const vectorCommands = { scopeKey: "owned", isCurrent: vi.fn(() => true), submit, cancel: vi.fn() }
+    const view = render(<SourcesPane />)
+    fireEvent.click(screen.getByRole("button", { name: "View source status details for Source One" }))
+    expect(screen.queryByText("owned Source One")).toBeNull()
+    view.rerender(<SourcesPane vectorCommands={vectorCommands} />)
+    fireEvent.click(screen.getByRole("button", { name: "owned Source One" }))
+    expect(submit).toHaveBeenCalledWith(source, { action: "recheck", generation: 2, offer_revision: "a".repeat(64) })
+    vectorCommands.isCurrent.mockReturnValue(false)
+    view.rerender(<SourcesPane vectorCommands={vectorCommands} />)
+    expect(screen.queryByText("owned Source One")).toBeNull()
+  })
+
+  it("reports failed vector activity without disabling usable text", () => {
+    workspaceStoreState.sources = [{
+      ...defaultSources[0],
+      readiness: {
+        metadata_ready: true, text_extracted: true, fts_ready: true, vector_ready: false,
+        citation_ready: true, summary_ready: false, tool_accessible: true
+      },
+      statusDetails: {
+        lifecycleState: "partially_queryable",
+        vectorIndex: { activity: "failed", availability: "needs_indexing", reason: "index_failed" }
+      }
+    }]
+    render(<SourcesPane />)
+    expect(screen.getByRole("checkbox")).toBeEnabled()
+    fireEvent.click(screen.getByRole("button", { name: "View source status details for Source One" }))
+    expect(screen.getByRole("dialog")).toHaveTextContent("Vector search")
+    expect(screen.getByRole("dialog")).toHaveTextContent("Failed")
+    expect(screen.queryByRole("button", { name: /index for vector search|retry/i })).toBeNull()
   })
 
   it("surfaces backend processing detail text when available", () => {

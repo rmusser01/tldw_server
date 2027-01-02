@@ -650,7 +650,9 @@ class _SingleRowCursor:
 def test_get_conversation_for_workspace_membership_uses_backend_active_deleted_value(db, monkeypatch):
     captured: list[tuple[str, tuple[object, ...]]] = []
 
-    def fake_execute(query: str, params: tuple[object, ...], *, commit: bool = False):
+    def fake_execute(
+        query: str, params: tuple[object, ...], *, commit: bool = False, read_only: bool = False
+    ):
         assert commit is False
         captured.append((query, params))
         return _SingleRowCursor()

@@ -62,6 +62,11 @@ class PollerClaims:
                     )
                 self._claims[worker_id] = _Claim(manager, int(row["id"]), str(row["lease_id"]), scope)
 
+    def forget(self, worker_id: str) -> None:
+        """Drop a claim whose worker has stopped working on it, settled or not."""
+        with self._lock:
+            self._claims.pop(worker_id, None)
+
     def snapshot(self) -> tuple[int, list[_Claim]]:
         """Copy claim identities without holding a lock across database I/O."""
         with self._lock:

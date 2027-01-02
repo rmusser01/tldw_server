@@ -283,7 +283,7 @@ def test_get_character_exemplar_by_id_uses_backend_safe_deleted_value(store, mon
         property(lambda self: BackendType.POSTGRESQL),
     )
 
-    def _fake_execute_query(query: str, params: tuple[object, ...]) -> _FakeCursor:
+    def _fake_execute_query(query: str, params: tuple[object, ...], *, read_only: bool = False) -> _FakeCursor:
         captured["query"] = query
         captured["params"] = params
         return _FakeCursor()
@@ -304,7 +304,7 @@ def test_list_character_exemplars_uses_backend_safe_deleted_value(store, monkeyp
         property(lambda self: BackendType.POSTGRESQL),
     )
 
-    def _fake_execute_query(query: str, params: tuple[object, ...]) -> _FakeCursor:
+    def _fake_execute_query(query: str, params: tuple[object, ...], *, read_only: bool = False) -> _FakeCursor:
         captured["query"] = query
         captured["params"] = params
         return _FakeCursor()

@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Workspaces.context import build_workspace_core_context
+from tldw_Server_API.app.core.Workspaces.job_status import WorkspaceIngestSnapshot
 
 _ACTIVE_JOB_STATUSES = frozenset({"queued", "processing", "running", "retrying"})
 _FAILED_JOB_STATUSES = frozenset({"failed", "cancelled", "quarantined"})
-_PROCESSING_STATES = frozenset({"queued", "ingesting", "extracting", "chunking", "indexing", "retrying"})
-_PENDING_REASONS = frozenset({"vector_index_pending", "chunking_pending", "extraction_pending"})
+
 _WORKSPACE_SOURCE_JOB_TYPE = "workspace_source_ingest"
 _ERROR_CODE_ALLOWED_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
@@ -24,7 +26,7 @@ def build_source_status_projection(
     workspace_id: str,
     sources: list[dict[str, Any]],
     media_db: Any | None = None,
-    jobs: list[dict[str, Any]] | None = None,
+    jobs: WorkspaceIngestSnapshot | list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build the source status response payload for a workspace.
 
@@ -32,15 +34,30 @@ def build_source_status_projection(
     workspace membership is stored in ChaChaNotes, text/indexing readiness lives
     in the Media DB, and in-flight ingestion progress belongs to Jobs.
     """
-    job_index = _build_job_index(jobs or [])
-    statuses = [
-        _build_source_status(source, media_db=media_db, job_index=job_index)
-        for source in sources
-    ]
+    snapshot = jobs if isinstance(jobs, WorkspaceIngestSnapshot) else WorkspaceIngestSnapshot(
+        jobs or [], complete=jobs is not None,
+    )
+    job_index = _build_job_index(workspace_id, sources, snapshot.jobs)
+    statuses = []
+    active_jobs = {}
+    for source in sources:
+        status = _build_source_status(source, media_db=media_db, job_index=job_index)
+        if not snapshot.complete:
+            status["vector_index"].update(activity="unknown", reason="jobs_unavailable")
+        job = status["job"]
+        if job and _is_active_job(job):
+            active_jobs[job["uuid"] or job["id"]] = job
+        statuses.append(status)
+    summary = _summarize_sources(statuses)
+    if not _indexing_enabled():
+        del summary["vector_search"]
+        for status in statuses:
+            del status["vector_index"]
     return {
         "workspace_id": workspace_id,
         "sources": statuses,
-        "summary": _summarize_sources(statuses),
+        "summary": summary,
+        "active_jobs": list(active_jobs.values()),
     }
 
 
@@ -62,12 +79,7 @@ def derive_workspace_source_media_status(
         "selected": True,
         "added_at": "",
     }
-    return _status_from_media(
-        source,
-        media,
-        media_db=media_db,
-        media_id=int(resolved_media_id or 0),
-    )
+    return _status_from_media(source, media)
 
 
 def build_workspace_capability_projection(
@@ -208,23 +220,28 @@ def _build_source_status(
     media_db: Any | None,
     job_index: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    matched_job = _match_job_for_source(source, job_index)
+    matched_job = job_index.get(str(source["id"]))
     media_id = _coerce_int(source.get("media_id"))
     media = _get_media(media_db, media_id) if media_id is not None and media_id > 0 else None
     media_status = (
-        _status_from_media(source, media, media_db=media_db, media_id=media_id)
+        _status_from_media(source, media)
         if media is not None and media_id is not None
         else None
     )
-    if media_status is not None and _should_prefer_media_status_over_job(matched_job, media_status):
-        if matched_job and _is_active_job(matched_job):
-            return _attach_stale_job(media_status, matched_job)
-        return media_status
-
-    if matched_job and _is_active_job(matched_job):
-        return _status_from_active_job(source, matched_job)
-
-    if matched_job and _is_failed_job(matched_job):
+    if matched_job and _is_active_job(matched_job) and media_status and media_status["state"] == "queryable":
+        return {**media_status, "job": _job_payload(matched_job), "stale": True}
+    if matched_job and (_is_active_job(matched_job) or _is_failed_job(matched_job)):
+        # Without workspace indexing a failed import keeps its failed state and its retry.
+        text_first = _is_active_job(matched_job) or _indexing_enabled()
+        if text_first and media_status and _supports_text_search(media_status):
+            # Ingest and inspection can run (or fail) after text becomes usable.
+            media_status["job"] = _job_payload(matched_job)
+            if _is_active_job(matched_job):
+                media_status["progress_percent"] = _coerce_float(matched_job.get("progress_percent"))
+                media_status["progress_message"] = matched_job.get("progress_message") or "Ingestion in progress."
+            return media_status
+        if _is_active_job(matched_job):
+            return _status_from_active_job(source, matched_job)
         return _status_from_failed_job(source, matched_job)
 
     if media_id is None or media_id <= 0:
@@ -245,28 +262,28 @@ def _build_source_status(
             progress_message="Media item is missing or unavailable.",
         )
 
-    return media_status or _status_from_media(source, media, media_db=media_db, media_id=media_id)
+    return media_status or _status_from_media(source, media)
 
 
-def _status_from_media(
-    source: dict[str, Any],
-    media: dict[str, Any],
-    *,
-    media_db: Any | None,
-    media_id: int,
-) -> dict[str, Any]:
+def _indexing_enabled() -> bool:
+    """Without workspace indexing, ordinary embeddings decide readiness as they always have."""
+    return is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED"))
+
+
+def _status_from_media(source: dict[str, Any], media: dict[str, Any]) -> dict[str, Any]:
+    indexing = _indexing_enabled()
     source = {**source, "catalog_item_version": media.get("version")}
     text_ready = _media_has_text(media)
     chunking_status = str(media.get("chunking_status") or "").strip().lower()
     vector_processing = media.get("vector_processing")
-    vector_ready = _is_vector_ready(vector_processing)
-    vector_failed = _is_vector_failed(vector_processing) or _is_failure_status(chunking_status)
+    vector_failed = _is_vector_failed(vector_processing) or (not indexing and _is_failure_status(chunking_status))
 
     readiness = {
         "metadata_ready": True,
         "text_extracted": text_ready,
         "fts_ready": text_ready,
-        "vector_ready": vector_ready,
+        # A Media flag alone cannot verify a published, compatible workspace generation.
+        "vector_ready": not indexing and _is_vector_ready(vector_processing),
         "citation_ready": text_ready,
         "summary_ready": bool(media.get("summary") or media.get("analysis") or media.get("analysis_content")),
         "tool_accessible": True,
@@ -278,7 +295,6 @@ def _status_from_media(
             state="extracting",
             reason="extraction_pending",
             readiness=readiness,
-            progress_percent=35.0,
             progress_message="Text extraction has not completed.",
         )
 
@@ -292,34 +308,32 @@ def _status_from_media(
             progress_message="Ready for grounded questions.",
         )
 
-    if chunking_status and chunking_status not in {"completed", "complete", "done"} and not vector_failed:
-        return _base_status(
-            source,
-            state="partially_queryable",
-            reason="chunking_pending",
-            readiness=readiness,
-            progress_percent=65.0,
-            progress_message="Text search is available; chunking has not completed.",
-        )
-
+    reason = "text_ready"
+    message = "Text search is available."
     if vector_failed:
-        return _base_status(
-            source,
-            state="partially_queryable",
-            reason="vector_index_failed",
-            readiness=readiness,
-            progress_percent=75.0,
-            progress_message="Text search is available, but vector indexing failed.",
-        )
+        reason = "vector_index_failed"
+        message = "Text search is available, but vector indexing failed."
+    elif _is_failure_status(chunking_status):
+        reason = "chunking_failed"
+        message = "Text search is available, but chunking failed."
+    elif chunking_status and chunking_status not in {"completed", "complete", "done"}:
+        reason = "chunking_pending"
+        message = "Text search is available; chunking has not completed."
 
-    return _base_status(
+    status = _base_status(
         source,
         state="partially_queryable",
-        reason="vector_index_pending",
+        reason=reason,
         readiness=readiness,
-        progress_percent=75.0,
-        progress_message="Text search is available while vector indexing continues.",
+        progress_message=message,
     )
+    if vector_failed:
+        status["vector_index"].update(availability="unknown", activity="failed", reason=reason)
+        if not indexing:
+            status.update(next_action="retry_vector_indexing", retry_eligible=True)
+    elif _is_vector_ready(vector_processing):
+        status["vector_index"].update(availability="unknown", reason="publication_unverified")
+    return status
 
 
 def _status_from_active_job(source: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
@@ -372,6 +386,12 @@ def _base_status(
         "state": state,
         "status_reason": reason,
         "readiness": resolved_readiness,
+        "vector_index": {
+            "availability": "unsupported" if state == "missing_media" else "not_configured",
+            "activity": "idle",
+            "reason": reason if state == "missing_media" else "workspace_indexing_disabled",
+            "verified_at": None,
+        },
         "progress_percent": progress_percent,
         "progress_message": progress_message,
         "job": job,
@@ -419,17 +439,15 @@ def _next_action_for_status(
     if state == "queryable":
         return "ask_grounded_questions"
     if state == "partially_queryable":
-        if reason == "vector_index_failed":
-            return "retry_vector_indexing"
         if _supports_text_search({"state": state, "readiness": readiness}):
-            return "vector_indexing_pending"
+            return "ask_grounded_questions"
         return "refresh_source_status"
     if state == "queued":
         return "wait_for_ingestion_start"
     if state == "ingesting":
         return "wait_for_ingestion"
     if state == "extracting":
-        return "wait_for_text_extraction"
+        return "refresh_source_status" if reason == "extraction_pending" else "wait_for_text_extraction"
     if state == "chunking":
         return "wait_for_chunking"
     if state == "indexing":
@@ -447,12 +465,10 @@ def _next_action_for_status(
 
 def _retry_eligible_for_status(*, state: str, reason: str) -> bool:
     """Return whether the UI should expose retry for a projected source status."""
-    if state in {"failed", "missing_media", "blocked_by_permissions"}:
-        return True
-    return state == "partially_queryable" and reason == "vector_index_failed"
+    return state in {"failed", "missing_media", "blocked_by_permissions"}
 
 
-def _summarize_sources(statuses: list[dict[str, Any]]) -> dict[str, int]:
+def _summarize_sources(statuses: list[dict[str, Any]], *, compatible: bool = True) -> dict[str, Any]:
     summary = {
         "total": len(statuses),
         "selected": 0,
@@ -464,20 +480,36 @@ def _summarize_sources(statuses: list[dict[str, Any]]) -> dict[str, int]:
     }
     for status in statuses:
         state = str(status.get("state") or "")
-        reason = str(status.get("status_reason") or "")
+        job = status.get("job")
         if status.get("selected"):
             summary["selected"] += 1
         if state == "queryable":
             summary["queryable"] += 1
         if state == "partially_queryable":
             summary["partially_queryable"] += 1
-        if state in _PROCESSING_STATES or reason in _PENDING_REASONS:
+        if job and _is_active_job(job) and not status.get("stale"):
             summary["processing"] += 1
         if state in {"failed", "blocked_by_permissions"}:
             summary["failed"] += 1
         if state == "missing_media":
             summary["missing"] += 1
-    return summary
+    selected = [row["vector_index"]["availability"] for row in statuses if row["selected"]]
+    availability = "unknown"
+    if "unsupported" in selected:
+        availability = "unsupported"
+    elif selected and all(state == "not_configured" for state in selected):
+        availability = "not_configured"
+    elif selected and not {"unknown", "not_configured"}.intersection(selected):
+        availability = next(
+            (state for state in ("repair_required", "needs_indexing") if state in selected),
+            "ready" if compatible else "unknown",
+        )
+    return {
+        **summary,
+        "vector_search": {
+            "availability": availability, "selected": summary["selected"], "verified": selected.count("ready"),
+        },
+    }
 
 
 def _get_media(media_db: Any | None, media_id: int) -> dict[str, Any] | None:
@@ -549,57 +581,67 @@ def _grounded_question_action(
     return _allowed(True)
 
 
-def _build_job_index(jobs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def _build_job_index(
+    workspace_id: str,
+    sources: list[dict[str, Any]],
+    jobs: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Resolve each ingest to one source without matching titles or overriding stronger IDs."""
+    by_id = {str(row["id"]): row for row in sources}
+    by_media: dict[int, list[str]] = {}
+    by_url: dict[str, list[str]] = {}
+    for source_id, row in by_id.items():
+        media_id = _coerce_int(row.get("media_id"))
+        if media_id and media_id > 0:
+            by_media.setdefault(media_id, []).append(source_id)
+            # A later ingest can reuse this URL without targeting the same Media.
+            continue
+        url = str(row.get("url") or "").strip()
+        if url:
+            by_url.setdefault(url, []).append(source_id)
+
     index: dict[str, dict[str, Any]] = {}
     for job in jobs:
-        for key in _job_match_keys(job):
-            existing = index.get(key)
-            if existing is None or _job_sort_value(job) > _job_sort_value(existing):
-                index[key] = job
+        if not _is_workspace_source_job(job) and job.get("job_type") != "media_ingest_item":
+            continue
+        records = (_normalize_mapping(job.get("payload")), _normalize_mapping(job.get("result")))
+        scopes = {str(record["workspace_id"]) for record in records if record.get("workspace_id")}
+        if (scopes or _is_workspace_source_job(job)) and scopes != {workspace_id}:
+            continue
+        ids = {
+            str(record[field]) for record in records
+            for field in ("workspace_source_id", "source_id") if record.get(field)
+        }
+        media_ids = {
+            _coerce_int(record["media_id"]) for record in records if record.get("media_id") is not None
+        }
+        if len(ids) > 1 or len(media_ids) > 1 or None in media_ids:
+            continue
+        if ids:
+            source_id = next(iter(ids))
+            if source_id not in by_id:
+                continue
+            if media_ids and _coerce_int(by_id[source_id].get("media_id")) not in media_ids:
+                continue
+        else:
+            media_id = next(iter(media_ids), None)
+            if media_id is not None:
+                matches = by_media.get(media_id, [])
+            elif not _is_workspace_source_job(job):
+                # Pre-Media legacy ingest rows may carry only an input URL.
+                matches = list({
+                    sid for record in records for field in ("source", "url", "input_ref")
+                    for sid in by_url.get(str(record.get(field) or "").strip(), [])
+                })
+            else:
+                continue
+            if len(matches) != 1:
+                continue
+            source_id = matches[0]
+        existing = index.get(source_id)
+        if existing is None or _job_sort_value(job) > _job_sort_value(existing):
+            index[source_id] = job
     return index
-
-
-def _match_job_for_source(source: dict[str, Any], job_index: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
-    for key in _source_match_keys(source):
-        job = job_index.get(key)
-        if job is not None:
-            return job
-    return None
-
-
-def _source_match_keys(source: dict[str, Any]) -> set[str]:
-    keys: set[str] = set()
-    media_id = _coerce_int(source.get("media_id"))
-    if media_id is not None and media_id > 0:
-        keys.add(f"media:{media_id}")
-    for field in ("id", "url", "title"):
-        raw = source.get(field)
-        if raw:
-            keys.add(f"{field}:{str(raw).strip()}")
-    return keys
-
-
-def _job_match_keys(job: dict[str, Any]) -> set[str]:
-    keys: set[str] = set()
-    payload = _normalize_mapping(job.get("payload"))
-    result = _normalize_mapping(job.get("result"))
-    for container in (payload, result):
-        media_id = _coerce_int(container.get("media_id"))
-        if media_id is not None and media_id > 0:
-            keys.add(f"media:{media_id}")
-    for field in ("source_id", "workspace_source_id"):
-        raw = payload.get(field) or result.get(field)
-        if raw:
-            keys.add(f"id:{str(raw).strip()}")
-    for field in ("source", "url", "input_ref", "original_filename"):
-        raw = payload.get(field) or result.get(field)
-        if raw:
-            keys.add(f"url:{str(raw).strip()}")
-    for field in ("title",):
-        raw = payload.get(field) or result.get(field)
-        if raw:
-            keys.add(f"title:{str(raw).strip()}")
-    return keys
 
 
 def _normalize_mapping(value: Any) -> dict[str, Any]:
@@ -624,20 +666,6 @@ def _is_failed_job(job: dict[str, Any]) -> bool:
 
 def _is_workspace_source_job(job: dict[str, Any] | None) -> bool:
     return str((job or {}).get("job_type") or "").strip().lower() == _WORKSPACE_SOURCE_JOB_TYPE
-
-
-def _should_prefer_media_status_over_job(
-    job: dict[str, Any] | None,
-    media_status: dict[str, Any],
-) -> bool:
-    if job is None:
-        return True
-    if not _is_active_job(job):
-        return False
-    if str(media_status.get("state") or "") == "queryable":
-        return True
-    readiness = media_status.get("readiness") or {}
-    return _is_workspace_source_job(job) and bool(readiness.get("text_extracted"))
 
 
 def _state_from_job(job: dict[str, Any]) -> str:
@@ -670,17 +698,6 @@ def _job_payload(job: dict[str, Any]) -> dict[str, Any]:
     if error_code is not None:
         payload["error_code"] = error_code
     return payload
-
-
-def _attach_stale_job(
-    status: dict[str, Any],
-    job: dict[str, Any],
-) -> dict[str, Any]:
-    return {
-        **status,
-        "job": _job_payload(job),
-        "stale": True,
-    }
 
 
 def _job_result_error(job: dict[str, Any]) -> str | None:

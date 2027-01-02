@@ -321,7 +321,7 @@ def _conversation_keyword_transaction(
 ) -> Iterator[NotesOrganizationCoordinator | None]:
     """Serialize the product CAS and all keyword projections under the owner's existing authority."""
     if coordinator is None:
-        with db.transaction():
+        with db._keyword_publication():
             yield None
         return
     dataset = coordinator.require_ready()
@@ -343,7 +343,7 @@ def _conversation_keyword_transaction(
             with service.store.projection_fence(
                 dataset.dataset_id, domains, defer_projection_checkpoints=True,
             ) as guarded_store:
-                product.enter_context(db.transaction())
+                product.enter_context(db._keyword_publication())
                 previous = guarded_store.get_conversation_keyword_intent(dataset.dataset_id, group_id)
                 if previous is not None:
                     # An exact retry uses the original generated timestamp. The stored

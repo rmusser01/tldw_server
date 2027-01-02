@@ -30,6 +30,11 @@ def build_ready_notes_sync_stack(
 
     notes_db = notes_db or CharactersRAGDB(db_path=str(tmp_path / "notes.sqlite"), client_id=user_id)
     sync_store = SyncV2Store(sync_db or SyncDatabase(sqlite_path=tmp_path / "sync.sqlite"))
+    return notes_db, sync_store, ready_notes_service(notes_db, sync_store, user_id)
+
+
+def ready_notes_service(notes_db: CharactersRAGDB, sync_store: SyncV2Store, user_id: str) -> SyncV2Service:
+    """Bootstrap the real organization service on the supplied backend pair."""
     adapters = [
         NotesDomainAdapter()
         if domain == "notes.note"
@@ -63,4 +68,4 @@ def build_ready_notes_sync_stack(
         requested_domains=[*M1_SYNC_DOMAINS, *NOTES_ORGANIZATION_DOMAINS],
     )
     assert profile.active_dataset_id is not None
-    return notes_db, sync_store, service
+    return service

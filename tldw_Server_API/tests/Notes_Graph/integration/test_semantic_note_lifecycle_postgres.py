@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.note_semantic_models import (
     SemanticDimensionState,
@@ -15,7 +16,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.note_semantic_models import (
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Notes_Graph.semantic_content import semantic_content_fingerprint
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(30)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(30, func_only=True)]
 
 OWNER_ID = "semantic-postgres-owner"
 OTHER_OWNER_ID = "semantic-postgres-other-owner"
@@ -107,11 +108,25 @@ def _state_and_work(db: CharactersRAGDB, note_id: str):
     return state_values, work_values
 
 
-def test_postgres_note_lifecycle_is_transactional_rls_scoped_and_coalesced(
+@pytest.fixture
+def semantic_database(
     pg_database_config: DatabaseConfig,
-) -> None:
+) -> Iterator[tuple[DatabaseBackend, CharactersRAGDB]]:
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
-    db = CharactersRAGDB(":memory:", client_id=OWNER_ID, backend=backend)
+    try:
+        db = CharactersRAGDB(":memory:", client_id=OWNER_ID, backend=backend)
+        try:
+            yield backend, db
+        finally:
+            db.close_all_connections()
+    finally:
+        backend.get_pool().close_all()
+
+
+def test_postgres_note_lifecycle_is_transactional_rls_scoped_and_coalesced(
+    semantic_database: tuple[DatabaseBackend, CharactersRAGDB],
+) -> None:
+    backend, db = semantic_database
     ident = backend.escape_identifier  # type: ignore[attr-defined]
     role_name = f"semantic_note_rls_{uuid4().hex[:8]}"
     role_created = False
@@ -274,5 +289,3 @@ def test_postgres_note_lifecycle_is_transactional_rls_scoped_and_coalesced(
                 backend.execute(f"REVOKE {ident(role_name)} FROM CURRENT_USER", connection=conn)
                 backend.execute(f"DROP OWNED BY {ident(role_name)}", connection=conn)
                 backend.execute(f"DROP ROLE {ident(role_name)}", connection=conn)
-        db.close_all_connections()
-        backend.get_pool().close_all()

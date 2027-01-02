@@ -559,6 +559,14 @@ class WorkspaceListResponse(BaseModel):
     total: int
 
 
+class WorkspaceDeletionStatusResponse(BaseModel):
+    """Owner-visible canonical deletion state, without retained resource metadata."""
+
+    workspace_id: str
+    deleted: bool
+    version: int
+
+
 # --- Membership schemas ---
 
 class WorkspaceMembershipCreateRequest(BaseModel):
@@ -875,6 +883,90 @@ class WorkspaceSourceJobStatus(BaseModel):
     error_message: str | None = None
 
 
+WorkspaceVectorAvailability = Literal[
+    "not_configured", "unsupported", "needs_indexing", "ready", "unknown", "repair_required",
+]
+
+
+VectorOfferRevision = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
+VectorPredecessor = Annotated[
+    StrictStr,
+    Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
+]
+VectorGeneration = Annotated[StrictInt, Field(gt=0)]
+
+
+class _VectorOfferCommand(BaseModel):
+    """Only the server-issued revision and exact action preconditions cross this boundary."""
+
+    model_config = ConfigDict(extra="forbid")
+    offer_revision: VectorOfferRevision
+
+
+class VectorInitialCommand(_VectorOfferCommand):
+    """Confirm an initial index for this binding."""
+
+    action: Literal["initial"]
+
+
+class VectorRetryCommand(_VectorOfferCommand):
+    """Confirm a successor for the named failed or cancelled attempt."""
+
+    action: Literal["retry"]
+    predecessor_uuid: VectorPredecessor
+
+
+class VectorRebuildCommand(_VectorOfferCommand):
+    """Confirm replacement of a verified lost publication."""
+
+    action: Literal["rebuild"]
+    predecessor_uuid: VectorPredecessor
+    generation: VectorGeneration
+
+
+class VectorRecheckCommand(_VectorOfferCommand):
+    """Check an existing generation without dispatching paid work."""
+
+    action: Literal["recheck"]
+    generation: VectorGeneration
+
+
+class VectorIndexCommand(RootModel[Annotated[
+    VectorInitialCommand | VectorRetryCommand | VectorRebuildCommand | VectorRecheckCommand,
+    Field(discriminator="action"),
+]]):
+    """Closed, action-specific workspace source command."""
+
+
+class WorkspaceVectorIndex(BaseModel):
+    """Independent vector availability and observed activity for a source."""
+
+    availability: WorkspaceVectorAvailability
+    activity: Literal["idle", "queued", "processing", "verifying", "failed", "cancelled", "unknown"]
+    reason: str
+    blocked_reason: Literal[
+        "vector_worker_unavailable", "vector_queue_paused", "vector_route_unavailable",
+        "vector_storage_unavailable", "vector_refresh_required", "vector_permission_denied",
+        "vector_limit", "vector_chunk_too_long", "vector_proof_uncertain", "jobs_unavailable",
+    ] | None = None
+    verified_at: str | None = None
+    action: Literal["initial", "retry", "rebuild", "recheck"] | None = None
+    offer_revision: VectorOfferRevision | None = None
+    provider: str | None = None
+    model: str | None = None
+    destination: Literal["local", "remote"] | None = None
+    predecessor_uuid: VectorPredecessor | None = None
+    generation: VectorGeneration | None = None
+
+
+class WorkspaceVectorSummary(BaseModel):
+    """Coverage of the effective selection, not all attached sources."""
+
+    availability: WorkspaceVectorAvailability
+    selected: int = Field(ge=0)
+    verified: int = Field(ge=0)
+
+
 class WorkspaceSourceStatusResponse(BaseModel):
     id: str
     workspace_id: str
@@ -894,13 +986,35 @@ class WorkspaceSourceStatusResponse(BaseModel):
     progress_percent: float | None = None
     progress_message: str | None = None
     job: WorkspaceSourceJobStatus | None = None
+    vector_index: WorkspaceVectorIndex | None = None
     next_action: str | None = None
     retry_eligible: bool = False
     stale: bool = False
     updated_at: str = ""
 
 
+class VectorIndexCommandResponse(BaseModel):
+    """A command receipt and the current projection, independent of that receipt."""
+
+    outcome: Literal["accepted", "replayed", "checked"]
+    job_uuid: str | None
+    source: WorkspaceSourceStatusResponse
+
+
+class VectorIndexErrorDetail(BaseModel):
+    """Public reason without request inputs or provider diagnostics."""
+
+    code: str
+
+
+class VectorIndexErrorResponse(BaseModel):
+    """Error envelope for the vector command endpoint."""
+
+    detail: VectorIndexErrorDetail
+
+
 class WorkspaceSourceStatusSummary(BaseModel):
+    vector_search: WorkspaceVectorSummary | None = None
     total: int = 0
     selected: int = 0
     queryable: int = 0
@@ -1246,28 +1360,10 @@ class WorkspaceSourcePreviewSummary(BaseModel):
     unavailable_reason: str | None = None
 
 
-class WorkspaceContextSource(BaseModel):
-    id: str
-    workspace_id: str
-    media_id: int | None = None
-    title: str
-    source_type: str
-    url: str | None = None
+class WorkspaceContextSource(WorkspaceSourceStatusResponse):
     position: int = 0
-    selected: bool = True
     added_at: str
-    review_state: WorkspaceSourceReviewState = "unset"
-    review_state_updated_at: str | None = None
-    reviewed_at: str | None = None
-    reviewed_by_user_id: str | None = None
     version: int
-    state: WorkspaceSourceLifecycleState
-    status_reason: str
-    readiness: WorkspaceSourceReadiness
-    progress_percent: float | None = None
-    progress_message: str | None = None
-    job: WorkspaceSourceJobStatus | None = None
-    updated_at: str = ""
     preview: WorkspaceSourcePreviewSummary
 
 

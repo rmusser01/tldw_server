@@ -1,14 +1,14 @@
-from datetime import datetime, timedelta, timezone
 import ast
 import inspect
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import BackendType, CharactersRAGDB, InputError
 from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import ConversationStore
-
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import BackendType, CharactersRAGDB, InputError
+from tldw_Server_API.tests.DB_Management.test_conversation_assistant_startup import db_factory as db_factory
 
 pytestmark = pytest.mark.unit
 
@@ -125,6 +125,69 @@ def test_conversation_store_sync_helpers_upsert_and_tombstone_include_deleted(db
     assert deleted is not None
     assert bool(deleted["deleted"]) is True
     assert deleted["version"] == 3
+
+
+@pytest.mark.parametrize("operation", ["insert", "restore", "held", "unheld"])
+def test_sync_conversation_lifecycle_joins_admitted_publication(db_factory, operation):
+    db, observer = db_factory(), db_factory()
+    db.workspace_store.upsert_workspace("ws", "Workspace")
+    conversation_id = "admitted-sync-chat"
+    # An unheld tombstone can reach a global copy, but not a workspace chat.
+    scope = {"scope_type": "global", "workspace_id": None} if operation == "unheld" else {
+        "scope_type": "workspace", "workspace_id": "ws",
+    }
+    if operation != "insert":
+        db.add_conversation({"id": conversation_id, "title": "Before Sync", **scope})
+    if operation == "restore":
+        db.soft_delete_conversation(conversation_id, 1)
+    original = observer.get_conversation_by_id(conversation_id, include_deleted=True)
+    identity = {
+        "conversation_id": conversation_id,
+        "sync_client_id": db.client_id,
+        "object_revision": 7,
+        "object_hash": "sha256:admitted",
+    }
+
+    with pytest.raises(RuntimeError, match="abort publication"), db._keyword_publication() as conn:
+        if operation in {"insert", "restore"}:
+            assert db.upsert_conversation_from_sync(title="From Sync", **scope, **identity)
+        elif operation == "held":
+            assert db.tombstone_conversation_from_sync(**identity)
+        else:
+            assert db.tombstone_unsynced_conversation_from_sync(**identity) == "deleted"
+
+        row = conn.execute(
+            "SELECT deleted, version, scope_type, workspace_id FROM conversations WHERE id = ?", (conversation_id,),
+        ).fetchone()
+        deleted = operation in {"held", "unheld"}
+        if db.backend_type == BackendType.POSTGRESQL:
+            assert row["deleted"] is deleted
+        else:
+            assert type(row["deleted"]) is int and row["deleted"] == int(deleted)
+        assert (row["version"], row["scope_type"], row["workspace_id"]) == (7, scope["scope_type"], scope["workspace_id"])
+        assert observer.get_conversation_by_id(conversation_id, include_deleted=True) == original
+        raise RuntimeError("abort publication")
+
+    assert observer.get_conversation_by_id(conversation_id, include_deleted=True) == original
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["held", "unheld"])
+def test_sync_tombstone_refuses_ordinary_transaction_without_settling_it(db_factory, held):
+    db, observer = db_factory(), db_factory()
+    conversation_id = db.add_conversation({"title": "Before Sync"})
+    tombstone = db.tombstone_conversation_from_sync if held else db.tombstone_unsynced_conversation_from_sync
+
+    with db.transaction() as conn:
+        conn.execute("UPDATE conversations SET title = ? WHERE id = ?", ("Caller pending", conversation_id))
+        with pytest.raises(InputError, match="Keyword publication requires a fresh"):
+            tombstone(
+                conversation_id=conversation_id, sync_client_id=db.client_id, object_revision=7, object_hash="sha256:admitted",
+            )
+        assert observer.get_conversation_by_id(conversation_id)["title"] == "Before Sync"
+        assert conn.execute("SELECT title FROM conversations WHERE id = ?", (conversation_id,)).fetchone()["title"] == "Caller pending"
+
+    row = observer.get_conversation_by_id(conversation_id)
+    assert (row["title"], row["version"]) == ("Caller pending", 1)
 
 
 def _tombstone_unsynced(db, conversation_id):
@@ -320,26 +383,22 @@ def test_conversation_store_maps_tuple_style_result_rows():
 
 def test_conversation_store_source_ref_maps_tuple_style_postgres_result():
     class FakeResult:
-        first = ("conversation-1", "openwebui", "chat-1", False)
+        def fetchone(self):
+            return ("conversation-1", "openwebui", "chat-1", False)
 
         def keys(self):
             return ["id", "source", "external_ref", "deleted"]
-
-    class FakeBackend:
-        query = None
-        params = None
-
-        def execute(self, query, params):
-            self.query = query
-            self.params = params
-            return FakeResult()
 
     class FakeDB:
         backend_type = BackendType.POSTGRESQL
         client_id = "postgres-client"
 
         def __init__(self):
-            self.backend = FakeBackend()
+            self.read = None
+
+        def execute_query(self, query, params, *, read_only):
+            self.read = (query, params, read_only)
+            return FakeResult()
 
         @staticmethod
         def _normalize_nullable_text(value):
@@ -354,10 +413,12 @@ def test_conversation_store_source_ref_maps_tuple_style_postgres_result():
         "external_ref": "chat-1",
         "deleted": False,
     }
-    assert "source = %s" in fake_db.backend.query
-    assert "external_ref = %s" in fake_db.backend.query
-    assert "client_id = %s" in fake_db.backend.query
-    assert fake_db.backend.params == ("openwebui", "chat-1", "postgres-client")
+    query, params, read_only = fake_db.read
+    assert "source = ?" in query
+    assert "external_ref = ?" in query
+    assert "client_id = ?" in query
+    assert params == ("openwebui", "chat-1", "postgres-client", False)
+    assert read_only is True
 
 
 def test_conversation_store_title_exists_uses_postgres_placeholders():

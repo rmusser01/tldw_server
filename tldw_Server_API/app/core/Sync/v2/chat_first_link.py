@@ -209,7 +209,7 @@ def qualify_peer_chat_write(
         if envelope.domain == "chat.conversation"
         else "SELECT id FROM messages WHERE id=?"
     )
-    if db.execute_query(sql, (envelope.object_id,)).fetchone() or held_by_another_dataset(
+    if db.execute_query(sql, (envelope.object_id,), read_only=True).fetchone() or held_by_another_dataset(
         service.store, dataset_id=dataset.dataset_id, domain=envelope.domain, object_id=envelope.object_id
     ):
         return AdapterRejected(

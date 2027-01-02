@@ -1,16 +1,22 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import cast
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import require_keyword_publication
+from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import (
+    NotesOrganizationSyncStore,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2.adapters import StaticSyncAdapter, SyncAdapterRegistry
-from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.errors import SyncHeadConflictError, SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import (
     GuardedProductMutation,
 )
@@ -29,12 +35,15 @@ from tldw_Server_API.app.core.Sync.v2.notes_organization import organization_lin
 from tldw_Server_API.app.core.Sync.v2.security import (
     server_trusted_encryption_status_from_config,
 )
+from tldw_Server_API.app.core.Sync.v2.server_origin import canonical_payload_hash
 from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
     ServerOriginMutationStep,
+    SyncServerOriginBatchMaterializationError,
     capture_server_origin_mutation_batch,
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service, SyncV2Settings
 from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
+from tldw_Server_API.tests.Sync.notes_organization_test_support import build_ready_notes_sync_stack
 
 pytestmark = pytest.mark.unit
 
@@ -226,6 +235,7 @@ def _stored_envelope(
     normalized = _payload(domain) if payload is None else payload
     identity = object_id or _object_id(domain, normalized)
     tag = suffix or f"{operation}-{revision}"
+    payload_hash, payload_size = canonical_payload_hash(normalized)
     return store.insert_envelope(
         SyncEnvelopeCreate(
             dataset_id="dataset-1",
@@ -238,7 +248,8 @@ def _stored_envelope(
             base_object_revision=base.object_revision if base else None,
             base_object_hash=base.payload_hash if base else None,
             payload=normalized,
-            payload_hash=f"sha256:{domain}:{tag}",
+            payload_hash=payload_hash,
+            payload_size_bytes=payload_size,
             routing_metadata={"restore_intent": True} if restore else (routing_metadata or {}),
             status="accepted",
         )
@@ -276,10 +287,6 @@ def _folder_link_push_envelope(
 
 
 def _seed_dependencies(note_db: CharactersRAGDB, domain: SyncDomain) -> None:
-    from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import (
-        NotesOrganizationSyncStore,
-    )
-
     projection = NotesOrganizationSyncStore(note_db)
     if domain in {"notes.keyword_link", "notes.folder_link"}:
         note_db.add_note("Linked note", "Body", note_id=NOTE_ID)
@@ -352,6 +359,377 @@ def _projection_count(note_db: CharactersRAGDB, domain: SyncDomain) -> int:
     }[domain]
     with note_db.transaction() as conn:
         return int(conn.execute(sql, params).fetchone()["count"])
+
+
+def _keyword_product_rows(note_db: CharactersRAGDB) -> tuple:
+    with note_db.transaction() as conn:
+        return tuple(
+            [dict(row) for row in conn.execute(query).fetchall()]
+            for query in (
+                "SELECT * FROM keywords ORDER BY id",
+                "SELECT * FROM note_keywords ORDER BY note_id, keyword_id",
+                "SELECT * FROM collection_keywords ORDER BY collection_id, keyword_id",
+            )
+        )
+
+
+def _merge_dependency(note_db: CharactersRAGDB, name: str) -> dict:
+    source = note_db.get_keyword_by_text(name)
+    assert source is not None and source["sync_id"] == KEYWORD_ID
+    survivor_id = note_db.add_keyword("Survivor")
+    survivor = note_db.get_keyword_by_id(survivor_id)
+    assert survivor is not None
+    note_db.merge_keywords(
+        source_keyword_id=source["id"],
+        target_keyword_id=survivor_id,
+        expected_source_version=source["version"],
+    )
+    return survivor
+
+
+@pytest.fixture(params=["notes.keyword", "notes.keyword_link"])
+def applied_guarded_keyword(request, tmp_path):
+    note_db, sync_store, service = build_ready_notes_sync_stack(tmp_path)
+    try:
+        domain = request.param
+        if domain == "notes.keyword_link":
+            dependencies = capture_server_origin_mutation_batch(
+                service=service,
+                user_id=note_db.client_id,
+                source="notes_api",
+                idempotency_key="replay-dependencies",
+                steps=[
+                    ServerOriginMutationStep(
+                        domain="notes.note", operation="upsert", object_id=NOTE_ID,
+                        payload={"title": "Linked note", "content": "Body"},
+                    ),
+                    ServerOriginMutationStep(
+                        domain="notes.keyword", operation="upsert", object_id=KEYWORD_ID,
+                        payload={"keyword": "Dependency"},
+                    ),
+                ],
+            )
+            assert dependencies.fully_applied
+        payload = _payload(domain)
+        object_id = _object_id(domain, payload)
+        step = ServerOriginMutationStep(domain=domain, operation="upsert", object_id=object_id, payload=payload)
+        callbacks = []
+
+        def before(conn):
+            require_keyword_publication(note_db, conn)
+            callbacks.append("before")
+
+        def after(conn, identity):
+            require_keyword_publication(note_db, conn)
+            assert identity == object_id
+            callbacks.append("after")
+
+        guard = GuardedProductMutation(domain, object_id, before, after if domain == "notes.keyword_link" else None)
+
+        def capture():
+            return capture_server_origin_mutation_batch(
+                service=service,
+                user_id=note_db.client_id,
+                source="notes_graph_suggestion",
+                idempotency_key="applied-guard-replay",
+                steps=[step],
+                guarded_mutation=guard,
+            )
+
+        first = capture()
+        assert first.fully_applied
+        assert first.envelopes[0].apply_status == "applied"
+        callbacks.clear()
+        yield note_db, sync_store, capture, first.envelopes[0], callbacks
+    finally:
+        note_db.close_connection()
+
+
+def test_guarded_applied_replay_reports_merge_without_durable_conflict(applied_guarded_keyword) -> None:
+    note_db, store, replay, original, callbacks = applied_guarded_keyword
+    _merge_dependency(note_db, "Research" if original.domain == "notes.keyword" else "Dependency")
+    before_product = _keyword_product_rows(note_db)
+    before_state = store.get_object_state(original.dataset_id, original.domain, original.object_id)
+
+    with pytest.raises(SyncServerOriginBatchMaterializationError) as refused:
+        replay()
+
+    assert refused.value.retryable is False
+    assert (
+        store.get_envelope_by_server_cursor(original.server_cursor),
+        store.get_object_state(original.dataset_id, original.domain, original.object_id),
+        store.list_conflicts(original.dataset_id, status="unresolved"),
+    ) == (original, before_state, [])
+    assert refused.value.result.envelopes == (original,)
+    assert _keyword_product_rows(note_db) == before_product
+    assert callbacks == []
+
+
+def test_guarded_applied_replay_busy_is_retryable_without_unapplying(applied_guarded_keyword) -> None:
+    note_db, store, replay, original, callbacks = applied_guarded_keyword
+    before_product = _keyword_product_rows(note_db)
+    before_state = store.get_object_state(original.dataset_id, original.domain, original.object_id)
+    note_db.get_connection().execute("PRAGMA busy_timeout = 20")
+
+    with closing(note_db.backend.connect()) as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+        with pytest.raises(SyncServerOriginBatchMaterializationError) as refused:
+            replay()
+        assert refused.value.retryable is True
+        assert store.get_envelope_by_server_cursor(original.server_cursor) == original
+        assert store.get_object_state(original.dataset_id, original.domain, original.object_id) == before_state
+        assert store.list_conflicts(original.dataset_id, status="unresolved") == []
+        assert refused.value.result.envelopes == (original,)
+        assert callbacks == []
+
+    completed = replay()
+    assert completed.fully_applied
+    assert completed.envelopes == (original,)
+    assert store.get_object_state(original.dataset_id, original.domain, original.object_id) == before_state
+    assert _keyword_product_rows(note_db) == before_product
+    assert callbacks == (["before", "after"] if original.domain == "notes.keyword_link" else ["before"])
+
+
+def test_guarded_applied_replay_does_not_rewrite_local_product_changes(applied_guarded_keyword) -> None:
+    note_db, store, replay, original, callbacks = applied_guarded_keyword
+    if original.domain == "notes.keyword":
+        keyword = note_db.get_keyword_by_text("Research")
+        note_db.keyword_store.rename_keyword(keyword["id"], "Locally renamed", keyword["version"])
+    else:
+        keyword = note_db.get_keyword_by_text("Dependency")
+        assert note_db.unlink_note_from_keyword(NOTE_ID, keyword["id"])
+    before_product = _keyword_product_rows(note_db)
+    before_state = store.get_object_state(original.dataset_id, original.domain, original.object_id)
+
+    with pytest.raises(SyncServerOriginBatchMaterializationError):
+        replay()
+
+    assert callbacks == ["before"]
+    assert _keyword_product_rows(note_db) == before_product
+    assert store.get_envelope_by_server_cursor(original.server_cursor) == original
+    assert store.get_object_state(original.dataset_id, original.domain, original.object_id) == before_state
+    assert store.list_conflicts(original.dataset_id, status="unresolved") == []
+
+
+def _assert_merged_conflict(sync_store, materializer, envelope) -> None:
+    before_state = sync_store.get_object_state(envelope.dataset_id, envelope.domain, envelope.object_id)
+    assert before_state is not None
+    assert before_state.latest_server_cursor == envelope.base_server_cursor
+    before_rows = _keyword_product_rows(materializer.note_db)
+    assert sync_store.get_envelope_by_server_cursor(envelope.server_cursor) == envelope
+
+    with sync_store.materialization_guard([envelope]) as guarded_store:
+        result = materializer.apply(envelope, store=guarded_store)
+
+    assert result.status == "conflict"
+    assert result.conflict_type == "whole_object_conflict"
+    assert result.metadata == {"reason": "keyword_merged"}
+    assert result.message == "Keyword identity was merged"
+    assert sync_store.get_envelope_by_server_cursor(envelope.server_cursor) == replace(
+        envelope,
+        apply_status="conflict",
+        apply_error_code="whole_object_conflict",
+        apply_error_message="Keyword identity was merged",
+    )
+    assert sync_store.get_object_state(envelope.dataset_id, envelope.domain, envelope.object_id) == before_state
+    assert _keyword_product_rows(materializer.note_db) == before_rows
+
+
+@pytest.mark.parametrize("restore", [False, True], ids=["upsert", "restore"])
+def test_accepted_keyword_upsert_cannot_revive_merged_source(note_db, sync_store, restore) -> None:
+    materializer = NotesOrganizationMaterializer(note_db, "notes.keyword")
+    created = _stored_envelope(sync_store, "notes.keyword")
+    assert materializer.apply(created, store=sync_store).status == "applied"
+    if restore:
+        survivor = _merge_dependency(note_db, "Research")
+        base = _stored_envelope(
+            sync_store, "notes.keyword", operation="tombstone", payload={}, revision=2, base=created,
+        )
+        assert materializer.apply(base, store=sync_store).status == "applied"
+    else:
+        base = created
+    accepted = _stored_envelope(
+        sync_store, "notes.keyword", payload={"keyword": "Updated"},
+        revision=base.object_revision + 1, base=base, restore=restore,
+    )
+    if not restore:
+        survivor = _merge_dependency(note_db, "Research")
+    source = next(row for row in _keyword_product_rows(note_db)[0] if row["sync_id"] == KEYWORD_ID)
+    assert source["deleted"] and source["merged_into_sync_id"] == survivor["sync_id"]
+
+    _assert_merged_conflict(sync_store, materializer, accepted)
+
+
+@pytest.mark.parametrize("domain", ["notes.keyword_link", "notes.keyword_collection_link"])
+def test_accepted_merged_keyword_upsert_conflicts_without_retargeting(note_db, sync_store, domain) -> None:
+    _seed_dependencies(note_db, domain)
+    materializer = NotesOrganizationMaterializer(note_db, domain)
+    created = _stored_envelope(sync_store, domain)
+    assert materializer.apply(created, store=sync_store).status == "applied"
+    accepted = _stored_envelope(sync_store, domain, revision=2, base=created)
+    _merge_dependency(note_db, "Dependency")
+
+    _assert_merged_conflict(sync_store, materializer, accepted)
+    assert _projection_count(note_db, domain) == 0
+
+
+@pytest.mark.parametrize("domain", ["notes.keyword_link", "notes.keyword_collection_link"])
+def test_accepted_source_link_removal_does_not_remove_survivor_link(note_db, sync_store, domain) -> None:
+    _seed_dependencies(note_db, domain)
+    materializer = NotesOrganizationMaterializer(note_db, domain)
+    created = _stored_envelope(sync_store, domain)
+    assert materializer.apply(created, store=sync_store).status == "applied"
+    accepted = _stored_envelope(sync_store, domain, operation="tombstone", revision=2, base=created)
+    survivor = _merge_dependency(note_db, "Dependency")
+    before_rows = _keyword_product_rows(note_db)
+    links = before_rows[1] if domain == "notes.keyword_link" else before_rows[2]
+    assert [row["keyword_id"] for row in links] == [survivor["id"]]
+
+    with sync_store.materialization_guard([accepted]) as guarded_store:
+        assert materializer.apply(accepted, store=guarded_store).status == "applied"
+
+    assert _keyword_product_rows(note_db) == before_rows
+    stored = sync_store.get_envelope_by_server_cursor(accepted.server_cursor)
+    assert replace(stored, apply_status="pending", applied_at=None) == accepted
+    assert stored.apply_status == "applied"
+    state = sync_store.get_object_state(accepted.dataset_id, domain, accepted.object_id)
+    assert (state.object_revision, state.object_hash, state.latest_server_cursor, state.deleted) == (
+        accepted.object_revision, accepted.payload_hash, accepted.server_cursor, True,
+    )
+
+
+def test_exact_applied_keyword_replay_after_merge_does_not_enter_product(note_db, sync_store) -> None:
+    materializer = NotesOrganizationMaterializer(note_db, "notes.keyword")
+    created = _stored_envelope(sync_store, "notes.keyword")
+    assert materializer.apply(created, store=sync_store).status == "applied"
+    _merge_dependency(note_db, "Research")
+    before_rows = _keyword_product_rows(note_db)
+    before_state = sync_store.get_object_state(created.dataset_id, created.domain, created.object_id)
+
+    with sync_store.materialization_guard([created]) as guarded_store:
+        assert materializer.apply(created, store=guarded_store).status == "applied"
+
+    assert _keyword_product_rows(note_db) == before_rows
+    assert sync_store.get_object_state(created.dataset_id, created.domain, created.object_id) == before_state
+    assert sync_store.get_envelope_by_server_cursor(created.server_cursor).apply_status == "applied"
+
+
+@pytest.mark.parametrize("stale_read", [False, True], ids=["fresh", "pre-lock-snapshot"])
+def test_unguarded_repair_preserves_applied_keyword_after_newer_checkpoint(
+    note_db, sync_store, monkeypatch, stale_read,
+) -> None:
+    domain = "notes.keyword"
+    materializer = NotesOrganizationMaterializer(note_db, domain)
+    service = SyncV2Service(
+        store=sync_store,
+        adapters=SyncAdapterRegistry([StaticSyncAdapter(domain=domain, supported_adapter_versions={1})]),
+        materializers={domain: materializer},
+        settings=SyncV2Settings(server_trusted_encryption=_ready_encryption()),
+    )
+    original = _stored_envelope(sync_store, domain)
+    assert service._materialize_envelope(original).status == "applied"
+    latest = _stored_envelope(sync_store, domain, revision=2, base=original, payload={"keyword": "Renamed"})
+    assert service._materialize_envelope(latest).status == "applied"
+    applied = sync_store.list_envelopes_after(original.dataset_id, 0, domains=[domain])
+    before_product = _keyword_product_rows(note_db)
+    before_state = sync_store.get_object_state(original.dataset_id, domain, original.object_id)
+    assert before_state.latest_server_cursor == latest.server_cursor
+
+    if stale_read:
+        read_envelopes = sync_store.list_accepted_envelopes_for_replay
+
+        def read_before_other_projection(*args, **kwargs):
+            page = read_envelopes(*args, **kwargs)
+            return [original if item.server_cursor == original.server_cursor else item for item in page]
+
+        monkeypatch.setattr(sync_store, "list_accepted_envelopes_for_replay", read_before_other_projection)
+
+    result = service.repair(user_id=note_db.client_id, dataset_id=original.dataset_id, domains=[domain], failed_only=False)
+
+    assert (result.attempted_count, result.applied_count, result.conflict_count, result.failed_count) == (2, 2, 0, 0)
+    assert sync_store.list_envelopes_after(original.dataset_id, 0, domains=[domain]) == applied
+    assert sync_store.get_object_state(original.dataset_id, domain, original.object_id) == before_state
+    assert sync_store.list_conflicts(original.dataset_id, status="unresolved") == []
+    assert _keyword_product_rows(note_db) == before_product
+
+
+def test_guarded_normalized_keyword_collision_still_supersedes_alias(note_db, sync_store) -> None:
+    materializer = NotesOrganizationMaterializer(note_db, "notes.keyword")
+    canonical = _stored_envelope(sync_store, "notes.keyword")
+    assert materializer.apply(canonical, store=sync_store).status == "applied"
+    alias = _stored_envelope(
+        sync_store, "notes.keyword", object_id="77777777-7777-4777-8777-777777777777",
+        payload={"keyword": "research"}, suffix="alias",
+    )
+    before_rows = _keyword_product_rows(note_db)
+    guard = GuardedProductMutation(alias.domain, alias.object_id, partial(require_keyword_publication, note_db), None)
+
+    with sync_store.materialization_guard([alias]) as guarded_store:
+        result = materializer.apply(alias, store=guarded_store, guarded_mutation=guard)
+
+    assert result.status == "applied"
+    assert sync_store.get_envelope_by_server_cursor(alias.server_cursor) == replace(alias, apply_status="superseded")
+    assert sync_store.get_object_state(alias.dataset_id, alias.domain, alias.object_id) is None
+    assert _keyword_product_rows(note_db) == before_rows
+
+
+@pytest.mark.parametrize("domain", ["notes.keyword", "notes.keyword_link", "notes.folder_link"])
+def test_confirmed_product_commit_with_cleanup_failure_is_checkpointed(note_db, sync_store, monkeypatch, domain) -> None:
+    _seed_dependencies(note_db, domain)
+    if domain == "notes.folder_link":
+        source_envelope = _folder_link_push_envelope(device_id="server-origin", client_envelope_id="env-source")
+        payload_hash, payload_size = canonical_payload_hash(source_envelope.payload)
+        accepted = sync_store.insert_envelope(
+            replace(source_envelope, payload_hash=payload_hash, payload_size_bytes=payload_size)
+        )
+    else:
+        accepted = _stored_envelope(sync_store, domain)
+    raw = note_db.get_connection()
+    refresh = raw._refresh_publication_authorizer
+    checkpoint = sync_store.upsert_object_state
+    observed_cleanup = []
+    query, params, expected = {
+        "notes.keyword": ("SELECT keyword FROM keywords WHERE sync_id = ?", (KEYWORD_ID,), "Research"),
+        "notes.keyword_link": ("SELECT note_id FROM note_keywords WHERE note_id = ?", (NOTE_ID,), NOTE_ID),
+        "notes.folder_link": (
+            "SELECT source_id FROM note_folder_source_memberships WHERE note_id = ?", (NOTE_ID,), 71,
+        ),
+    }[domain]
+
+    def fail_committed_cleanup():
+        admission = raw._publication_control
+        if admission is not None and admission.native_outcome == "committed":
+            observed_cleanup.append(admission.native_outcome)
+            raise RuntimeError("Private cleanup diagnostic")
+        return refresh()
+
+    def observe_product_before_checkpoint(state):
+        observer = note_db.backend.connect()
+        try:
+            row = observer.execute(query, params).fetchone()
+        finally:
+            observer.close()
+        assert row is not None and row[0] == expected
+        return checkpoint(state)
+
+    monkeypatch.setattr(raw, "_refresh_publication_authorizer", fail_committed_cleanup)
+    guard = (
+        GuardedProductMutation(
+            domain, accepted.object_id, partial(require_keyword_publication, note_db), lambda _conn, _identity: None,
+        )
+        if domain == "notes.keyword_link"
+        else None
+    )
+    materializer = NotesOrganizationMaterializer(note_db, domain)
+    with sync_store.materialization_guard([accepted]) as guarded_store:
+        monkeypatch.setattr(guarded_store, "upsert_object_state", observe_product_before_checkpoint)
+        result = materializer.apply(accepted, store=guarded_store, guarded_mutation=guard)
+
+    assert result.status == "applied"
+    assert observed_cleanup == ["committed"]
+    assert note_db.get_connection() is not raw
+    assert sync_store.get_object_state(accepted.dataset_id, domain, accepted.object_id).latest_server_cursor == accepted.server_cursor
+    assert sync_store.get_envelope_by_server_cursor(accepted.server_cursor).apply_status == "applied"
 
 
 @pytest.mark.parametrize("domain", NOTES_ORGANIZATION_DOMAINS)
@@ -464,7 +842,7 @@ def test_keyword_exact_replay_executes_guard_without_finalizing_acceptance(
 
 
 @pytest.mark.parametrize("domain", NOTES_ORGANIZATION_DOMAINS)
-def test_each_domain_rejects_a_stale_non_head_apply_without_overwriting_product_state(
+def test_each_domain_preserves_applied_replay_and_rejects_unprojected_base(
     domain: SyncDomain,
     note_db: CharactersRAGDB,
     sync_store: SyncV2Store,
@@ -473,30 +851,37 @@ def test_each_domain_rejects_a_stale_non_head_apply_without_overwriting_product_
     materializer = NotesOrganizationMaterializer(note_db, domain)
     created = _stored_envelope(sync_store, domain)
     assert materializer.apply(created, store=sync_store).status == "applied"
-    stale = _stored_envelope(
+    historical = _stored_envelope(
         sync_store,
         domain,
         payload=_payload(domain),
         revision=2,
         base=created,
-        suffix="stale",
+        suffix="historical",
     )
-    assert materializer.apply(stale, store=sync_store).status == "applied"
+    assert materializer.apply(historical, store=sync_store).status == "applied"
     current = _stored_envelope(
         sync_store,
         domain,
         payload=_payload(domain),
         revision=3,
-        base=stale,
+        base=historical,
         suffix="current",
     )
     assert materializer.apply(current, store=sync_store).status == "applied"
 
-    result = materializer.apply(stale, store=sync_store)
+    assert materializer.apply(historical, store=sync_store).status == "applied"
+    assert sync_store.get_envelope_by_server_cursor(historical.server_cursor).apply_status == "applied"
+    with pytest.raises(SyncHeadConflictError):
+        _stored_envelope(sync_store, domain, revision=4, base=created, suffix="stale")
+    pending_base = _stored_envelope(sync_store, domain, revision=4, base=current)
+    out_of_order = _stored_envelope(sync_store, domain, revision=5, base=pending_base)
+    result = materializer.apply(out_of_order, store=sync_store)
 
     assert result.status == "conflict"
+    assert sync_store.get_envelope_by_server_cursor(out_of_order.server_cursor).apply_status == "conflict"
     assert _projection_count(note_db, domain) == 1
-    state = sync_store.get_object_state("dataset-1", domain, stale.object_id)
+    state = sync_store.get_object_state("dataset-1", domain, out_of_order.object_id)
     assert state is not None
     assert state.latest_server_cursor == current.server_cursor
 

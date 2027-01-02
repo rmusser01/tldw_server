@@ -53,7 +53,8 @@ class BuddyTurnRepository:
 
     def get(self, turn_id: str) -> dict[str, Any]:
         row = self.db.execute_query(
-            "SELECT * FROM buddy_turns WHERE user_id = ? AND id = ?", (self.user_id, turn_id)
+            "SELECT * FROM buddy_turns WHERE user_id = ? AND id = ?", (self.user_id, turn_id),
+            read_only=True,
         ).fetchone()
         if row is None:
             raise BuddyNotFoundError("Turn not found")
@@ -63,6 +64,7 @@ class BuddyTurnRepository:
         row = self.db.execute_query(
             "SELECT * FROM buddy_turns WHERE user_id = ? AND client_request_id = ?",
             (self.user_id, client_request_id),
+            read_only=True,
         ).fetchone()
         return dict(row) if row is not None else None
 
@@ -74,6 +76,7 @@ class BuddyTurnRepository:
             for row in self.db.execute_query(
                 "SELECT * FROM buddy_turns WHERE user_id = ? AND client_slot = ? AND (? = 0 OR status IN ('queued', 'running')) ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
                 (self.user_id, client_slot, int(active_only), limit, offset),
+                read_only=True,
             ).fetchall()
         ]
 
