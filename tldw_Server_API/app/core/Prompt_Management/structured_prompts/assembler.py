@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import TypeAdapter, ValidationError
 
 from .legacy_renderer import render_legacy_snapshot
+from .models import TEMPLATE_VARIABLE_PATTERN as _TEMPLATE_VARIABLE_PATTERN
 from .models import (
     PromptAssemblyResult,
     PromptDefinition,
@@ -20,7 +21,6 @@ from .single_text_renderer import (
 )
 from .validator import validate_prompt_definition
 
-_TEMPLATE_VARIABLE_PATTERN = re.compile(r"{{\s*([a-zA-Z0-9_]+)\s*}}")
 _LEGACY_VERSION_ADAPTER = TypeAdapter(int)
 
 
@@ -98,6 +98,9 @@ def consumed_variables(definition: PromptDefinition) -> set[str]:
 
 def resolve_consumed_inputs(definition: PromptDefinition, inputs: Mapping[str, str], max_length: int) -> dict[str, str]:
     """Resolve enabled placeholders and bound expansion before allocating the rendered text."""
+    validation_issues = validate_prompt_definition(definition)
+    if validation_issues:
+        raise StructuredPromptAssemblyError("invalid_prompt_definition", validation_issues[0].message)
     names = consumed_variables(definition)
     values = {var.name: str(_resolve_variable(var, inputs)) for var in definition.variables if var.name in names}
     for block in definition.blocks:

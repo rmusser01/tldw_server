@@ -30,3 +30,11 @@ def test_convert_legacy_prompt_to_definition_normalizes_placeholder_styles():
         "Summarize {{topic}} and compare against {{baseline}} in {{style}}."
     )
     assert definition.blocks[1].is_template is True
+
+
+def test_conversion_deduplicates_across_styles_and_both_templates():
+    definition = convert_legacy_prompt_to_definition(
+        system_prompt="<z> {{ a }} {b} $a {{z}}",
+        user_prompt="$b <c> {z} {{ 9_d }} <a> $c",
+    )
+    assert [item.name for item in definition.variables] == ["z", "a", "b", "c", "9_d"]

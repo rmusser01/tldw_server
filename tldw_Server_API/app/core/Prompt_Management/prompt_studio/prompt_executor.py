@@ -38,6 +38,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_budge
 )
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts import (
     PromptDefinition,
+    SingleTextRecipeDefinitionV2,
     StructuredPromptAssemblyError,
     assemble_prompt_definition,
     extract_legacy_prompt_variables,
@@ -45,6 +46,9 @@ from tldw_Server_API.app.core.Prompt_Management.structured_prompts import (
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts.assembler import (
     consumed_variables,
     resolve_consumed_inputs,
+)
+from tldw_Server_API.app.core.Prompt_Management.structured_prompts.authoring import (
+    parse_stored_prompt_definition,
 )
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts.conversion import (
     LEGACY_TEMPLATE_PATTERN,
@@ -607,10 +611,27 @@ class PromptExecutor:
         return signature
 
     @classmethod
+    def _parse_strict_structured_definition(cls, definition: Any) -> PromptDefinition:
+        """Parse and validate stored structured definitions for strict execution."""
+        try:
+            parsed = parse_stored_prompt_definition(definition)
+        except ValueError as exc:
+            raise StructuredPromptAssemblyError(
+                "invalid_prompt_definition",
+                str(exc),
+            ) from exc
+        if isinstance(parsed, SingleTextRecipeDefinitionV2):
+            raise StructuredPromptAssemblyError(
+                "single_text_recipe_requires_render_apply",
+                "Single-text recipe must be rendered/applied first.",
+            )
+        return parsed
+
+    @classmethod
     def consumed_fields(cls, prompt: dict) -> set[str]:
         """Identify the case fields that the active renderer substitutes."""
         if prompt.get("prompt_format") == "structured":
-            return consumed_variables(PromptDefinition.model_validate(prompt.get("prompt_definition")))
+            return consumed_variables(cls._parse_strict_structured_definition(prompt.get("prompt_definition")))
         return set(extract_legacy_prompt_variables(prompt.get("user_prompt")))
 
     @classmethod
@@ -623,21 +644,29 @@ class PromptExecutor:
         strict: bool = False,
     ) -> dict[str, Any]:
         """Validate the complete request and record consumed values in strict mode."""
+        parsed_definition: PromptDefinition | None = None
         if strict:
-            names = cls.consumed_fields(prompt)
-            prepared_inputs = {k: str(v) if v is not None else "" for k, v in inputs.items() if k in names}
             if prompt.get("prompt_format") == "structured":
+                parsed_definition = cls._parse_strict_structured_definition(prompt.get("prompt_definition"))
+                names = consumed_variables(parsed_definition)
+                prepared_inputs = {k: str(v) if v is not None else "" for k, v in inputs.items() if k in names}
                 prepared_inputs = resolve_consumed_inputs(
-                    PromptDefinition.model_validate(prompt["prompt_definition"]),
+                    parsed_definition,
                     prepared_inputs,
                     cls.MAX_TOTAL_PROMPT_LENGTH,
                 )
+            else:
+                names = cls.consumed_fields(prompt)
+                prepared_inputs = {k: str(v) if v is not None else "" for k, v in inputs.items() if k in names}
             if any(len(value) > cls.MAX_VARIABLE_VALUE_LENGTH for value in prepared_inputs.values()):
                 raise StructuredPromptAssemblyError("prompt_length_limit", "Variable exceeds the rendering limit")
         elif prompt.get("prompt_format") == "structured" and prompt.get("prompt_definition"):
             prepared_inputs = cls._prepare_prompt_inputs(inputs)
-        if prompt.get("prompt_format") == "structured" and prompt.get("prompt_definition"):
-            return cls._build_structured_prompt_request(prompt, signature, prepared_inputs, strict=strict)
+        if prompt.get("prompt_format") == "structured" and (parsed_definition is not None or prompt.get("prompt_definition")):
+            effective_prompt = (
+                {**prompt, "prompt_definition": parsed_definition} if parsed_definition is not None else prompt
+            )
+            return cls._build_structured_prompt_request(effective_prompt, signature, prepared_inputs, strict=strict)
 
         final_prompt = cls._build_prompt(prompt, signature, prepared_inputs if strict else inputs, require_inputs=True)
         assembled = cls._build_legacy_assembled_messages(final_prompt, prompt.get("system_prompt"))

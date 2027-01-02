@@ -1,6 +1,5 @@
 """Deterministic single-field rendering; runtime values are never persisted."""
 
-import re
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -8,9 +7,8 @@ from pydantic import BaseModel
 
 from .legacy_renderer import render_single_text_legacy_snapshot
 from .models import SINGLE_TEXT_RECIPE_LIMITS, PromptLegacySnapshot, SingleTextRecipeDefinitionV2
+from .models import TEMPLATE_VARIABLE_PATTERN as _TEMPLATE_VARIABLE_PATTERN
 from .validator import validate_prompt_definition
-
-_TEMPLATE_VARIABLE_PATTERN = re.compile(r"{{\s*([a-zA-Z0-9_]+)\s*}}")
 
 
 class SingleTextRecipeRenderResult(BaseModel):
