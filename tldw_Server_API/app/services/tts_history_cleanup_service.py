@@ -144,6 +144,7 @@ def _create_cleanup_db(db_path: str) -> Any:
     return create_media_database(
         client_id="tts_history_cleanup",
         db_path=db_path,
+        existing_only=True,
     )
 
 
@@ -199,8 +200,9 @@ def _sweep_history(retention_days: int, max_rows: int, stopping: threading.Event
         elif probe.backend_type.name.lower() != "sqlite":
             raise
         failed_uid = str(default_uid)
-        logger.bind(error_type=type(exc).__name__).debug("tts_history_cleanup: default user database unavailable")
-        _record_failure("user_cleanup_failed")
+        if not isinstance(exc, FileNotFoundError):
+            logger.bind(error_type=type(exc).__name__).debug("tts_history_cleanup: default user database unavailable")
+            _record_failure("user_cleanup_failed")
 
     if stopping.is_set():
         return 0
@@ -216,6 +218,8 @@ def _sweep_history(retention_days: int, max_rows: int, stopping: threading.Event
                 removed += _purge_with_db(db, [uid], retention_days, max_rows)
             finally:
                 db.close_connection()
+        except FileNotFoundError:
+            continue
         except _TTS_HISTORY_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:
             logger.bind(error_type=type(exc).__name__).debug("tts_history_cleanup: user database unavailable")
             _record_failure("user_cleanup_failed")

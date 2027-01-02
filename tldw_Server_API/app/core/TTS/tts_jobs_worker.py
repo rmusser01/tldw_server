@@ -850,8 +850,8 @@ async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
 
         try:
             result = await _publish_speech(output, jm, record_created, metadata)
-        except TTSJobError:
-            if history_enabled:
+        except TTSJobError as exc:
+            if history_enabled and exc.failure_code != "tts_dispatch_lease_lost":
                 _record_history("failed", error_message="write_failed")
             raise
 

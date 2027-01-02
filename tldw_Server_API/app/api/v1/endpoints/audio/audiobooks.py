@@ -1204,6 +1204,7 @@ async def export_subtitles(
     content = None
     if persist:
         cached_row: CollectionsDatabase.OutputArtifactRow | None
+        exact_match = True
         try:
             cached_row = collections_db.get_output_artifact_by_title(
                 cache_title,
@@ -1211,31 +1212,66 @@ async def export_subtitles(
                 include_deleted=False,
             )
         except KeyError:
+            exact_match = False
             cached_row = collections_db.find_subtitle_render(cache_prefix, request.format)
         if cached_row is not None:
             cached_path = resolve_safe_local_path(PathlibPath(cached_row.storage_path), outputs_dir)
             if cached_path is None:
-                raise HTTPException(status_code=400, detail="invalid_storage_path")
-            if cached_path.is_file():
+                if exact_match:
+                    raise HTTPException(status_code=400, detail="invalid_storage_path")
+                cached_row = None
+            elif cached_path.is_file():
                 prior = _safe_json_loads(cached_row.metadata_json)
                 if cached_row.type != "audiobook_subtitle" or prior.get("cache_key") != cache_key:
-                    raise HTTPException(status_code=409, detail="subtitle_cache_conflict")
-                content = cached_path.read_text(encoding="utf-8")
-                if _subtitle_destination(prior) == destination:
-                    # Keep the renderer's fields authoritative on a metadata-only refresh.
-                    for field in (
-                        "artifact_type", "format", "subtitle_mode", "subtitle_variant", "alignment_output_id", "cache_key",
-                    ):
-                        metadata[field] = prior.get(field)
-                    metadata["byte_size"] = cached_path.stat().st_size
-                    expires = datetime.now(timezone.utc) + timedelta(hours=ttl_hours) if ttl_hours else None
-                    collections_db.refresh_subtitle_export(
-                        cached_row.id, metadata=metadata, retention_until=expires.isoformat() if expires else None,
-                    )
-                    return _subtitle_response(content, cached_row.id, cache_key, cache_hit=True)
-        if cached_row is not None and content is None:
+                    if exact_match:
+                        raise HTTPException(status_code=409, detail="subtitle_cache_conflict")
+                    cached_row = None
+                else:
+                    try:
+                        content = cached_path.read_text(encoding="utf-8")
+                    except FileNotFoundError:
+                        content = None
+                    except (OSError, UnicodeDecodeError):
+                        if exact_match:
+                            raise
+                        content = None
+                    if content is not None and _subtitle_destination(prior) == destination:
+                        # Keep the renderer's fields authoritative on a metadata-only refresh.
+                        refresh_metadata = dict(metadata)
+                        for field in (
+                            "artifact_type",
+                            "format",
+                            "subtitle_mode",
+                            "subtitle_variant",
+                            "alignment_output_id",
+                            "cache_key",
+                        ):
+                            refresh_metadata[field] = prior.get(field)
+                        try:
+                            refresh_metadata["byte_size"] = cached_path.stat().st_size
+                        except FileNotFoundError:
+                            content = None
+                        else:
+                            expires = datetime.now(timezone.utc) + timedelta(hours=ttl_hours) if ttl_hours else None
+                            try:
+                                collections_db.refresh_subtitle_export(
+                                    cached_row.id,
+                                    metadata=refresh_metadata,
+                                    retention_until=expires.isoformat() if expires else None,
+                                )
+                            except KeyError:
+                                # Row was purged concurrently; fall through to persist a fresh output row.
+                                pass
+                            except (DatabaseError, *_AUDIOBOOKS_DB_OPERATION_EXCEPTIONS) as exc:
+                                logger.warning("audiobook subtitles: failed to refresh cached subtitle output")
+                                raise HTTPException(status_code=500, detail="subtitle_publication_failed") from exc
+                            else:
+                                return _subtitle_response(content, cached_row.id, cache_key, cache_hit=True)
+        if exact_match and cached_row is not None and content is None:
             try:
                 collections_db.delete_output_artifact(cached_row.id, hard=True)
+            except KeyError:
+                pass
             except (DatabaseError, *_AUDIOBOOKS_DB_OPERATION_EXCEPTIONS) as exc:
                 logger.warning("audiobook subtitles: failed to prune missing cache output")
                 raise HTTPException(status_code=500, detail="subtitle_publication_failed") from exc

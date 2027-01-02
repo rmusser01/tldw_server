@@ -3168,9 +3168,13 @@ class TTSServiceV2:
         data_b64, fmt = self._extract_voice_clone_prompt_payload(payload)
         if not data_b64:
             return
-        try:
-            from tldw_Server_API.app.core.TTS.voice_manager import VoiceReferenceMetadata, get_voice_manager
+        from tldw_Server_API.app.core.TTS.voice_manager import (
+            VoiceProcessingError,
+            VoiceReferenceMetadata,
+            get_voice_manager,
+        )
 
+        try:
             voice_manager = get_voice_manager()
             metadata = await voice_manager.load_reference_metadata(user_id, raw_id)
             if metadata is None:
@@ -3183,7 +3187,7 @@ class TTSServiceV2:
             metadata.voice_clone_prompt_b64 = data_b64
             metadata.voice_clone_prompt_format = fmt
             await voice_manager.save_reference_metadata(user_id, metadata)
-        except _TTS_NONCRITICAL_EXCEPTIONS as exc:
+        except (*_TTS_NONCRITICAL_EXCEPTIONS, VoiceProcessingError) as exc:
             request_id, _ = self._get_tts_request_observability(request)
             logger.debug(
                 "Failed to persist Qwen3 voice_clone_prompt for {} (request_id={}): {}",
@@ -3217,9 +3221,9 @@ class TTSServiceV2:
             request.extra_params = extras
             return
 
-        try:
-            from tldw_Server_API.app.core.TTS.voice_manager import VoiceProcessingError, get_voice_manager
+        from tldw_Server_API.app.core.TTS.voice_manager import VoiceProcessingError, get_voice_manager
 
+        try:
             voice_manager = get_voice_manager()
             metadata = await voice_manager.load_reference_metadata(user_id, local_voice_id)
 
@@ -3263,7 +3267,7 @@ class TTSServiceV2:
                 ]
 
             request.extra_params = extras
-        except _TTS_NONCRITICAL_EXCEPTIONS as exc:
+        except (*_TTS_NONCRITICAL_EXCEPTIONS, VoiceProcessingError) as exc:
             request_id, _ = self._get_tts_request_observability(request)
             logger.debug(
                 "Fish S2 reference resolution failed for {} (request_id={}): {}",
@@ -3382,7 +3386,7 @@ class TTSServiceV2:
 
     async def list_fish_s2_references(self, *, user_id: int) -> list[dict[str, Any]]:
         """List Fish S2 managed references from local voice metadata."""
-        from tldw_Server_API.app.core.TTS.voice_manager import get_voice_manager
+        from tldw_Server_API.app.core.TTS.voice_manager import VoiceProcessingError, get_voice_manager
 
         voice_manager = get_voice_manager()
         voices = await voice_manager.list_user_voices(user_id, refresh=True)
@@ -3392,7 +3396,15 @@ class TTSServiceV2:
             voice_id = getattr(voice, "voice_id", None)
             if not voice_id:
                 continue
-            metadata = await voice_manager.load_reference_metadata(user_id, voice_id)
+            try:
+                metadata = await voice_manager.load_reference_metadata(user_id, voice_id)
+            except (*_TTS_NONCRITICAL_EXCEPTIONS, VoiceProcessingError) as exc:
+                logger.debug(
+                    "Skipping unreadable Fish S2 voice metadata for {}: {}",
+                    voice_id,
+                    exc,
+                )
+                continue
             if metadata is None:
                 continue
             fish_artifacts = metadata.provider_artifacts.get("fish_s2") or {}
