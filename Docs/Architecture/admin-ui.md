@@ -69,7 +69,7 @@ API-key login (single-user convenience) is **triple-gated**: refused if enterpri
 
 ## Page request and privileged call (dataflow)
 
-1. Edge middleware checks cookies (then headers): JWT verified **locally** when `JWT_SECRET_KEY` is present, else via a backend probe; results cached (positive ≤30 s bounded by token expiry, negative 5 s, LRU cap).
+1. Edge middleware checks cookies (then headers): JWT verified **locally** when `JWT_SECRET_KEY` is present, else via a backend probe; results cached (positive ≤30 s bounded by token expiry, negative 5 s, LRU cap). A probe that gives no verdict is not cached.
 2. Unauthenticated → redirect to `/login?redirectTo=…`; otherwise the response carries a request id.
 3. Page code calls the typed client → same-origin `/api/proxy/admin/...` → the proxy attaches the server-side credential from cookies, passes safe headers, and maps timeout → 504 / network error → 502 (GET retried once).
 
@@ -79,6 +79,7 @@ API-key login (single-user convenience) is **triple-gated**: refused if enterpri
 | --- | --- |
 | Backend down via proxy | 504 (30 s timeout) / 502 (network); GET-only single retry |
 | Backend down at readiness | 503 (Docker healthcheck fails) |
+| Backend probe times out (2 s), is unreachable, or answers other than 2xx/401/403 | The page is not served: the middleware answers 503 at the same address with a Retry page; only 401/403 or a failed local JWT check goes to `/login` |
 | Login rate limit | 429 + `Retry-After` |
 | Revoked token | Remote validation can cache a prior success for up to 30 s per instance. Locally verified JWTs can pass page middleware until expiry. FastAPI independently enforces API access. |
 | Backend `set-cookie` | Stripped — backend sessions never reach the browser |
