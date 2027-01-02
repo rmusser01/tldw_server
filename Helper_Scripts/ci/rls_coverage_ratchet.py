@@ -132,10 +132,71 @@ def _column_list(text: str, open_paren_index: int) -> str:
     return text[open_paren_index + 1 :]
 
 
+def _eval_static_str(node: ast.AST, binding: dict[str, str]) -> str | None:
+    """Evaluate a pure static string expression under ``binding``, or return None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return binding.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _eval_static_str(node.left, binding)
+        right = _eval_static_str(node.right, binding)
+        return f"{left}{right}" if left is not None and right is not None else None
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for value in node.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            elif isinstance(value, ast.FormattedValue):
+                part = _eval_static_str(value.value, binding)
+                if part is None:
+                    return None
+                parts.append(part)
+            else:
+                return None
+        return "".join(parts)
+    return None
+
+
+def _literal_string_comp(
+    elt: ast.AST,
+    generators: list[ast.comprehension],
+    scopes: list[ast.AST],
+) -> list[str] | None:
+    """Evaluate a simple comprehension producing static strings, or return None."""
+    if len(generators) != 1:
+        return None
+    comp = generators[0]
+    if comp.ifs or not isinstance(comp.target, ast.Name):
+        return None
+    iter_values = _literal_strings(comp.iter, scopes)
+    if iter_values is None:
+        return None
+    out: list[str] = []
+    for item in iter_values:
+        rendered = _eval_static_str(elt, {comp.target.id: item})
+        if rendered is None:
+            return None
+        out.append(rendered)
+    return out
+
+
 def _literal_strings(node: ast.AST | None, scopes: list[ast.AST]) -> list[str] | None:
-    """String constants of a tuple/list/set literal or dict keys; None if not all literal."""
+    """String constants of a tuple/list/set literal, dict keys, or static comprehension."""
     if isinstance(node, ast.Name):
         node = _assigned_value(node.id, scopes)
+    if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+        return _literal_string_comp(node.elt, node.generators, scopes)
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"tuple", "list", "set", "frozenset"}
+        and len(node.args) == 1
+        and not node.keywords
+        and isinstance(node.args[0], ast.GeneratorExp)
+    ):
+        gen = node.args[0]
+        return _literal_string_comp(gen.elt, gen.generators, scopes)
     if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
         items: list[ast.expr | None] = list(node.elts)
     elif isinstance(node, ast.Dict):
@@ -148,6 +209,27 @@ def _literal_strings(node: ast.AST | None, scopes: list[ast.AST]) -> list[str] |
         if isinstance(item, ast.Constant) and isinstance(item.value, str)
     ]
     return values if len(values) == len(items) else None
+
+
+def _literal_string_rows(node: ast.AST | None, scopes: list[ast.AST]) -> list[list[str]] | None:
+    """Rows of string constants for tuple-unpacking loops like ``for t, col in ((...), ...)``."""
+    if isinstance(node, ast.Name):
+        node = _assigned_value(node.id, scopes)
+    if not isinstance(node, (ast.Tuple, ast.List)):
+        return None
+    rows: list[list[str]] = []
+    for elem in node.elts:
+        if not isinstance(elem, (ast.Tuple, ast.List)):
+            return None
+        row = [
+            item.value
+            for item in elem.elts
+            if isinstance(item, ast.Constant) and isinstance(item.value, str)
+        ]
+        if len(row) != len(elem.elts):
+            return None
+        rows.append(row)
+    return rows
 
 
 def _assigned_value(name: str, scopes: list[ast.AST]) -> ast.AST | None:
@@ -169,24 +251,54 @@ def _assigned_value(name: str, scopes: list[ast.AST]) -> ast.AST | None:
     return None
 
 
-def _loop_bindings(loop: ast.For, scopes: list[ast.AST]) -> list[dict[str, str]] | None:
-    """One {name: value} per iteration of a loop over literal strings, else None.
+def _iter_bindings(
+    target: ast.AST,
+    source: ast.AST,
+    scopes: list[ast.AST],
+    param_sentinels: dict[str, str] | None = None,
+) -> list[dict[str, str]] | None:
+    """One {name: value} per iteration of a static loop/comprehension, else None.
 
-    Handles ``for t in (...)`` and ``for t, p in d.items()``, where the iterable
-    is a literal or a name assigned one.
+    Handles ``for t in (...)``, ``for t, p in d.items()``, ``for t, c in ((...), ...)``,
+    and ``for t in param`` where ``param`` is a function parameter mapped to a sentinel.
     """
-    target, source = loop.target, loop.iter
     if (
         isinstance(source, ast.Call)
         and isinstance(source.func, ast.Attribute)
         and source.func.attr == "items"
         and isinstance(target, ast.Tuple)
+        and target.elts
     ):
         source, target = source.func.value, target.elts[0]
+    if isinstance(target, ast.Tuple):
+        rows = _literal_string_rows(source, scopes)
+        if rows is None or not all(len(row) == len(target.elts) for row in rows):
+            return None
+        bound_rows: list[dict[str, str]] = []
+        for row in rows:
+            entry: dict[str, str] = {}
+            for elt, value in zip(target.elts, row):
+                if isinstance(elt, ast.Name):
+                    entry[elt.id] = value
+            if entry:
+                bound_rows.append(entry)
+        return bound_rows or None
+    if not isinstance(target, ast.Name):
+        return None
+    if param_sentinels and isinstance(source, ast.Name) and source.id in param_sentinels:
+        return [{target.id: param_sentinels[source.id]}]
     values = _literal_strings(source, scopes)
-    if values is None or not isinstance(target, ast.Name):
+    if values is None:
         return None
     return [{target.id: value} for value in values]
+
+
+def _loop_bindings(
+    loop: ast.For,
+    scopes: list[ast.AST],
+    param_sentinels: dict[str, str] | None = None,
+) -> list[dict[str, str]] | None:
+    return _iter_bindings(loop.target, loop.iter, scopes, param_sentinels)
 
 
 def _render(node: ast.JoinedStr, binding: dict[str, str]) -> str:
@@ -231,21 +343,39 @@ def _scan_python_policies(text: str, path: Path, found: dict[str, set[str]]) -> 
 
     def context(
         node: ast.AST,
+        *,
+        allow_param_iter: bool = False,
     ) -> tuple[list[dict[str, str]], list[ast.AST], ast.FunctionDef | ast.AsyncFunctionDef | None]:
-        """Loop bindings around ``node``, its enclosing scopes, and its function."""
-        loops: list[ast.For] = []
+        """Loop/comprehension bindings around ``node``, its enclosing scopes, and its function."""
+        iters: list[tuple[ast.AST, ast.AST]] = []
         scopes: list[ast.AST] = []
         function: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        child = node
         current = parents.get(node)
         while current is not None:
             if isinstance(current, ast.For) and not scopes:
-                loops.append(current)
+                iters.append((current.target, current.iter))
+            elif isinstance(current, (ast.GeneratorExp, ast.ListComp, ast.SetComp)) and not scopes:
+                # Only generators preceding the generator whose `.iter` holds `child` are in scope.
+                for comp in current.generators:
+                    if child is comp:
+                        break
+                    iters.append((comp.target, comp.iter))
             elif isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
                 scopes.append(current)
                 if function is None and not isinstance(current, ast.Module):
                     function = current
+            child = current
             current = parents.get(current)
-        per_loop = [b for b in (_loop_bindings(loop, scopes) for loop in loops) if b is not None]
+        param_sentinels: dict[str, str] | None = None
+        if allow_param_iter and function is not None:
+            positional = function.args.posonlyargs + function.args.args
+            param_sentinels = {arg.arg: _PARAM_SENTINEL.format(i) for i, arg in enumerate(positional)}
+        per_loop = [
+            b
+            for b in (_iter_bindings(t, s, scopes, param_sentinels) for t, s in iters)
+            if b is not None
+        ]
         bindings = [
             {key: value for binding in combo for key, value in binding.items()}
             for combo in itertools.product(*per_loop)
@@ -257,7 +387,7 @@ def _scan_python_policies(text: str, path: Path, found: dict[str, set[str]]) -> 
     for node in ast.walk(tree):
         if not isinstance(node, ast.JoinedStr):
             continue
-        bindings, _scopes, function = context(node)
+        bindings, _scopes, function = context(node, allow_param_iter=True)
         # sentinel -> (index, name) for the enclosing function's positional parameters
         params: dict[str, tuple[int, str]] = {}
         if function is not None:
@@ -283,7 +413,7 @@ def _scan_python_policies(text: str, path: Path, found: dict[str, set[str]]) -> 
         facts = helpers.get(node.func.id)
         if not facts:
             continue
-        bindings, _scopes, _function = context(node)
+        bindings, call_scopes, _function = context(node)
         for index, name, kind in facts:
             argument = node.args[index] if index < len(node.args) else next(
                 (kw.value for kw in node.keywords if kw.arg == name), None
@@ -293,9 +423,17 @@ def _scan_python_policies(text: str, path: Path, found: dict[str, set[str]]) -> 
             if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
                 found[kind].add(_normalise(argument.value))
             elif isinstance(argument, ast.Name):
-                found[kind].update(
-                    _normalise(b[argument.id]) for b in bindings if argument.id in b
-                )
+                bound = [_normalise(b[argument.id]) for b in bindings if argument.id in b]
+                if bound:
+                    found[kind].update(bound)
+                else:
+                    resolved = _literal_strings(argument, call_scopes)
+                    if resolved:
+                        found[kind].update(_normalise(v) for v in resolved)
+            else:
+                resolved = _literal_strings(argument, call_scopes)
+                if resolved:
+                    found[kind].update(_normalise(v) for v in resolved)
 
 
 def scan_source(roots: list[Path]) -> CoverageReport:

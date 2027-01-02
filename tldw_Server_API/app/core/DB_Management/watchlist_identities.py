@@ -107,6 +107,16 @@ def ensure_watchlist_identities(backend: DatabaseBackend) -> None:
             "CREATE TABLE IF NOT EXISTS watchlist_defaults (user_id TEXT PRIMARY KEY, watchlist_id BIGINT)",
             connection=conn,
         )
+        if backend.backend_type == BackendType.POSTGRESQL:
+            for stmt in (
+                "ALTER TABLE watchlist_defaults ENABLE ROW LEVEL SECURITY",
+                "ALTER TABLE watchlist_defaults FORCE ROW LEVEL SECURITY",
+                "DROP POLICY IF EXISTS watchlist_defaults_owner ON watchlist_defaults",
+                "CREATE POLICY watchlist_defaults_owner ON watchlist_defaults "
+                "USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')) "
+                "WITH CHECK (user_id = NULLIF(current_setting('app.current_user_id', true), ''))",
+            ):
+                backend.execute(stmt, connection=conn)
         backend.execute(
             "CREATE TABLE IF NOT EXISTS watchlist_undo_conflicts "
             "(resource TEXT NOT NULL, resource_id BIGINT NOT NULL, PRIMARY KEY(resource, resource_id))",
