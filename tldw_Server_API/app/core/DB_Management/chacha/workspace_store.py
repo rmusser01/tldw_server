@@ -74,6 +74,10 @@ from tldw_Server_API.app.core.Workspaces.operations import (
     WORKSPACE_OPERATION_STATUSES,
     redact_operation_diagnostics,
 )
+from tldw_Server_API.app.core.Workspaces.runtime_bindings import (
+    ValidatedRuntimeBinding,
+    runtime_binding_response_payload,
+)
 
 _WORKSPACE_PROFILES = frozenset({"research", "project"})
 _WORKSPACE_PROJECT_ROOT_BACKENDS = frozenset({"host_local", "sandbox_volume"})
@@ -4658,51 +4662,22 @@ class WorkspaceStore:
             raise InputError(f"{field_name} is required.")
         return normalized
 
-    def _normalize_workspace_runtime_binding_input(self, data: Mapping[str, Any]) -> dict[str, Any]:
-        from tldw_Server_API.app.core.Workspaces.runtime_bindings import (
-            normalize_runtime_binding_payload,
-        )
-
-        return normalize_runtime_binding_payload(data)
-
     def _normalize_workspace_runtime_binding_row(self, row: Mapping[str, Any] | None) -> dict[str, Any] | None:
         if not row:
             return None
-        from tldw_Server_API.app.core.Workspaces.runtime_bindings import (
-            runtime_binding_response_payload,
-        )
-
         return runtime_binding_response_payload(row)
-
-    @staticmethod
-    def _workspace_runtime_binding_fields_match(
-        existing: Mapping[str, Any],
-        requested: Mapping[str, Any],
-    ) -> bool:
-        return all(
-            existing.get(field_name) == requested.get(field_name)
-            for field_name in (
-                "binding_kind",
-                "owner_domain",
-                "locator_ref",
-                "label",
-                "status",
-                "path_hint",
-                "portability",
-                "metadata",
-                "redaction_report",
-            )
-        )
 
     def _require_workspace_runtime_binding_workspace(
         self,
         conn: sqlite3.Connection | BackendConnectionWrapper,
         workspace_id: str,
     ) -> None:
-        row = conn.execute(
-            "SELECT id FROM workspaces WHERE id = ? AND deleted = ?",
-            (workspace_id, self._workspace_active_deleted_value()),
-        ).fetchone()
+        # SQLite already holds its writer lock. Serialize PostgreSQL upserts on
+        # the parent as the binding itself may not exist yet.
+        query = "SELECT id FROM workspaces WHERE id = ? AND deleted = ?"
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query += " FOR NO KEY UPDATE"
+        row = conn.execute(query, (workspace_id, self._workspace_active_deleted_value())).fetchone()
         if row is None:
             raise ConflictError(
                 "Workspace not found or deleted.",
@@ -4743,14 +4718,31 @@ class WorkspaceStore:
         *,
         user_id: str | None = None,
     ) -> dict[str, Any]:
-        """Create, update, or restore a Workspace runtime binding descriptor."""
+        """Validate a raw descriptor and preserve the row-only direct storage contract."""
+        binding, _ = self.upsert_validated_workspace_runtime_binding(
+            workspace_id, ValidatedRuntimeBinding(data), user_id=user_id
+        )
+        return binding
+
+    def upsert_validated_workspace_runtime_binding(
+        self,
+        workspace_id: str,
+        descriptor: ValidatedRuntimeBinding,
+        *,
+        user_id: str | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Return the stored binding and whether this transaction created, updated or restored it."""
+        if not isinstance(descriptor, ValidatedRuntimeBinding):
+            raise InputError("A validated runtime binding is required.")  # noqa: TRY003 -- Report the required validated type without echoing the descriptor.
         normalized_workspace_id = self._normalize_workspace_runtime_binding_required_string(
             workspace_id,
             "workspace_id",
         )
-        values = self._normalize_workspace_runtime_binding_input(data)
+        values = descriptor.storage_values()
+        binding_id = values["binding_id"]
+        if not binding_id:
+            raise InputError("binding_id is required.")  # noqa: TRY003 -- Name the missing field without exposing any binding data.
         actor = self._normalize_workspace_runtime_binding_actor(user_id)
-        now = self._ctx.utc_now_iso()
         active_deleted_value = self._workspace_active_deleted_value()
 
         try:
@@ -4759,15 +4751,13 @@ class WorkspaceStore:
                 existing = self._get_workspace_runtime_binding_with_conn(
                     conn,
                     normalized_workspace_id,
-                    values["binding_id"],
+                    binding_id,
                     include_deleted=True,
                 )
+                if existing is not None and descriptor.matches_active(existing):
+                    return existing, False
+                now = self._ctx.utc_now_iso()
                 if existing is not None:
-                    if (
-                        existing.get("deleted") not in (True, 1)
-                        and self._workspace_runtime_binding_fields_match(existing, values)
-                    ):
-                        return existing
                     cursor = conn.execute(
                         """
                         UPDATE workspace_runtime_bindings
@@ -4787,6 +4777,7 @@ class WorkspaceStore:
                                version = version + 1
                          WHERE workspace_id = ?
                            AND binding_id = ?
+                        RETURNING *
                         """,
                         (
                             values["binding_kind"],
@@ -4803,73 +4794,58 @@ class WorkspaceStore:
                             active_deleted_value,
                             self._ctx.client_id or "unknown",
                             normalized_workspace_id,
-                            values["binding_id"],
+                            binding_id,
                         ),
                     )
-                    if cursor.rowcount == 1:
-                        updated = self._get_workspace_runtime_binding_with_conn(
-                            conn,
+                else:
+                    cursor = conn.execute(
+                        """
+                        INSERT INTO workspace_runtime_bindings (
+                            workspace_id,
+                            binding_id,
+                            binding_kind,
+                            owner_domain,
+                            locator_ref,
+                            label,
+                            status,
+                            path_hint,
+                            portability,
+                            metadata_json,
+                            redaction_report_json,
+                            created_by_user_id,
+                            updated_by_user_id,
+                            created_at,
+                            updated_at,
+                            deleted,
+                            client_id,
+                            version
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                        RETURNING *
+                        """,
+                        (
                             normalized_workspace_id,
-                            values["binding_id"],
-                            include_deleted=False,
-                        )
-                        if updated is None:
-                            raise CharactersRAGDBError("Updated runtime binding row could not be reloaded.")
-                        return updated
-                    raise CharactersRAGDBError("Runtime binding update changed no rows.")
-
-                conn.execute(
-                    """
-                    INSERT INTO workspace_runtime_bindings (
-                        workspace_id,
-                        binding_id,
-                        binding_kind,
-                        owner_domain,
-                        locator_ref,
-                        label,
-                        status,
-                        path_hint,
-                        portability,
-                        metadata_json,
-                        redaction_report_json,
-                        created_by_user_id,
-                        updated_by_user_id,
-                        created_at,
-                        updated_at,
-                        deleted,
-                        client_id,
-                        version
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-                    """,
-                    (
-                        normalized_workspace_id,
-                        values["binding_id"],
-                        values["binding_kind"],
-                        values["owner_domain"],
-                        values["locator_ref"],
-                        values["label"],
-                        values["status"],
-                        values["path_hint"],
-                        values["portability"],
-                        values["metadata_json"],
-                        values["redaction_report_json"],
-                        actor,
-                        actor,
-                        now,
-                        now,
-                        active_deleted_value,
-                        self._ctx.client_id or "unknown",
-                    ),
-                )
-                created = self._get_workspace_runtime_binding_with_conn(
-                    conn,
-                    normalized_workspace_id,
-                    values["binding_id"],
-                    include_deleted=False,
-                )
-                if created is None:
-                    raise CharactersRAGDBError("Created runtime binding row could not be reloaded.")
-                return created
+                            binding_id,
+                            values["binding_kind"],
+                            values["owner_domain"],
+                            values["locator_ref"],
+                            values["label"],
+                            values["status"],
+                            values["path_hint"],
+                            values["portability"],
+                            values["metadata_json"],
+                            values["redaction_report_json"],
+                            actor,
+                            actor,
+                            now,
+                            now,
+                            active_deleted_value,
+                            self._ctx.client_id or "unknown",
+                        ),
+                    )
+                saved = self._normalize_workspace_runtime_binding_row(cursor.fetchone())
+                if saved is None:
+                    raise CharactersRAGDBError("Runtime binding write returned no row.")
+                return saved, True
         except ConflictError:
             raise
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:

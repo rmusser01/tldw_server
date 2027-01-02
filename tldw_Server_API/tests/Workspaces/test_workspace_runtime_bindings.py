@@ -288,3 +288,38 @@ def test_workspace_runtime_binding_filters_by_kind_and_owner(tmp_path: Path) -> 
         ] == ["acp-session"]
     finally:
         db.close_connection()
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected", "serializations"),
+    [
+        ({"labels": ["one", "two"]}, {"labels": ["one", "two"]}, 1),
+        ({"mount_path": "/private/repo"}, {"mount_path": "repo"}, 2),
+        ({1: "one"}, {"1": "one"}, 2),
+    ],
+)
+def test_metadata_json_is_reused_only_for_unchanged_objects(
+    metadata: dict, expected: dict, serializations: int
+) -> None:
+    """Reuse the first encoding when the path and key normalization leaves metadata unchanged."""
+    import json
+    from unittest.mock import patch
+
+    with patch.object(
+        runtime_binding_helpers,
+        "normalize_runtime_binding_json_object",
+        wraps=runtime_binding_helpers.normalize_runtime_binding_json_object,
+    ) as encode:
+        payload = normalize_runtime_binding_payload(
+            {
+                "binding_id": "repo-main",
+                "binding_kind": "repo",
+                "owner_domain": "workspaces",
+                "locator_ref": "repo-123",
+                "status": "ready",
+                "portability": "reference",
+                "metadata": metadata,
+            }
+        )
+    assert sum(call.kwargs["field_name"] == "metadata" for call in encode.call_args_list) == serializations
+    assert json.loads(payload["metadata_json"]) == expected == payload["metadata"]

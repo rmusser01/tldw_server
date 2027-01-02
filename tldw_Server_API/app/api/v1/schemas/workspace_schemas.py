@@ -34,7 +34,7 @@ from tldw_Server_API.app.core.Workspaces.membership_models import (
     normalize_membership_json_object,
 )
 from tldw_Server_API.app.core.Workspaces.runtime_bindings import (
-    normalize_runtime_binding_payload,
+    ValidatedRuntimeBinding,
 )
 
 # Core-owned since TASK-13950.15; re-exported for the API layer.
@@ -1130,8 +1130,7 @@ class WorkspaceRuntimeBindingRedactionReport(BaseModel):
 class WorkspaceRuntimeBindingDescriptorUpsertRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    _normalized_payload: dict[str, Any] = PrivateAttr(default_factory=dict)
-    _persistence_payload: dict[str, Any] = PrivateAttr(default_factory=dict)
+    _validated_descriptor: ValidatedRuntimeBinding = PrivateAttr()
 
     binding_id: str = Field(..., min_length=1, max_length=128)
     binding_kind: str = Field(..., min_length=1, max_length=80)
@@ -1145,11 +1144,8 @@ class WorkspaceRuntimeBindingDescriptorUpsertRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_runtime_binding_contract(self) -> WorkspaceRuntimeBindingDescriptorUpsertRequest:
-        persistence_payload = self.model_dump()
-        try:
-            normalized = normalize_runtime_binding_payload(persistence_payload)
-        except ValueError as exc:
-            raise ValueError(str(exc)) from exc
+        self._validated_descriptor = ValidatedRuntimeBinding(self.model_dump())
+        normalized = self._validated_descriptor.as_dict()
         self.binding_id = normalized["binding_id"]
         self.binding_kind = normalized["binding_kind"]
         self.owner_domain = normalized["owner_domain"]
@@ -1159,17 +1155,16 @@ class WorkspaceRuntimeBindingDescriptorUpsertRequest(BaseModel):
         self.path_hint = normalized["path_hint"]
         self.portability = normalized["portability"]
         self.metadata = normalized["metadata"]
-        self._normalized_payload = normalized
-        self._persistence_payload = persistence_payload
         return self
 
-    def normalized_payload(self) -> dict[str, Any]:
-        """Return the server-normalized runtime binding request fields."""
-        return dict(self._normalized_payload)
+    @property
+    def validated_descriptor(self) -> ValidatedRuntimeBinding:
+        """Hand the original server-validated snapshot to storage."""
+        return self._validated_descriptor
 
-    def persistence_payload(self) -> dict[str, Any]:
-        """Return the original validated payload so persistence can derive redactions."""
-        return dict(self._persistence_payload)
+    def normalized_payload(self) -> dict[str, Any]:
+        """Return an independent copy of the normalized runtime binding fields."""
+        return self._validated_descriptor.as_dict()
 
 
 class WorkspaceRuntimeBindingDescriptorResponse(BaseModel):
