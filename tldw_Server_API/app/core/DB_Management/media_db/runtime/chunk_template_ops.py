@@ -26,6 +26,14 @@ except ImportError:  # pragma: no cover - defensive fallback
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
 
+def lock_template_name(db: Any, conn: Any, name: str) -> None:
+    """Serialize public seeding with private creation across both unique indexes."""
+    if db.backend_type == BackendType.POSTGRESQL:
+        db._execute_with_connection(
+            conn, "SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", ("ChunkingTemplates", name),
+        )
+
+
 def create_chunking_template(
     self: Any,
     name: str,
@@ -50,11 +58,18 @@ def create_chunking_template(
     current_time = self._get_current_utc_timestamp_str()
 
     with self.transaction() as conn:
-        existing = self._fetchone_with_connection(
-            conn,
-            "SELECT 1 FROM ChunkingTemplates WHERE name = ? AND deleted = ? LIMIT 1",
-            (name, False),
-        )
+        lock_template_name(self, conn, name)
+        if is_builtin or user_id is None:
+            existing = self._fetchone_with_connection(
+                conn, "SELECT 1 FROM ChunkingTemplates WHERE name = ? AND deleted = ? LIMIT 1", (name, False)
+            )
+        else:
+            existing = self._fetchone_with_connection(
+                conn,
+                "SELECT 1 FROM ChunkingTemplates WHERE name = ? AND deleted = ? "
+                "AND (is_builtin = ? OR user_id = ?) LIMIT 1",
+                (name, False, True, user_id),
+            )
         if existing:
             raise TemplateNameConflict(name)
 

@@ -1507,7 +1507,6 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
     )
 
     receipt_checks = []
-    monkeypatch.setattr(sqlite_helpers_module, "ensure_sqlite_claims_delivery_receipts", lambda *args: receipt_checks.append(args))
     calls: list[object] = []
     audio_presets_sql = "CREATE TABLE IF NOT EXISTS audio_presets (id INTEGER PRIMARY KEY);"
 
@@ -1529,18 +1528,13 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         _ensure_sqlite_email_schema=lambda value: calls.append(("email_schema", value)),
     )
 
-    monkeypatch.setattr(
-        sqlite_helpers_module,
-        "ensure_sqlite_fts_structures",
-        lambda value, connection: calls.append(("fts", value, connection)),
-    )
-    monkeypatch.setattr(
-        sqlite_helpers_module,
-        "ensure_sqlite_document_workspace_schema",
-        lambda connection: calls.append(("document_workspace", connection)),
-        raising=False,
-    )
-
+    for attr, stub in (
+        ("ensure_sqlite_claims_delivery_receipts", lambda *args: receipt_checks.append(args)),
+        ("ensure_sqlite_fts_structures", lambda value, connection: calls.append(("fts", value, connection))),
+        ("ensure_sqlite_document_workspace_schema", lambda connection: calls.append(("document_workspace", connection))),
+        ("ensure_sqlite_template_names", lambda value, connection: calls.append(("template_names", value, connection))),
+    ):
+        monkeypatch.setattr(sqlite_helpers_module, attr, stub, raising=False)
     sqlite_helpers_module.ensure_sqlite_post_core_structures(db, conn)
     assert receipt_checks == [(db, conn)]
 
@@ -1553,6 +1547,7 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         "document_workspace",
         "visibility",
         "source_hash",
+        "template_names",
         "claim_vector_work",
         "claim_vector_work",
         "email_schema",
@@ -1568,9 +1563,10 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         ("visibility", conn),
         ("source_hash", conn),
     ]
-    assert "CREATE TABLE IF NOT EXISTS claim_vector_work" in calls[7][1]
-    assert "CREATE INDEX IF NOT EXISTS idx_claim_vector_work_chunk" in calls[8][1]
-    assert calls[9] == ("email_schema", conn)
+    assert calls[7] == ("template_names", db, conn)
+    assert "CREATE TABLE IF NOT EXISTS claim_vector_work" in calls[8][1]
+    assert "CREATE INDEX IF NOT EXISTS idx_claim_vector_work_chunk" in calls[9][1]
+    assert calls[10] == ("email_schema", conn)
 
 
 @pytest.mark.unit

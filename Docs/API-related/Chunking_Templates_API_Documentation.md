@@ -27,6 +27,18 @@ Authentication is required and follows the server’s AuthNZ mode:
 - Multi-user mode: include `Authorization: Bearer <JWT>` header
 The same requirements apply to all endpoints documented below. Standard limits apply; template operations are lightweight and subject to standard RPM.
 
+## Template ownership
+
+The authenticated user sees the shared read-only catalog and their own custom templates. Two users can save the same custom name independently. Saving an active name again for the same owner or using a built-in name returns HTTP 409. A deleted name can be reused. Lookup, matching, application and ingestion use the same owner. The process-local fallback has the same naming rules and is only available on adapters missing native capabilities.
+
+The optional `user_id` filter and create field must match the authenticated user. A different owner returns HTTP 403. Omit this field to use the authenticated owner.
+
+### Upgrading existing catalogs
+
+Open shared PostgreSQL catalogs with the schema owner before starting restricted workers. Migration replaces the old global name index with private and shared name indexes. Stop older writers before upgrading. Keep a backup because an older server cannot represent duplicate private names after upgrade.
+
+Legacy custom records without `user_id` stay private. When replacing the legacy SQLite index, the server can recover a positive numeric owner only when the canonical per-user Media database path, the actual open file and the stored writer ID agree. In a shared database a writer label alone cannot establish ownership. Keep ambiguous rows hidden pending offline verification of their original owner. Built-ins remain public.
+
 ## Endpoints
 
 ### 1. List Templates
@@ -42,7 +54,7 @@ List all available chunking templates with optional filtering.
 | include_builtin | boolean | true | Include built-in templates |
 | include_custom | boolean | true | Include custom templates |
 | tags | array[string] | null | Filter by tags |
-| user_id | string | null | Filter by user ID |
+| user_id | string | null | Optional authenticated user ID |
 
 #### Response
 

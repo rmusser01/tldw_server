@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.features.fts import 
 from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_post_core_structures import (
     ensure_sqlite_claims_delivery_receipts,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.schema.template_names import ensure_sqlite_template_names
 
 try:
     from loguru import logger
@@ -176,6 +177,7 @@ def ensure_sqlite_post_core_structures(
     ensure_sqlite_claims_delivery_receipts(db, conn)
     db._ensure_sqlite_visibility_columns(conn)
     db._ensure_sqlite_source_hash_column(conn)
+    ensure_sqlite_template_names(db, conn)
     for statement in CLAIM_VECTOR_WORK_DDL:
         conn.execute(statement)
     db._ensure_sqlite_email_schema(conn)
