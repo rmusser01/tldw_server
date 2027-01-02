@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import os
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from loguru import logger
 
+import tldw_Server_API.app.core.Sandbox.workspace_volumes as workspace_volumes
 from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import get_chacha_db_for_user_id
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -45,6 +48,29 @@ class WorkspaceFileInventoryJobError(RuntimeError):
         self.failure_code = failure_code
 
 
+@dataclasses.dataclass(frozen=True)
+class _JobMountResolver:
+    """Bind mount lookups to the Jobs envelope, never to fields in its payload."""
+
+    owner_user_id: str
+
+    def resolve_workspace_volume_mount(
+        self, *, workspace_id: str, root_id: str, sandbox_volume_id: str
+    ) -> workspace_volumes.WorkspaceVolumeMount:
+        mount = workspace_volumes.SandboxWorkspaceVolumeService().resolve_workspace_volume_mount(
+            user_id=str(int(self.owner_user_id)),
+            workspace_id=workspace_id,
+            root_id=root_id,
+            sandbox_volume_id=sandbox_volume_id,
+        )
+        if mount.reason_code in {"workspace_sandbox_volume_not_found", "workspace_sandbox_volume_owner_mismatch"}:
+            # Keep missing and foreign volumes indistinguishable in public scan diagnostics.
+            return workspace_volumes.WorkspaceVolumeMount(
+                sandbox_volume_id, state="unavailable", reason_code="sandbox_mount_not_ready"
+            )
+        return mount
+
+
 @owns_chacha_checkouts
 async def handle_workspace_file_inventory_job(
     job: dict[str, Any],
@@ -54,6 +80,8 @@ async def handle_workspace_file_inventory_job(
     sandbox_mount_resolver: SandboxInventoryMountResolver | None = None,
 ) -> dict[str, Any]:
     payload = _validate_job_payload(job)
+    if sandbox_mount_resolver is None:
+        sandbox_mount_resolver = _JobMountResolver(str(job.get("owner_user_id") or "").strip())
     worker_db = db
     loaded_db = False
     if worker_db is None:
