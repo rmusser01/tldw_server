@@ -170,6 +170,9 @@ _ITEM_PUBLISHED_SQL = (
 )
 
 _DEFAULT_WATCHLIST_NAME = "Imported Watchlist"
+# Monitors created by "check now", which user-facing lists and schedule recovery leave out.
+# Bind it: psycopg reads a literal % in parameterised SQL as a placeholder.
+_SYSTEM_JOB_NAME_PATTERN = "[System] Manual Source Refresh%"
 _WEBSUB_OPEN_STATES = ("pending", "verified", "subscribe_failed", "unsubscribing", "unsubscribe_failed")
 # Older callbacks can still finish their own cancellation. Only the newest token
 # for an owner/feed may receive deliveries or negotiate a positive lease.
@@ -209,6 +212,8 @@ _VALID_ITEM_SAVED_VIEW_FILTER_KEYS = {
     "alert_severity",
     "alert_rule_id",
     "smart_filter",
+    "older_than_days",
+    "include_noise",
 }
 _VALID_ITEM_SAVED_VIEW_SMART_FILTERS = {"all", "today", "today_unread", "todayUnread", "unread", "reviewed", "queued"}
 _OUTPUT_PRESET_TEMPLATE_KEYS = {"default_name", "default_version", "default_format"}
@@ -643,28 +648,756 @@ _WATCHLISTS_REQUIRED_TABLES = (
 _SAVED_VIEW_DEFAULT_INDEX = "ux_watchlist_item_saved_views_default"
 _OUTPUT_PRESET_DEFAULT_INDEX = "ux_watchlist_output_presets_default"
 
-# Created last: _watchlists_schema_present() reads ``deleted_jobs`` as the end of the schema.
-_WATCHLIST_DELETED_ROWS_DDL = """
-    CREATE TABLE IF NOT EXISTS deleted_sources (
-        user_id TEXT NOT NULL,
-        source_id {id_type} NOT NULL,
-        payload_json TEXT NOT NULL,
-        deleted_at TEXT NOT NULL,
-        expires_at TEXT NOT NULL,
-        PRIMARY KEY (user_id, source_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_deleted_sources_expires ON deleted_sources(expires_at);
+_POSTGRES_SCHEMA_DDL = """
+            CREATE TABLE IF NOT EXISTS sources (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                url TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                settings_json TEXT,
+                last_scraped_at TEXT,
+                etag TEXT,
+                last_modified TEXT,
+                defer_until TEXT,
+                status TEXT,
+                consec_not_modified INTEGER NOT NULL DEFAULT 0,
+                consec_errors INTEGER NOT NULL DEFAULT 0,
+                last_success_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_sources_user ON sources(user_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_sources_user_url ON sources(user_id, url);
 
-    CREATE TABLE IF NOT EXISTS deleted_jobs (
-        user_id TEXT NOT NULL,
-        job_id {id_type} NOT NULL,
-        payload_json TEXT NOT NULL,
-        deleted_at TEXT NOT NULL,
-        expires_at TEXT NOT NULL,
-        PRIMARY KEY (user_id, job_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
-"""
+            CREATE TABLE IF NOT EXISTS watchlists (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT,
+                objective TEXT,
+                domain TEXT NOT NULL DEFAULT 'general',
+                status TEXT NOT NULL DEFAULT 'active',
+                priority TEXT NOT NULL DEFAULT 'medium',
+                tags_json TEXT,
+                archived_at TEXT,
+                deleted_at TEXT,
+                restore_expires_at TEXT,
+                paused_job_ids_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_watchlists_user_status ON watchlists(user_id, status);
+            CREATE INDEX IF NOT EXISTS idx_watchlists_user_deleted ON watchlists(user_id, deleted_at);
+
+            CREATE TABLE IF NOT EXISTS watchlist_sources (
+                watchlist_id BIGINT NOT NULL,
+                source_id BIGINT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE (watchlist_id, source_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_watchlist_sources_watchlist ON watchlist_sources(watchlist_id);
+            CREATE INDEX IF NOT EXISTS idx_watchlist_sources_source ON watchlist_sources(source_id);
+
+            CREATE TABLE IF NOT EXISTS groups (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT,
+                parent_group_id BIGINT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_groups_user_name ON groups(user_id, name);
+
+            CREATE TABLE IF NOT EXISTS source_groups (
+                source_id BIGINT NOT NULL,
+                group_id BIGINT NOT NULL,
+                UNIQUE (source_id, group_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS tags (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                UNIQUE (user_id, name)
+            );
+            CREATE TABLE IF NOT EXISTS source_tags (
+                source_id BIGINT NOT NULL,
+                tag_id BIGINT NOT NULL,
+                UNIQUE (source_id, tag_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS scrape_jobs (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT,
+                scope_json TEXT,
+                schedule_expr TEXT,
+                active INTEGER NOT NULL DEFAULT 1,
+                max_concurrency INTEGER,
+                per_host_delay_ms INTEGER,
+                retry_policy_json TEXT,
+                output_prefs_json TEXT,
+                job_filters_json TEXT,
+                schedule_timezone TEXT,
+                watchlist_id BIGINT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_run_at TEXT,
+                next_run_at TEXT,
+                wf_schedule_id TEXT,
+                collections_feed_binding_json TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_jobs_user ON scrape_jobs(user_id);
+
+            CREATE TABLE IF NOT EXISTS watchlist_schedule_retirements (
+                user_id TEXT NOT NULL,
+                job_id BIGINT NOT NULL,
+                schedule_id TEXT NOT NULL,
+                PRIMARY KEY (user_id, job_id, schedule_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS scrape_runs (
+                id BIGSERIAL PRIMARY KEY,
+                job_id BIGINT NOT NULL,
+                status TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                stats_json TEXT,
+                error_msg TEXT,
+                log_path TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_runs_job ON scrape_runs(job_id);
+
+            CREATE TABLE IF NOT EXISTS watchlist_briefing_occurrences (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                job_id BIGINT NOT NULL,
+                run_id BIGINT NOT NULL,
+                occurrence_key TEXT NOT NULL,
+                contract_json TEXT NOT NULL,
+                stages_json TEXT NOT NULL,
+                artifact_status TEXT NOT NULL,
+                delivery_status TEXT NOT NULL,
+                output_id BIGINT,
+                audio_task_id TEXT,
+                delivery_task_id TEXT,
+                selected_count INTEGER NOT NULL DEFAULT 0,
+                omitted_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (user_id, occurrence_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_briefing_occurrences_user_job
+                ON watchlist_briefing_occurrences(user_id, job_id);
+            CREATE INDEX IF NOT EXISTS idx_briefing_occurrences_run
+                ON watchlist_briefing_occurrences(run_id);
+
+            CREATE TABLE IF NOT EXISTS watchlist_briefing_attempts (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                occurrence_id BIGINT NOT NULL,
+                artifact_version INTEGER NOT NULL,
+                adapter TEXT NOT NULL,
+                attempt INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                requested_stage TEXT,
+                scheduler_task_id TEXT,
+                request_id TEXT,
+                workflow_run_id TEXT,
+                artifact_id TEXT,
+                code TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (user_id, occurrence_id, artifact_version, adapter, attempt)
+            );
+            CREATE INDEX IF NOT EXISTS idx_briefing_attempts_latest
+                ON watchlist_briefing_attempts(user_id, occurrence_id, artifact_version, adapter, attempt);
+
+            CREATE TABLE IF NOT EXISTS scrape_run_items (
+                run_id BIGINT NOT NULL,
+                media_id BIGINT NOT NULL,
+                source_id BIGINT,
+                UNIQUE (run_id, media_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS source_seen_items (
+                source_id BIGINT NOT NULL,
+                item_key TEXT NOT NULL,
+                etag TEXT,
+                last_modified TEXT,
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                UNIQUE (source_id, item_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS scraped_items (
+                id BIGSERIAL PRIMARY KEY,
+                run_id BIGINT NOT NULL,
+                job_id BIGINT NOT NULL,
+                source_id BIGINT NOT NULL,
+                media_id BIGINT,
+                media_uuid TEXT,
+                url TEXT,
+                title TEXT,
+                summary TEXT,
+                content TEXT,
+                published_at TEXT,
+                tags_json TEXT,
+                status TEXT NOT NULL,
+                reviewed INTEGER NOT NULL DEFAULT 0,
+                queued_for_briefing INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT,
+                restore_expires_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_run ON scraped_items(run_id);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_job ON scraped_items(job_id);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_source_url ON scraped_items(source_id, SUBSTR(url, 1, 500));
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_status ON scraped_items(status);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_reviewed ON scraped_items(reviewed);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_created ON scraped_items(created_at);
+
+            CREATE TABLE IF NOT EXISTS watchlist_content_alert_rules (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                watchlist_id BIGINT NOT NULL,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                rule_kind TEXT NOT NULL,
+                match_mode TEXT NOT NULL DEFAULT 'contains',
+                pattern TEXT NOT NULL,
+                classification TEXT,
+                descriptor TEXT,
+                entity_type TEXT,
+                source_constraints_json TEXT,
+                severity TEXT NOT NULL DEFAULT 'medium',
+                metadata_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_content_alert_rules_user_watchlist_enabled
+                ON watchlist_content_alert_rules(user_id, watchlist_id, enabled);
+            CREATE INDEX IF NOT EXISTS idx_content_alert_rules_user_watchlist_kind
+                ON watchlist_content_alert_rules(user_id, watchlist_id, rule_kind);
+
+            CREATE TABLE IF NOT EXISTS watchlist_content_alerts (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                watchlist_id BIGINT NOT NULL,
+                rule_id BIGINT NOT NULL,
+                item_id BIGINT NOT NULL,
+                run_id BIGINT NOT NULL,
+                job_id BIGINT NOT NULL,
+                source_id BIGINT NOT NULL,
+                severity TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'unread',
+                title TEXT,
+                snippet TEXT,
+                matched_text TEXT,
+                evidence_json TEXT,
+                dedupe_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                read_at TEXT,
+                dismissed_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_content_alerts_user_watchlist_status_created
+                ON watchlist_content_alerts(user_id, watchlist_id, status, created_at);
+            CREATE INDEX IF NOT EXISTS idx_content_alerts_user_watchlist_rule
+                ON watchlist_content_alerts(user_id, watchlist_id, rule_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_content_alerts_dedupe_key
+                ON watchlist_content_alerts(dedupe_key);
+
+            CREATE TABLE IF NOT EXISTS watchlist_item_saved_views (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                watchlist_id BIGINT NOT NULL,
+                name TEXT NOT NULL,
+                filters_json TEXT NOT NULL,
+                sort TEXT NOT NULL DEFAULT 'created_desc',
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_item_saved_views_user_watchlist
+                ON watchlist_item_saved_views(user_id, watchlist_id);
+
+            CREATE TABLE IF NOT EXISTS watchlist_output_presets (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT,
+                output_prefs_json TEXT NOT NULL,
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_output_presets_user_updated
+                ON watchlist_output_presets(user_id, updated_at DESC);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_output_presets_user_name
+                ON watchlist_output_presets(user_id, LOWER(name));
+
+            CREATE TABLE IF NOT EXISTS watchlist_clusters (
+                job_id BIGINT NOT NULL,
+                cluster_id BIGINT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE (job_id, cluster_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_watchlist_clusters_job ON watchlist_clusters(job_id);
+            CREATE INDEX IF NOT EXISTS idx_watchlist_clusters_cluster ON watchlist_clusters(cluster_id);
+
+            CREATE TABLE IF NOT EXISTS watchlist_ia_experiment_events (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                variant TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                previous_tab TEXT,
+                current_tab TEXT NOT NULL,
+                transitions INTEGER NOT NULL DEFAULT 0,
+                visited_tabs_json TEXT NOT NULL,
+                first_seen_at TEXT,
+                last_seen_at TEXT,
+                elapsed_ms INTEGER,
+                reached_target INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_watchlist_ia_events_user_variant_created
+                ON watchlist_ia_experiment_events(user_id, variant, created_at);
+            CREATE INDEX IF NOT EXISTS idx_watchlist_ia_events_user_session_created
+                ON watchlist_ia_experiment_events(user_id, session_id, created_at);
+
+            CREATE TABLE IF NOT EXISTS watchlist_onboarding_events (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                event_at TEXT NOT NULL,
+                details_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_watchlist_onboarding_user_event_created
+                ON watchlist_onboarding_events(user_id, event_type, created_at);
+            CREATE INDEX IF NOT EXISTS idx_watchlist_onboarding_user_session_eventat
+                ON watchlist_onboarding_events(user_id, session_id, event_at);
+
+            CREATE TABLE IF NOT EXISTS feed_websub_subscriptions (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                source_id BIGINT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                hub_url TEXT NOT NULL,
+                topic_url TEXT NOT NULL,
+                callback_token TEXT NOT NULL UNIQUE,
+                secret TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'pending',
+                lease_seconds INTEGER,
+                verified_at TEXT,
+                expires_at TEXT,
+                last_push_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_websub_source ON feed_websub_subscriptions(source_id);
+            CREATE INDEX IF NOT EXISTS idx_websub_state ON feed_websub_subscriptions(state);
+            CREATE INDEX IF NOT EXISTS idx_websub_expires ON feed_websub_subscriptions(expires_at);
+
+            CREATE TABLE IF NOT EXISTS deleted_sources (
+                user_id TEXT NOT NULL,
+                source_id BIGINT NOT NULL,
+                payload_json TEXT NOT NULL,
+                deleted_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, source_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_deleted_sources_expires ON deleted_sources(expires_at);
+
+            CREATE TABLE IF NOT EXISTS deleted_jobs (
+                user_id TEXT NOT NULL,
+                job_id BIGINT NOT NULL,
+                payload_json TEXT NOT NULL,
+                deleted_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, job_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
+            """
+
+
+_SQLITE_SCHEMA_DDL = """
+            CREATE TABLE IF NOT EXISTS sources (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                url TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                settings_json TEXT,
+                last_scraped_at TEXT,
+                etag TEXT,
+                last_modified TEXT,
+                defer_until TEXT,
+                status TEXT,
+                consec_not_modified INTEGER NOT NULL DEFAULT 0,
+                consec_errors INTEGER NOT NULL DEFAULT 0,
+                last_success_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_sources_user ON sources(user_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_sources_user_url ON sources(user_id, url);
+
+            CREATE TABLE IF NOT EXISTS watchlists (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT,
+                objective TEXT,
+                domain TEXT NOT NULL DEFAULT 'general',
+                status TEXT NOT NULL DEFAULT 'active',
+                priority TEXT NOT NULL DEFAULT 'medium',
+                tags_json TEXT,
+                archived_at TEXT,
+                deleted_at TEXT,
+                restore_expires_at TEXT,
+                paused_job_ids_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_watchlists_user_status ON watchlists(user_id, status);
+            CREATE INDEX IF NOT EXISTS idx_watchlists_user_deleted ON watchlists(user_id, deleted_at);
+
+            CREATE TABLE IF NOT EXISTS watchlist_sources (
+                watchlist_id INTEGER NOT NULL,
+                source_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE (watchlist_id, source_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_watchlist_sources_watchlist ON watchlist_sources(watchlist_id);
+            CREATE INDEX IF NOT EXISTS idx_watchlist_sources_source ON watchlist_sources(source_id);
+
+            CREATE TABLE IF NOT EXISTS groups (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT,
+                parent_group_id INTEGER
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_groups_user_name ON groups(user_id, name);
+
+            CREATE TABLE IF NOT EXISTS source_groups (
+                source_id INTEGER NOT NULL,
+                group_id INTEGER NOT NULL,
+                UNIQUE (source_id, group_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS tags (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                UNIQUE (user_id, name)
+            );
+            CREATE TABLE IF NOT EXISTS source_tags (
+                source_id INTEGER NOT NULL,
+                tag_id INTEGER NOT NULL,
+                UNIQUE (source_id, tag_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS scrape_jobs (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT,
+                scope_json TEXT,
+                schedule_expr TEXT,
+                active INTEGER NOT NULL DEFAULT 1,
+                max_concurrency INTEGER,
+                per_host_delay_ms INTEGER,
+                retry_policy_json TEXT,
+                output_prefs_json TEXT,
+                job_filters_json TEXT,
+                schedule_timezone TEXT,
+                watchlist_id INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_run_at TEXT,
+                next_run_at TEXT,
+                wf_schedule_id TEXT,
+                collections_feed_binding_json TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_jobs_user ON scrape_jobs(user_id);
+
+            CREATE TABLE IF NOT EXISTS watchlist_schedule_retirements (
+                user_id TEXT NOT NULL,
+                job_id INTEGER NOT NULL,
+                schedule_id TEXT NOT NULL,
+                PRIMARY KEY (user_id, job_id, schedule_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS scrape_runs (
+                id INTEGER PRIMARY KEY,
+                job_id INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                stats_json TEXT,
+                error_msg TEXT,
+                log_path TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_runs_job ON scrape_runs(job_id);
+
+            CREATE TABLE IF NOT EXISTS watchlist_briefing_occurrences (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                job_id INTEGER NOT NULL,
+                run_id INTEGER NOT NULL,
+                occurrence_key TEXT NOT NULL,
+                contract_json TEXT NOT NULL,
+                stages_json TEXT NOT NULL,
+                artifact_status TEXT NOT NULL,
+                delivery_status TEXT NOT NULL,
+                output_id INTEGER,
+                audio_task_id TEXT,
+                delivery_task_id TEXT,
+                selected_count INTEGER NOT NULL DEFAULT 0,
+                omitted_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (user_id, occurrence_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_briefing_occurrences_user_job
+                ON watchlist_briefing_occurrences(user_id, job_id);
+            CREATE INDEX IF NOT EXISTS idx_briefing_occurrences_run
+                ON watchlist_briefing_occurrences(run_id);
+
+            CREATE TABLE IF NOT EXISTS watchlist_briefing_attempts (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                occurrence_id INTEGER NOT NULL,
+                artifact_version INTEGER NOT NULL,
+                adapter TEXT NOT NULL,
+                attempt INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                requested_stage TEXT,
+                scheduler_task_id TEXT,
+                request_id TEXT,
+                workflow_run_id TEXT,
+                artifact_id TEXT,
+                code TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (user_id, occurrence_id, artifact_version, adapter, attempt)
+            );
+            CREATE INDEX IF NOT EXISTS idx_briefing_attempts_latest
+                ON watchlist_briefing_attempts(user_id, occurrence_id, artifact_version, adapter, attempt);
+
+            CREATE TABLE IF NOT EXISTS scrape_run_items (
+                run_id INTEGER NOT NULL,
+                media_id INTEGER NOT NULL,
+                source_id INTEGER,
+                UNIQUE (run_id, media_id)
+            );
+
+            -- Track per-source seen RSS/Atom items for deduplication
+            CREATE TABLE IF NOT EXISTS source_seen_items (
+                source_id INTEGER NOT NULL,
+                item_key TEXT NOT NULL,
+                etag TEXT,
+                last_modified TEXT,
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                UNIQUE (source_id, item_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS scraped_items (
+                id INTEGER PRIMARY KEY,
+                run_id INTEGER NOT NULL,
+                job_id INTEGER NOT NULL,
+                source_id INTEGER NOT NULL,
+                media_id INTEGER,
+                media_uuid TEXT,
+                url TEXT,
+                title TEXT,
+                summary TEXT,
+                content TEXT,
+                published_at TEXT,
+                tags_json TEXT,
+                status TEXT NOT NULL,
+                reviewed INTEGER NOT NULL DEFAULT 0,
+                queued_for_briefing INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT,
+                restore_expires_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_run ON scraped_items(run_id);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_job ON scraped_items(job_id);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_source_url ON scraped_items(source_id, SUBSTR(url, 1, 500));
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_status ON scraped_items(status);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_reviewed ON scraped_items(reviewed);
+            CREATE INDEX IF NOT EXISTS idx_scraped_items_created ON scraped_items(created_at);
+
+            CREATE TABLE IF NOT EXISTS watchlist_content_alert_rules (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                watchlist_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                rule_kind TEXT NOT NULL,
+                match_mode TEXT NOT NULL DEFAULT 'contains',
+                pattern TEXT NOT NULL,
+                classification TEXT,
+                descriptor TEXT,
+                entity_type TEXT,
+                source_constraints_json TEXT,
+                severity TEXT NOT NULL DEFAULT 'medium',
+                metadata_json TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_content_alert_rules_user_watchlist_enabled
+                ON watchlist_content_alert_rules(user_id, watchlist_id, enabled);
+            CREATE INDEX IF NOT EXISTS idx_content_alert_rules_user_watchlist_kind
+                ON watchlist_content_alert_rules(user_id, watchlist_id, rule_kind);
+
+            CREATE TABLE IF NOT EXISTS watchlist_content_alerts (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                watchlist_id INTEGER NOT NULL,
+                rule_id INTEGER NOT NULL,
+                item_id INTEGER NOT NULL,
+                run_id INTEGER NOT NULL,
+                job_id INTEGER NOT NULL,
+                source_id INTEGER NOT NULL,
+                severity TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'unread',
+                title TEXT,
+                snippet TEXT,
+                matched_text TEXT,
+                evidence_json TEXT,
+                dedupe_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                read_at TEXT,
+                dismissed_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_content_alerts_user_watchlist_status_created
+                ON watchlist_content_alerts(user_id, watchlist_id, status, created_at);
+            CREATE INDEX IF NOT EXISTS idx_content_alerts_user_watchlist_rule
+                ON watchlist_content_alerts(user_id, watchlist_id, rule_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_content_alerts_dedupe_key
+                ON watchlist_content_alerts(dedupe_key);
+
+            CREATE TABLE IF NOT EXISTS watchlist_item_saved_views (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                watchlist_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                filters_json TEXT NOT NULL,
+                sort TEXT NOT NULL DEFAULT 'created_desc',
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_item_saved_views_user_watchlist
+                ON watchlist_item_saved_views(user_id, watchlist_id);
+
+            CREATE TABLE IF NOT EXISTS watchlist_output_presets (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT,
+                output_prefs_json TEXT NOT NULL,
+                is_default INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_output_presets_user_updated
+                ON watchlist_output_presets(user_id, updated_at DESC);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_output_presets_user_name
+                ON watchlist_output_presets(user_id, LOWER(name));
+
+            CREATE TABLE IF NOT EXISTS watchlist_clusters (
+                job_id INTEGER NOT NULL,
+                cluster_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE (job_id, cluster_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_watchlist_clusters_job ON watchlist_clusters(job_id);
+            CREATE INDEX IF NOT EXISTS idx_watchlist_clusters_cluster ON watchlist_clusters(cluster_id);
+
+            CREATE TABLE IF NOT EXISTS watchlist_ia_experiment_events (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                variant TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                previous_tab TEXT,
+                current_tab TEXT NOT NULL,
+                transitions INTEGER NOT NULL DEFAULT 0,
+                visited_tabs_json TEXT NOT NULL,
+                first_seen_at TEXT,
+                last_seen_at TEXT,
+                elapsed_ms INTEGER,
+                reached_target INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_watchlist_ia_events_user_variant_created
+                ON watchlist_ia_experiment_events(user_id, variant, created_at);
+            CREATE INDEX IF NOT EXISTS idx_watchlist_ia_events_user_session_created
+                ON watchlist_ia_experiment_events(user_id, session_id, created_at);
+
+            CREATE TABLE IF NOT EXISTS watchlist_onboarding_events (
+                id INTEGER PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                event_at TEXT NOT NULL,
+                details_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_watchlist_onboarding_user_event_created
+                ON watchlist_onboarding_events(user_id, event_type, created_at);
+            CREATE INDEX IF NOT EXISTS idx_watchlist_onboarding_user_session_eventat
+                ON watchlist_onboarding_events(user_id, session_id, event_at);
+
+            CREATE TABLE IF NOT EXISTS feed_websub_subscriptions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL,
+                source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                hub_url TEXT NOT NULL,
+                topic_url TEXT NOT NULL,
+                callback_token TEXT NOT NULL UNIQUE,
+                secret TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'pending',
+                lease_seconds INTEGER,
+                verified_at TEXT,
+                expires_at TEXT,
+                last_push_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_websub_source ON feed_websub_subscriptions(source_id);
+            CREATE INDEX IF NOT EXISTS idx_websub_state ON feed_websub_subscriptions(state);
+            CREATE INDEX IF NOT EXISTS idx_websub_expires ON feed_websub_subscriptions(expires_at);
+
+            CREATE TABLE IF NOT EXISTS deleted_sources (
+                user_id TEXT NOT NULL,
+                source_id INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                deleted_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, source_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_deleted_sources_expires ON deleted_sources(expires_at);
+
+            CREATE TABLE IF NOT EXISTS deleted_jobs (
+                user_id TEXT NOT NULL,
+                job_id INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                deleted_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, job_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
+            """
+
 
 _WATCHLIST_RETIREMENT_RLS_DDL = """
     ALTER TABLE watchlist_schedule_retirements ENABLE ROW LEVEL SECURITY;
@@ -819,6 +1552,45 @@ class WatchlistsDatabase:
         rows = backend.execute("SELECT DISTINCT user_id FROM watchlist_schedule_retirements ORDER BY user_id").rows
         return [str(row["user_id"]) for row in rows]
 
+    @staticmethod
+    def list_shared_orphaned_schedule_owners(backend: DatabaseBackend) -> list[str]:
+        if not backend.table_exists("scrape_jobs"):
+            return []
+        rows = backend.execute(
+            """SELECT DISTINCT user_id FROM scrape_jobs
+               WHERE active = 1
+                 AND schedule_expr IS NOT NULL
+                 AND TRIM(schedule_expr) <> ''
+                 AND (wf_schedule_id IS NULL OR TRIM(wf_schedule_id) = '')
+                 AND name NOT LIKE ?
+               ORDER BY user_id""",
+            (_SYSTEM_JOB_NAME_PATTERN,),
+        ).rows
+        return [str(row["user_id"]) for row in rows]
+
+    @classmethod
+    @contextlib.contextmanager
+    def open_existing_store(
+        cls,
+        user_id: int,
+        *,
+        shared_backend: DatabaseBackend | None,
+        required_table: str,
+    ) -> Generator[WatchlistsDatabase | None, None, None]:
+        if shared_backend is not None:
+            if not shared_backend.table_exists(required_table):
+                yield None
+                return
+            yield cls._borrow_backend(str(user_id), shared_backend)
+            return
+        path = DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.MEDIA_DB_NAME
+        config = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path))
+        with SQLiteBackend.open_existing(config) as backend:
+            if backend is None or not backend.table_exists(required_table):
+                yield None
+            else:
+                yield cls._borrow_backend(str(user_id), backend)
+
     @classmethod
     @contextlib.contextmanager
     def open_retirement_store(
@@ -827,13 +1599,12 @@ class WatchlistsDatabase:
         if shared_backend is not None:
             yield cls._borrow_backend(str(user_id), shared_backend)
             return
-        path = DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.MEDIA_DB_NAME
-        config = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path))
-        with SQLiteBackend.open_existing(config) as backend:
-            if backend is None or not backend.table_exists("watchlist_schedule_retirements"):
-                yield None
-            else:
-                yield cls._borrow_backend(str(user_id), backend)
+        with cls.open_existing_store(
+            user_id,
+            shared_backend=None,
+            required_table="watchlist_schedule_retirements",
+        ) as db:
+            yield db
 
     @property
     def backend(self) -> DatabaseBackend:
@@ -1040,713 +1811,8 @@ class WatchlistsDatabase:
     def ensure_schema(self) -> None:
         backend = self.backend
         postgres = backend.backend_type == BackendType.POSTGRESQL
-        if postgres:
-            ddl = """
-            CREATE TABLE IF NOT EXISTS sources (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                url TEXT NOT NULL,
-                source_type TEXT NOT NULL,
-                active INTEGER NOT NULL DEFAULT 1,
-                settings_json TEXT,
-                last_scraped_at TEXT,
-                etag TEXT,
-                last_modified TEXT,
-                defer_until TEXT,
-                status TEXT,
-                consec_not_modified INTEGER NOT NULL DEFAULT 0,
-                consec_errors INTEGER NOT NULL DEFAULT 0,
-                last_success_at TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_sources_user ON sources(user_id);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_sources_user_url ON sources(user_id, url);
-
-            CREATE TABLE IF NOT EXISTS watchlists (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                description TEXT,
-                objective TEXT,
-                domain TEXT NOT NULL DEFAULT 'general',
-                status TEXT NOT NULL DEFAULT 'active',
-                priority TEXT NOT NULL DEFAULT 'medium',
-                tags_json TEXT,
-                archived_at TEXT,
-                deleted_at TEXT,
-                restore_expires_at TEXT,
-                paused_job_ids_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_watchlists_user_status ON watchlists(user_id, status);
-            CREATE INDEX IF NOT EXISTS idx_watchlists_user_deleted ON watchlists(user_id, deleted_at);
-
-            CREATE TABLE IF NOT EXISTS watchlist_sources (
-                watchlist_id BIGINT NOT NULL,
-                source_id BIGINT NOT NULL,
-                created_at TEXT NOT NULL,
-                UNIQUE (watchlist_id, source_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_watchlist_sources_watchlist ON watchlist_sources(watchlist_id);
-            CREATE INDEX IF NOT EXISTS idx_watchlist_sources_source ON watchlist_sources(source_id);
-
-            CREATE TABLE IF NOT EXISTS groups (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                description TEXT,
-                parent_group_id BIGINT
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_groups_user_name ON groups(user_id, name);
-
-            CREATE TABLE IF NOT EXISTS source_groups (
-                source_id BIGINT NOT NULL,
-                group_id BIGINT NOT NULL,
-                UNIQUE (source_id, group_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS tags (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                UNIQUE (user_id, name)
-            );
-            CREATE TABLE IF NOT EXISTS source_tags (
-                source_id BIGINT NOT NULL,
-                tag_id BIGINT NOT NULL,
-                UNIQUE (source_id, tag_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS scrape_jobs (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                description TEXT,
-                scope_json TEXT,
-                schedule_expr TEXT,
-                active INTEGER NOT NULL DEFAULT 1,
-                max_concurrency INTEGER,
-                per_host_delay_ms INTEGER,
-                retry_policy_json TEXT,
-                output_prefs_json TEXT,
-                job_filters_json TEXT,
-                schedule_timezone TEXT,
-                watchlist_id BIGINT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                last_run_at TEXT,
-                next_run_at TEXT,
-                wf_schedule_id TEXT,
-                collections_feed_binding_json TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_jobs_user ON scrape_jobs(user_id);
-
-            CREATE TABLE IF NOT EXISTS watchlist_schedule_retirements (
-                user_id TEXT NOT NULL,
-                job_id BIGINT NOT NULL,
-                schedule_id TEXT NOT NULL,
-                PRIMARY KEY (user_id, job_id, schedule_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS scrape_runs (
-                id BIGSERIAL PRIMARY KEY,
-                job_id BIGINT NOT NULL,
-                status TEXT NOT NULL,
-                started_at TEXT,
-                finished_at TEXT,
-                stats_json TEXT,
-                error_msg TEXT,
-                log_path TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_runs_job ON scrape_runs(job_id);
-
-            CREATE TABLE IF NOT EXISTS watchlist_briefing_occurrences (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                job_id BIGINT NOT NULL,
-                run_id BIGINT NOT NULL,
-                occurrence_key TEXT NOT NULL,
-                contract_json TEXT NOT NULL,
-                stages_json TEXT NOT NULL,
-                artifact_status TEXT NOT NULL,
-                delivery_status TEXT NOT NULL,
-                output_id BIGINT,
-                audio_task_id TEXT,
-                delivery_task_id TEXT,
-                selected_count INTEGER NOT NULL DEFAULT 0,
-                omitted_count INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                UNIQUE (user_id, occurrence_key)
-            );
-            CREATE INDEX IF NOT EXISTS idx_briefing_occurrences_user_job
-                ON watchlist_briefing_occurrences(user_id, job_id);
-            CREATE INDEX IF NOT EXISTS idx_briefing_occurrences_run
-                ON watchlist_briefing_occurrences(run_id);
-
-            CREATE TABLE IF NOT EXISTS watchlist_briefing_attempts (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                occurrence_id BIGINT NOT NULL,
-                artifact_version INTEGER NOT NULL,
-                adapter TEXT NOT NULL,
-                attempt INTEGER NOT NULL,
-                state TEXT NOT NULL,
-                requested_stage TEXT,
-                scheduler_task_id TEXT,
-                request_id TEXT,
-                workflow_run_id TEXT,
-                artifact_id TEXT,
-                code TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                UNIQUE (user_id, occurrence_id, artifact_version, adapter, attempt)
-            );
-            CREATE INDEX IF NOT EXISTS idx_briefing_attempts_latest
-                ON watchlist_briefing_attempts(user_id, occurrence_id, artifact_version, adapter, attempt);
-
-            CREATE TABLE IF NOT EXISTS scrape_run_items (
-                run_id BIGINT NOT NULL,
-                media_id BIGINT NOT NULL,
-                source_id BIGINT,
-                UNIQUE (run_id, media_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS source_seen_items (
-                source_id BIGINT NOT NULL,
-                item_key TEXT NOT NULL,
-                etag TEXT,
-                last_modified TEXT,
-                first_seen_at TEXT NOT NULL,
-                last_seen_at TEXT NOT NULL,
-                UNIQUE (source_id, item_key)
-            );
-
-            CREATE TABLE IF NOT EXISTS scraped_items (
-                id BIGSERIAL PRIMARY KEY,
-                run_id BIGINT NOT NULL,
-                job_id BIGINT NOT NULL,
-                source_id BIGINT NOT NULL,
-                media_id BIGINT,
-                media_uuid TEXT,
-                url TEXT,
-                title TEXT,
-                summary TEXT,
-                content TEXT,
-                published_at TEXT,
-                tags_json TEXT,
-                status TEXT NOT NULL,
-                reviewed INTEGER NOT NULL DEFAULT 0,
-                queued_for_briefing INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_run ON scraped_items(run_id);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_job ON scraped_items(job_id);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_source_url ON scraped_items(source_id, SUBSTR(url, 1, 500));
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_status ON scraped_items(status);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_reviewed ON scraped_items(reviewed);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_created ON scraped_items(created_at);
-
-            CREATE TABLE IF NOT EXISTS watchlist_content_alert_rules (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                watchlist_id BIGINT NOT NULL,
-                name TEXT NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                rule_kind TEXT NOT NULL,
-                match_mode TEXT NOT NULL DEFAULT 'contains',
-                pattern TEXT NOT NULL,
-                classification TEXT,
-                descriptor TEXT,
-                entity_type TEXT,
-                source_constraints_json TEXT,
-                severity TEXT NOT NULL DEFAULT 'medium',
-                metadata_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_content_alert_rules_user_watchlist_enabled
-                ON watchlist_content_alert_rules(user_id, watchlist_id, enabled);
-            CREATE INDEX IF NOT EXISTS idx_content_alert_rules_user_watchlist_kind
-                ON watchlist_content_alert_rules(user_id, watchlist_id, rule_kind);
-
-            CREATE TABLE IF NOT EXISTS watchlist_content_alerts (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                watchlist_id BIGINT NOT NULL,
-                rule_id BIGINT NOT NULL,
-                item_id BIGINT NOT NULL,
-                run_id BIGINT NOT NULL,
-                job_id BIGINT NOT NULL,
-                source_id BIGINT NOT NULL,
-                severity TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'unread',
-                title TEXT,
-                snippet TEXT,
-                matched_text TEXT,
-                evidence_json TEXT,
-                dedupe_key TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                read_at TEXT,
-                dismissed_at TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_content_alerts_user_watchlist_status_created
-                ON watchlist_content_alerts(user_id, watchlist_id, status, created_at);
-            CREATE INDEX IF NOT EXISTS idx_content_alerts_user_watchlist_rule
-                ON watchlist_content_alerts(user_id, watchlist_id, rule_id);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_content_alerts_dedupe_key
-                ON watchlist_content_alerts(dedupe_key);
-
-            CREATE TABLE IF NOT EXISTS watchlist_item_saved_views (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                watchlist_id BIGINT NOT NULL,
-                name TEXT NOT NULL,
-                filters_json TEXT NOT NULL,
-                sort TEXT NOT NULL DEFAULT 'created_desc',
-                is_default INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_item_saved_views_user_watchlist
-                ON watchlist_item_saved_views(user_id, watchlist_id);
-
-            CREATE TABLE IF NOT EXISTS watchlist_output_presets (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                description TEXT,
-                output_prefs_json TEXT NOT NULL,
-                is_default INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_output_presets_user_updated
-                ON watchlist_output_presets(user_id, updated_at DESC);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_output_presets_user_name
-                ON watchlist_output_presets(user_id, LOWER(name));
-
-            CREATE TABLE IF NOT EXISTS watchlist_clusters (
-                job_id BIGINT NOT NULL,
-                cluster_id BIGINT NOT NULL,
-                created_at TEXT NOT NULL,
-                UNIQUE (job_id, cluster_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_watchlist_clusters_job ON watchlist_clusters(job_id);
-            CREATE INDEX IF NOT EXISTS idx_watchlist_clusters_cluster ON watchlist_clusters(cluster_id);
-
-            CREATE TABLE IF NOT EXISTS watchlist_ia_experiment_events (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                variant TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                previous_tab TEXT,
-                current_tab TEXT NOT NULL,
-                transitions INTEGER NOT NULL DEFAULT 0,
-                visited_tabs_json TEXT NOT NULL,
-                first_seen_at TEXT,
-                last_seen_at TEXT,
-                elapsed_ms INTEGER,
-                reached_target INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_watchlist_ia_events_user_variant_created
-                ON watchlist_ia_experiment_events(user_id, variant, created_at);
-            CREATE INDEX IF NOT EXISTS idx_watchlist_ia_events_user_session_created
-                ON watchlist_ia_experiment_events(user_id, session_id, created_at);
-
-            CREATE TABLE IF NOT EXISTS watchlist_onboarding_events (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                event_type TEXT NOT NULL,
-                event_at TEXT NOT NULL,
-                details_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_watchlist_onboarding_user_event_created
-                ON watchlist_onboarding_events(user_id, event_type, created_at);
-            CREATE INDEX IF NOT EXISTS idx_watchlist_onboarding_user_session_eventat
-                ON watchlist_onboarding_events(user_id, session_id, event_at);
-
-            CREATE TABLE IF NOT EXISTS feed_websub_subscriptions (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                source_id BIGINT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-                hub_url TEXT NOT NULL,
-                topic_url TEXT NOT NULL,
-                callback_token TEXT NOT NULL UNIQUE,
-                secret TEXT NOT NULL,
-                state TEXT NOT NULL DEFAULT 'pending',
-                lease_seconds INTEGER,
-                verified_at TEXT,
-                expires_at TEXT,
-                last_push_at TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_websub_source ON feed_websub_subscriptions(source_id);
-            CREATE INDEX IF NOT EXISTS idx_websub_state ON feed_websub_subscriptions(state);
-            CREATE INDEX IF NOT EXISTS idx_websub_expires ON feed_websub_subscriptions(expires_at);
-            """
-        else:
-            ddl = """
-            CREATE TABLE IF NOT EXISTS sources (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                url TEXT NOT NULL,
-                source_type TEXT NOT NULL,
-                active INTEGER NOT NULL DEFAULT 1,
-                settings_json TEXT,
-                last_scraped_at TEXT,
-                etag TEXT,
-                last_modified TEXT,
-                defer_until TEXT,
-                status TEXT,
-                consec_not_modified INTEGER NOT NULL DEFAULT 0,
-                consec_errors INTEGER NOT NULL DEFAULT 0,
-                last_success_at TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_sources_user ON sources(user_id);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_sources_user_url ON sources(user_id, url);
-
-            CREATE TABLE IF NOT EXISTS watchlists (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                description TEXT,
-                objective TEXT,
-                domain TEXT NOT NULL DEFAULT 'general',
-                status TEXT NOT NULL DEFAULT 'active',
-                priority TEXT NOT NULL DEFAULT 'medium',
-                tags_json TEXT,
-                archived_at TEXT,
-                deleted_at TEXT,
-                restore_expires_at TEXT,
-                paused_job_ids_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_watchlists_user_status ON watchlists(user_id, status);
-            CREATE INDEX IF NOT EXISTS idx_watchlists_user_deleted ON watchlists(user_id, deleted_at);
-
-            CREATE TABLE IF NOT EXISTS watchlist_sources (
-                watchlist_id INTEGER NOT NULL,
-                source_id INTEGER NOT NULL,
-                created_at TEXT NOT NULL,
-                UNIQUE (watchlist_id, source_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_watchlist_sources_watchlist ON watchlist_sources(watchlist_id);
-            CREATE INDEX IF NOT EXISTS idx_watchlist_sources_source ON watchlist_sources(source_id);
-
-            CREATE TABLE IF NOT EXISTS groups (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                description TEXT,
-                parent_group_id INTEGER
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_groups_user_name ON groups(user_id, name);
-
-            CREATE TABLE IF NOT EXISTS source_groups (
-                source_id INTEGER NOT NULL,
-                group_id INTEGER NOT NULL,
-                UNIQUE (source_id, group_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS tags (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                UNIQUE (user_id, name)
-            );
-            CREATE TABLE IF NOT EXISTS source_tags (
-                source_id INTEGER NOT NULL,
-                tag_id INTEGER NOT NULL,
-                UNIQUE (source_id, tag_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS scrape_jobs (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                description TEXT,
-                scope_json TEXT,
-                schedule_expr TEXT,
-                active INTEGER NOT NULL DEFAULT 1,
-                max_concurrency INTEGER,
-                per_host_delay_ms INTEGER,
-                retry_policy_json TEXT,
-                output_prefs_json TEXT,
-                job_filters_json TEXT,
-                schedule_timezone TEXT,
-                watchlist_id INTEGER,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                last_run_at TEXT,
-                next_run_at TEXT,
-                wf_schedule_id TEXT,
-                collections_feed_binding_json TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_jobs_user ON scrape_jobs(user_id);
-
-            CREATE TABLE IF NOT EXISTS watchlist_schedule_retirements (
-                user_id TEXT NOT NULL,
-                job_id INTEGER NOT NULL,
-                schedule_id TEXT NOT NULL,
-                PRIMARY KEY (user_id, job_id, schedule_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS scrape_runs (
-                id INTEGER PRIMARY KEY,
-                job_id INTEGER NOT NULL,
-                status TEXT NOT NULL,
-                started_at TEXT,
-                finished_at TEXT,
-                stats_json TEXT,
-                error_msg TEXT,
-                log_path TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_runs_job ON scrape_runs(job_id);
-
-            CREATE TABLE IF NOT EXISTS watchlist_briefing_occurrences (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                job_id INTEGER NOT NULL,
-                run_id INTEGER NOT NULL,
-                occurrence_key TEXT NOT NULL,
-                contract_json TEXT NOT NULL,
-                stages_json TEXT NOT NULL,
-                artifact_status TEXT NOT NULL,
-                delivery_status TEXT NOT NULL,
-                output_id INTEGER,
-                audio_task_id TEXT,
-                delivery_task_id TEXT,
-                selected_count INTEGER NOT NULL DEFAULT 0,
-                omitted_count INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                UNIQUE (user_id, occurrence_key)
-            );
-            CREATE INDEX IF NOT EXISTS idx_briefing_occurrences_user_job
-                ON watchlist_briefing_occurrences(user_id, job_id);
-            CREATE INDEX IF NOT EXISTS idx_briefing_occurrences_run
-                ON watchlist_briefing_occurrences(run_id);
-
-            CREATE TABLE IF NOT EXISTS watchlist_briefing_attempts (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                occurrence_id INTEGER NOT NULL,
-                artifact_version INTEGER NOT NULL,
-                adapter TEXT NOT NULL,
-                attempt INTEGER NOT NULL,
-                state TEXT NOT NULL,
-                requested_stage TEXT,
-                scheduler_task_id TEXT,
-                request_id TEXT,
-                workflow_run_id TEXT,
-                artifact_id TEXT,
-                code TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                UNIQUE (user_id, occurrence_id, artifact_version, adapter, attempt)
-            );
-            CREATE INDEX IF NOT EXISTS idx_briefing_attempts_latest
-                ON watchlist_briefing_attempts(user_id, occurrence_id, artifact_version, adapter, attempt);
-
-            CREATE TABLE IF NOT EXISTS scrape_run_items (
-                run_id INTEGER NOT NULL,
-                media_id INTEGER NOT NULL,
-                source_id INTEGER,
-                UNIQUE (run_id, media_id)
-            );
-
-            -- Track per-source seen RSS/Atom items for deduplication
-            CREATE TABLE IF NOT EXISTS source_seen_items (
-                source_id INTEGER NOT NULL,
-                item_key TEXT NOT NULL,
-                etag TEXT,
-                last_modified TEXT,
-                first_seen_at TEXT NOT NULL,
-                last_seen_at TEXT NOT NULL,
-                UNIQUE (source_id, item_key)
-            );
-
-            CREATE TABLE IF NOT EXISTS scraped_items (
-                id INTEGER PRIMARY KEY,
-                run_id INTEGER NOT NULL,
-                job_id INTEGER NOT NULL,
-                source_id INTEGER NOT NULL,
-                media_id INTEGER,
-                media_uuid TEXT,
-                url TEXT,
-                title TEXT,
-                summary TEXT,
-                content TEXT,
-                published_at TEXT,
-                tags_json TEXT,
-                status TEXT NOT NULL,
-                reviewed INTEGER NOT NULL DEFAULT 0,
-                queued_for_briefing INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_run ON scraped_items(run_id);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_job ON scraped_items(job_id);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_source_url ON scraped_items(source_id, SUBSTR(url, 1, 500));
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_status ON scraped_items(status);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_reviewed ON scraped_items(reviewed);
-            CREATE INDEX IF NOT EXISTS idx_scraped_items_created ON scraped_items(created_at);
-
-            CREATE TABLE IF NOT EXISTS watchlist_content_alert_rules (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                watchlist_id INTEGER NOT NULL,
-                name TEXT NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                rule_kind TEXT NOT NULL,
-                match_mode TEXT NOT NULL DEFAULT 'contains',
-                pattern TEXT NOT NULL,
-                classification TEXT,
-                descriptor TEXT,
-                entity_type TEXT,
-                source_constraints_json TEXT,
-                severity TEXT NOT NULL DEFAULT 'medium',
-                metadata_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_content_alert_rules_user_watchlist_enabled
-                ON watchlist_content_alert_rules(user_id, watchlist_id, enabled);
-            CREATE INDEX IF NOT EXISTS idx_content_alert_rules_user_watchlist_kind
-                ON watchlist_content_alert_rules(user_id, watchlist_id, rule_kind);
-
-            CREATE TABLE IF NOT EXISTS watchlist_content_alerts (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                watchlist_id INTEGER NOT NULL,
-                rule_id INTEGER NOT NULL,
-                item_id INTEGER NOT NULL,
-                run_id INTEGER NOT NULL,
-                job_id INTEGER NOT NULL,
-                source_id INTEGER NOT NULL,
-                severity TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'unread',
-                title TEXT,
-                snippet TEXT,
-                matched_text TEXT,
-                evidence_json TEXT,
-                dedupe_key TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                read_at TEXT,
-                dismissed_at TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_content_alerts_user_watchlist_status_created
-                ON watchlist_content_alerts(user_id, watchlist_id, status, created_at);
-            CREATE INDEX IF NOT EXISTS idx_content_alerts_user_watchlist_rule
-                ON watchlist_content_alerts(user_id, watchlist_id, rule_id);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_content_alerts_dedupe_key
-                ON watchlist_content_alerts(dedupe_key);
-
-            CREATE TABLE IF NOT EXISTS watchlist_item_saved_views (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                watchlist_id INTEGER NOT NULL,
-                name TEXT NOT NULL,
-                filters_json TEXT NOT NULL,
-                sort TEXT NOT NULL DEFAULT 'created_desc',
-                is_default INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_item_saved_views_user_watchlist
-                ON watchlist_item_saved_views(user_id, watchlist_id);
-
-            CREATE TABLE IF NOT EXISTS watchlist_output_presets (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                description TEXT,
-                output_prefs_json TEXT NOT NULL,
-                is_default INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_output_presets_user_updated
-                ON watchlist_output_presets(user_id, updated_at DESC);
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_output_presets_user_name
-                ON watchlist_output_presets(user_id, LOWER(name));
-
-            CREATE TABLE IF NOT EXISTS watchlist_clusters (
-                job_id INTEGER NOT NULL,
-                cluster_id INTEGER NOT NULL,
-                created_at TEXT NOT NULL,
-                UNIQUE (job_id, cluster_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_watchlist_clusters_job ON watchlist_clusters(job_id);
-            CREATE INDEX IF NOT EXISTS idx_watchlist_clusters_cluster ON watchlist_clusters(cluster_id);
-
-            CREATE TABLE IF NOT EXISTS watchlist_ia_experiment_events (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                variant TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                previous_tab TEXT,
-                current_tab TEXT NOT NULL,
-                transitions INTEGER NOT NULL DEFAULT 0,
-                visited_tabs_json TEXT NOT NULL,
-                first_seen_at TEXT,
-                last_seen_at TEXT,
-                elapsed_ms INTEGER,
-                reached_target INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_watchlist_ia_events_user_variant_created
-                ON watchlist_ia_experiment_events(user_id, variant, created_at);
-            CREATE INDEX IF NOT EXISTS idx_watchlist_ia_events_user_session_created
-                ON watchlist_ia_experiment_events(user_id, session_id, created_at);
-
-            CREATE TABLE IF NOT EXISTS watchlist_onboarding_events (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                event_type TEXT NOT NULL,
-                event_at TEXT NOT NULL,
-                details_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_watchlist_onboarding_user_event_created
-                ON watchlist_onboarding_events(user_id, event_type, created_at);
-            CREATE INDEX IF NOT EXISTS idx_watchlist_onboarding_user_session_eventat
-                ON watchlist_onboarding_events(user_id, session_id, event_at);
-
-            CREATE TABLE IF NOT EXISTS feed_websub_subscriptions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id TEXT NOT NULL,
-                source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-                hub_url TEXT NOT NULL,
-                topic_url TEXT NOT NULL,
-                callback_token TEXT NOT NULL UNIQUE,
-                secret TEXT NOT NULL,
-                state TEXT NOT NULL DEFAULT 'pending',
-                lease_seconds INTEGER,
-                verified_at TEXT,
-                expires_at TEXT,
-                last_push_at TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_websub_source ON feed_websub_subscriptions(source_id);
-            CREATE INDEX IF NOT EXISTS idx_websub_state ON feed_websub_subscriptions(state);
-            CREATE INDEX IF NOT EXISTS idx_websub_expires ON feed_websub_subscriptions(expires_at);
-            """
-        ddl += _WATCHLIST_DELETED_ROWS_DDL.format(id_type="BIGINT" if postgres else "INTEGER")
-        backend.create_tables(ddl + _WATCHLIST_RETIREMENT_RLS_DDL if postgres else ddl)
+        ddl = _POSTGRES_SCHEMA_DDL + _WATCHLIST_RETIREMENT_RLS_DDL if postgres else _SQLITE_SCHEMA_DDL
+        backend.create_tables(ddl)
         self._ensure_legacy_columns()
 
     def _ensure_postgres_feed_predicate_function(self) -> None:
@@ -1839,6 +1905,17 @@ class WatchlistsDatabase:
                     "ALTER TABLE scraped_items ADD COLUMN queued_for_briefing INTEGER NOT NULL DEFAULT 0",
                     (),
                 )
+        if not _col_exists("scraped_items", "deleted_at"):
+            with contextlib.suppress(*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+                self.backend.execute("ALTER TABLE scraped_items ADD COLUMN deleted_at TEXT", ())
+        if not _col_exists("scraped_items", "restore_expires_at"):
+            with contextlib.suppress(*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+                self.backend.execute("ALTER TABLE scraped_items ADD COLUMN restore_expires_at TEXT", ())
+        with contextlib.suppress(*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+            self.backend.execute(
+                "CREATE INDEX IF NOT EXISTS idx_scraped_items_deleted ON scraped_items(deleted_at, restore_expires_at)",
+                (),
+            )
         if not _col_exists("watchlists", "paused_job_ids_json"):
             with contextlib.suppress(*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
                 self.backend.execute(
@@ -1919,6 +1996,17 @@ class WatchlistsDatabase:
             self.backend.execute(
                 "DELETE FROM deleted_jobs WHERE user_id = ? AND expires_at <= ?",
                 (self.user_id, now),
+            )
+        with contextlib.suppress(*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+            self.backend.execute(
+                """
+                DELETE FROM scraped_items
+                WHERE deleted_at IS NOT NULL
+                  AND restore_expires_at IS NOT NULL
+                  AND restore_expires_at <= ?
+                  AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)
+                """,
+                (now, self.user_id),
             )
 
     # ------------------------
@@ -2306,16 +2394,17 @@ class WatchlistsDatabase:
             return summaries
         placeholders = ",".join("?" for _ in ids)
         params = (self.user_id, *ids)
-        for sql in (
-            """
+        for sql_params, sql in (
+            (params, """
             SELECT sj.watchlist_id, COUNT(*) AS unread
             FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
             WHERE sj.user_id = ? AND sj.watchlist_id IN ({placeholders}) AND si.reviewed = 0
+              AND si.deleted_at IS NULL
               AND si.status <> 'filtered' AND NOT {repeated}
             GROUP BY sj.watchlist_id
-            """,
+            """),
             # Paused feeds are inactive but still need the user; other inactive feeds do not.
-            """
+            (params, """
             SELECT ws.watchlist_id, COUNT(*) AS feeds,
                    SUM(CASE WHEN SUBSTR(s.status, 1, 6) = 'paused'
                              OR (s.active = 1 AND (SUBSTR(s.status, 1, 5) = 'error'
@@ -2324,18 +2413,19 @@ class WatchlistsDatabase:
             FROM watchlist_sources ws JOIN sources s ON s.id = ws.source_id
             WHERE s.user_id = ? AND ws.watchlist_id IN ({placeholders})
             GROUP BY ws.watchlist_id
-            """,
-            """
+            """),
+            ((*params, _SYSTEM_JOB_NAME_PATTERN), """
             SELECT sj.watchlist_id, COUNT(*) AS monitors,
                    SUM(CASE WHEN sj.active = 1 AND LOWER(COALESCE(r.status, '')) IN ('failed', 'partial') THEN 1 ELSE 0 END) AS failing_monitors,
                    MIN(CASE WHEN sj.active = 1 THEN sj.next_run_at END) AS next_run_at
             FROM scrape_jobs sj
             LEFT JOIN scrape_runs r ON r.id = (SELECT MAX(latest.id) FROM scrape_runs latest WHERE latest.job_id = sj.id)
             WHERE sj.user_id = ? AND sj.watchlist_id IN ({placeholders})
+              AND sj.name NOT LIKE ?
             GROUP BY sj.watchlist_id
-            """,
+            """),
         ):
-            for row in self.backend.execute(sql.format(placeholders=placeholders, repeated=self._repeated_item_clause()), params).rows:  # nosec B608
+            for row in self.backend.execute(sql.format(placeholders=placeholders, repeated=self._repeated_item_clause()), sql_params).rows:  # nosec B608
                 values = dict(row)
                 summaries[int(values.pop("watchlist_id"))].update(
                     {key: value if key == "next_run_at" else int(value or 0) for key, value in values.items()}
@@ -2364,6 +2454,28 @@ class WatchlistsDatabase:
             if value is not None:
                 out.append(int(value))
         return out
+
+    def list_active_watchlist_source_ids(self, watchlist_id: int, *, limit: int = 201) -> list[int]:
+        """Return active source IDs linked to a watchlist, ordered newest first."""
+        if int(limit) <= 0:
+            return []
+        rows = self.backend.execute(
+            """
+            SELECT s.id
+            FROM watchlist_sources ws
+            JOIN sources s ON s.id = ws.source_id
+            JOIN watchlists w ON w.id = ws.watchlist_id
+            WHERE w.user_id = ?
+              AND w.deleted_at IS NULL
+              AND ws.watchlist_id = ?
+              AND s.user_id = ?
+              AND s.active = 1
+            ORDER BY s.created_at DESC, s.id DESC
+            LIMIT ?
+            """,
+            (self.user_id, int(watchlist_id), self.user_id, int(limit)),
+        ).rows
+        return [int(row["id"]) for row in rows if row.get("id") is not None]
 
     def ensure_default_watchlist(self) -> WatchlistRow:
         """Resolve the per-owner import destination even after it has been renamed."""
@@ -2796,11 +2908,12 @@ class WatchlistsDatabase:
         tag_names: list[str],
         group_ids: list[int],
         *,
+        watchlist_id: int | None = None,
         include_paused: bool = False,
     ) -> list[SourceRow]:
         """Select the ordered union once, then hydrate tags in bounded batches."""
         tags = dedupe_keywords(tag_names)
-        if not (source_ids or tags or group_ids):
+        if not (source_ids or tags or group_ids or watchlist_id is not None):
             return []
         # Bind each ID list once, independently of the driver's parameter limit.
         values = (
@@ -2830,6 +2943,17 @@ class WatchlistsDatabase:
                 )
             )
             params.extend((self.user_id, json.dumps(group_ids)))
+        if watchlist_id is not None:
+            branches.append(
+                " ".join(
+                    (
+                        "SELECT ws.source_id AS id, 3 AS priority FROM watchlist_sources ws",
+                        "JOIN watchlists w ON w.id = ws.watchlist_id",
+                        "WHERE w.user_id = ? AND w.deleted_at IS NULL AND ws.watchlist_id = ?",
+                    )
+                )
+            )
+            params.extend((self.user_id, int(watchlist_id)))
         # ADR-116 requires paused sources in run statistics, never in fetches.
         active = (
             "(s.active = 1 OR (s.active = 0 AND substr(s.status, 1, 6) = 'paused'))"
@@ -3775,9 +3899,14 @@ class WatchlistsDatabase:
         offset: int,
         watchlist_id: int | None = None,
         active: bool | None = None,
+        *,
+        include_system: bool = False,
     ) -> tuple[list[JobRow], int]:
         where = ["user_id = ?"]
         params: list[Any] = [self.user_id]
+        if not include_system:
+            where.append("name NOT LIKE ?")
+            params.append(_SYSTEM_JOB_NAME_PATTERN)
         if q:
             where.append("(name LIKE ? OR description LIKE ?)")
             like = f"%{q}%"
@@ -4098,6 +4227,25 @@ class WatchlistsDatabase:
             if not inserted.rowcount:
                 raise WatchlistJobIdentityConflictError("job_restore_identity_conflict")
             return self.get_job(job_id, connection=conn)
+
+    def list_orphaned_scheduled_jobs(self) -> list[JobRow]:
+        """Return active scheduled non-system jobs missing a workflow schedule link."""
+        rows = self.backend.execute(
+            """SELECT id, user_id, name, description, scope_json, schedule_expr, schedule_timezone, active,
+                      max_concurrency, per_host_delay_ms, retry_policy_json, output_prefs_json, job_filters_json,
+                      created_at, updated_at, last_run_at, next_run_at, wf_schedule_id, watchlist_id,
+                      collections_feed_binding_json
+               FROM scrape_jobs
+               WHERE user_id = ?
+                 AND active = 1
+                 AND schedule_expr IS NOT NULL
+                 AND TRIM(schedule_expr) <> ''
+                 AND (wf_schedule_id IS NULL OR TRIM(wf_schedule_id) = '')
+                 AND name NOT LIKE ?
+               ORDER BY id ASC""",
+            (self.user_id, _SYSTEM_JOB_NAME_PATTERN),
+        ).rows
+        return [JobRow(**r) for r in rows]
 
     # ---- Schedule/history helpers ----
     def set_job_schedule_id(
@@ -4576,8 +4724,8 @@ class WatchlistsDatabase:
         ]
 
         # 2. Jobs summary
-        job_where = ["user_id = ?"]
-        job_params: list[Any] = [self.user_id]
+        job_where = ["user_id = ?", "name NOT LIKE ?"]
+        job_params: list[Any] = [self.user_id, _SYSTEM_JOB_NAME_PATTERN]
         if wl_id is not None:
             job_where.append("watchlist_id = ?")
             job_params.append(wl_id)
@@ -4770,6 +4918,7 @@ class WatchlistsDatabase:
         # 5. Unread scraped items (excluding filtered and duplicate repeated items)
         item_where = [
             "sj.user_id = ?",
+            "si.deleted_at IS NULL",
             "si.reviewed = 0",
             "si.status <> 'filtered'",
             f"NOT {self._repeated_item_clause()}",
@@ -5469,7 +5618,7 @@ class WatchlistsDatabase:
             SELECT 1 FROM scraped_items other JOIN scrape_jobs oj ON oj.id = other.job_id
             WHERE other.source_id = si.source_id
               AND SUBSTR(other.url, 1, 500) = SUBSTR(si.url, 1, 500) AND other.url = si.url
-              AND other.id <> si.id AND oj.user_id = sj.user_id
+              AND other.id <> si.id AND other.deleted_at IS NULL AND oj.user_id = sj.user_id
               AND COALESCE(oj.watchlist_id, 0) = COALESCE(sj.watchlist_id, 0)
               AND ({newer} > {own} OR ({newer} = {own} AND other.id > si.id))
         )"""  # nosec B608
@@ -5486,6 +5635,7 @@ class WatchlistsDatabase:
                 FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
                 JOIN scrape_jobs own ON own.id = ?
                 WHERE si.source_id = ? AND SUBSTR(si.url, 1, 500) = SUBSTR(?, 1, 500) AND si.url = ?
+                  AND si.deleted_at IS NULL
                   AND sj.user_id = own.user_id AND COALESCE(sj.watchlist_id, 0) = COALESCE(own.watchlist_id, 0)
                 ORDER BY {rank} DESC, si.id DESC
                 LIMIT 1
@@ -5551,7 +5701,7 @@ class WatchlistsDatabase:
                    si.summary, si.content, si.published_at, si.tags_json, si.status, si.reviewed, si.queued_for_briefing, si.created_at
             FROM scraped_items si
             JOIN scrape_jobs sj ON sj.id = si.job_id
-            WHERE si.id = ? AND sj.user_id = ?
+            WHERE si.id = ? AND sj.user_id = ? AND si.deleted_at IS NULL
             """,
             (item_id, self.user_id),
         ).first
@@ -5730,6 +5880,26 @@ class WatchlistsDatabase:
             raise ValueError("saved_view_name_too_long")
         return value
 
+    @staticmethod
+    def _validate_older_than_days(value: Any) -> int:
+        if isinstance(value, bool):
+            raise ValueError("invalid_older_than_days")
+        if isinstance(value, float) and not value.is_integer():
+            raise ValueError("invalid_older_than_days")
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped or not re.fullmatch(r"-?\d+", stripped):
+                raise ValueError("invalid_older_than_days")
+            days = int(stripped)
+        else:
+            try:
+                days = int(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("invalid_older_than_days") from exc
+        if days < 1 or days > 3650:
+            raise ValueError("invalid_older_than_days")
+        return days
+
     def _normalize_item_filter_payload(
         self,
         filters: dict[str, Any] | None,
@@ -5751,7 +5921,9 @@ class WatchlistsDatabase:
                 normalized[key] = source_id
             elif key in {"run_id", "job_id", "group_id", "alert_rule_id"}:
                 normalized[key] = int(value)
-            elif key in {"reviewed", "queued_for_briefing", "has_alert"}:
+            elif key == "older_than_days":
+                normalized[key] = self._validate_older_than_days(value)
+            elif key in {"reviewed", "queued_for_briefing", "has_alert", "include_noise"}:
                 normalized[key] = bool(value)
             elif key == "alert_status":
                 normalized[key] = self._validate_content_alert_status(str(value))
@@ -6235,7 +6407,7 @@ class WatchlistsDatabase:
             WITH excluded AS (
                 SELECT si.id, si.created_at
                 FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
-                WHERE sj.user_id = ? AND si.run_id = ?
+                WHERE sj.user_id = ? AND si.run_id = ? AND si.deleted_at IS NULL
                   AND si.id NOT IN ({selected}) {status_filter}
             ), preview AS (
                 SELECT id, created_at FROM excluded ORDER BY created_at DESC, id DESC LIMIT ?
@@ -6274,11 +6446,12 @@ class WatchlistsDatabase:
         alert_rule_id: int | None = None,
         include_alert_summary: bool = False,
         include_noise: bool | None = None,
+        older_than_days: int | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[list[ScrapedItemRow], int]:
         sort_mode = self._validate_item_sort(sort)
-        where = ["sj.user_id = ?"]
+        where = ["sj.user_id = ?", "si.deleted_at IS NULL"]
         params: list[Any] = [self.user_id]
         if run_id is not None:
             where.append("si.run_id = ?")
@@ -6315,6 +6488,11 @@ class WatchlistsDatabase:
         if until:
             where.append("si.created_at <= ?")
             params.append(until)
+        if older_than_days is not None:
+            days = self._validate_older_than_days(older_than_days)
+            cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+            where.append(f"{_ITEM_PUBLISHED_SQL} <= ?")
+            params.append(cutoff_iso)
         if search:
             like = f"%{_escape_like_literal(str(search))}%"
             where.append(
@@ -7070,8 +7248,9 @@ class WatchlistsDatabase:
         queue_run_id: int | None = None,
         today_since: str | None = None,
         include_noise: bool | None = None,
-    ) -> dict[str, int]:
-        where = ["sj.user_id = ?"]
+    ) -> dict[str, Any]:
+        """Count matching items in total, plus ``by_source``: the part of ``all`` each source holds."""
+        where = ["sj.user_id = ?", "si.deleted_at IS NULL"]
         params: list[Any] = [self.user_id]
         if run_id is not None:
             where.append("si.run_id = ?")
@@ -7103,8 +7282,14 @@ class WatchlistsDatabase:
             where.append("si.created_at <= ?")
             params.append(until)
         if search:
-            like = f"%{search}%"
-            where.append("(si.title LIKE ? OR si.summary LIKE ? OR si.content LIKE ?)")
+            like = f"%{_escape_like_literal(str(search))}%"
+            where.append(
+                "("
+                "si.title LIKE ? ESCAPE '\\' OR "
+                "si.summary LIKE ? ESCAPE '\\' OR "
+                "si.content LIKE ? ESCAPE '\\'"
+                ")"
+            )
             params.extend([like, like, like])
         alert_filters_requested = alert_status is not None or alert_severity is not None or alert_rule_id is not None
         if has_alert is False and alert_filters_requested:
@@ -7128,9 +7313,10 @@ class WatchlistsDatabase:
         repeated_sql = self._repeated_item_clause() if counts_articles else "1 = 0"
         # Articles left out by filters are not waiting to be read, unless the caller asks for them.
         filtered_readable = 0 if counts_articles and not status else 1
-        row = self.backend.execute(
+        rows = self.backend.execute(
             f"""
             SELECT
+              source_id,
               COALESCE(SUM(listed), 0) AS all_count,
               COALESCE(SUM(CASE WHEN created_at >= ? THEN listed ELSE 0 END), 0) AS today_count,
               COALESCE(SUM(CASE WHEN created_at >= ? AND reviewed = 0 THEN readable ELSE 0 END), 0) AS today_unread_count,
@@ -7138,41 +7324,46 @@ class WatchlistsDatabase:
               COALESCE(SUM(CASE WHEN reviewed = 1 THEN listed ELSE 0 END), 0) AS reviewed_count,
               COALESCE(SUM(CASE WHEN queued_for_briefing = 1 AND run_id = COALESCE(?, run_id) THEN 1 ELSE 0 END), 0) AS queued_count
             FROM (
-              SELECT created_at, reviewed, queued_for_briefing, run_id, listed,
+              SELECT source_id, created_at, reviewed, queued_for_briefing, run_id, listed,
                      CASE WHEN status = 'filtered' THEN {filtered_readable} ELSE 1 END * listed AS readable
               FROM (
-                SELECT si.created_at, si.reviewed, si.queued_for_briefing, si.run_id, si.status,
+                SELECT si.source_id, si.created_at, si.reviewed, si.queued_for_briefing, si.run_id, si.status,
                        CASE WHEN {repeated_sql} THEN 0 ELSE 1 END AS listed
                 FROM scraped_items si
                 JOIN scrape_jobs sj ON sj.id = si.job_id
                 WHERE {where_sql}
               ) scoped
             ) counted
+            GROUP BY source_id
             """,  # nosec B608
             (today_cutoff, today_cutoff, queue_run_id, *params),
-        ).first
-        return {
-            "all": int((row or {}).get("all_count") or 0),
-            "today": int((row or {}).get("today_count") or 0),
-            "today_unread": int((row or {}).get("today_unread_count") or 0),
-            "unread": int((row or {}).get("unread_count") or 0),
-            "reviewed": int((row or {}).get("reviewed_count") or 0),
-            "queued": int((row or {}).get("queued_count") or 0),
+        ).rows
+        totals: dict[str, Any] = {
+            name: sum(int(row[f"{name}_count"]) for row in rows)
+            for name in ("all", "today", "today_unread", "unread", "reviewed", "queued")
         }
+        return {**totals, "by_source": {int(row["source_id"]): int(row["all_count"]) for row in rows}}
+
+    def _json_id_subquery(self) -> str:
+        """Return a SQL subquery selecting integer IDs from one JSON array parameter."""
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            return "SELECT CAST(value AS BIGINT) FROM jsonb_array_elements_text(CAST(? AS jsonb))"
+        return "SELECT CAST(value AS INTEGER) FROM json_each(?)"
 
     def get_items_by_ids(self, item_ids: list[int]) -> list[ScrapedItemRow]:
         if not item_ids:
             return []
-        placeholders = ",".join("?" for _ in item_ids)
+        unique_ids = list(dict.fromkeys(int(item_id) for item_id in item_ids))
+        id_subquery = self._json_id_subquery()
         rows = self.backend.execute(
-            """
+            f"""
             SELECT si.id, si.run_id, si.job_id, si.source_id, si.media_id, si.media_uuid, si.url, si.title,
                    si.summary, si.content, si.published_at, si.tags_json, si.status, si.reviewed, si.queued_for_briefing, si.created_at
             FROM scraped_items si
             JOIN scrape_jobs sj ON sj.id = si.job_id
-            WHERE si.id IN ({placeholders}) AND sj.user_id = ?
-            """.format_map(locals()),  # nosec B608
-            tuple(item_ids + [self.user_id]),
+            WHERE si.id IN ({id_subquery}) AND sj.user_id = ? AND si.deleted_at IS NULL
+            """,  # nosec B608 - fixed _json_id_subquery helper; IDs bound as single JSON parameter
+            (json.dumps(unique_ids), self.user_id),
         ).rows
         return [ScrapedItemRow(**r) for r in rows]
 
@@ -7180,19 +7371,307 @@ class WatchlistsDatabase:
         if not item_ids:
             return []
         unique_ids = list(dict.fromkeys(int(item_id) for item_id in item_ids))
-        placeholders = ",".join("?" for _ in unique_ids)
+        id_subquery = self._json_id_subquery()
         rows = self.backend.execute(
-            """
+            f"""
             SELECT si.id, si.run_id, si.job_id, si.source_id, si.media_id, si.media_uuid, si.url, si.title,
                    si.summary, si.content, si.published_at, si.tags_json, si.status, si.reviewed, si.queued_for_briefing, si.created_at
             FROM scraped_items si
             JOIN scrape_jobs sj ON sj.id = si.job_id
-            WHERE si.id IN ({placeholders}) AND sj.user_id = ? AND sj.watchlist_id = ?
-            """.format_map(locals()),  # nosec B608
-            tuple(unique_ids + [self.user_id, int(watchlist_id)]),
+            WHERE si.id IN ({id_subquery}) AND sj.user_id = ? AND sj.watchlist_id = ? AND si.deleted_at IS NULL
+            """,  # nosec B608 - fixed _json_id_subquery helper; IDs bound as single JSON parameter
+            (json.dumps(unique_ids), self.user_id, int(watchlist_id)),
         ).rows
         by_id = {int(row["id"]): ScrapedItemRow(**row) for row in rows}
         return [by_id[item_id] for item_id in unique_ids if item_id in by_id]
+
+    def _expand_sibling_item_ids(
+        self,
+        seed_ids: list[int],
+        *,
+        connection: Any | None = None,
+    ) -> tuple[dict[int, list[int]], set[int]]:
+        """Expand live seed items to live sibling rows sharing (source_id, url, watchlist_id, user_id).
+
+        Rows with NULL urls only match themselves. Also returns seed IDs where either the seed row
+        or any live sibling row has queued_for_briefing = 1.
+        """
+        unique_ids = list(dict.fromkeys(int(item_id) for item_id in seed_ids if int(item_id) > 0))
+        if not unique_ids:
+            return {}, set()
+        id_subquery = self._json_id_subquery()
+        # Use the 500-char URL prefix so both SQLite and PostgreSQL leverage idx_scraped_items_source_url.
+        rows = self.backend.execute(
+            f"""
+            WITH seeds AS (
+                SELECT seed.id, seed.source_id, seed.url, seed.queued_for_briefing,
+                       sj.user_id, COALESCE(sj.watchlist_id, 0) AS wl_id
+                FROM scraped_items seed
+                JOIN scrape_jobs sj ON sj.id = seed.job_id
+                WHERE seed.id IN ({id_subquery})
+                  AND sj.user_id = ?
+                  AND seed.deleted_at IS NULL
+            )
+            SELECT id AS seed_id, id AS sibling_id, queued_for_briefing AS sibling_queued
+            FROM seeds
+            UNION
+            SELECT s.id AS seed_id, sib.id AS sibling_id, sib.queued_for_briefing AS sibling_queued
+            FROM seeds s
+            JOIN scraped_items sib
+              ON sib.source_id = s.source_id
+             AND SUBSTR(sib.url, 1, 500) = SUBSTR(s.url, 1, 500)
+             AND sib.url = s.url
+            JOIN scrape_jobs oj ON oj.id = sib.job_id
+            WHERE s.url IS NOT NULL
+              AND sib.deleted_at IS NULL
+              AND sib.id <> s.id
+              AND oj.user_id = s.user_id
+              AND COALESCE(oj.watchlist_id, 0) = s.wl_id
+            ORDER BY seed_id ASC, sibling_id ASC
+            """,  # nosec B608 - fixed _json_id_subquery helper; seed IDs bound as single JSON parameter
+            (json.dumps(unique_ids), self.user_id),
+            connection=connection,
+        ).rows
+        siblings_by_seed: dict[int, list[int]] = {}
+        queued_seeds: set[int] = set()
+        for row in rows:
+            sid = int(row["seed_id"])
+            sib_id = int(row["sibling_id"])
+            siblings_by_seed.setdefault(sid, []).append(sib_id)
+            if int(row.get("sibling_queued") or 0):
+                queued_seeds.add(sid)
+        return siblings_by_seed, queued_seeds
+
+    def soft_delete_item(self, item_id: int, *, undo_window_seconds: int = 10) -> dict[str, Any]:
+        self._purge_expired_deleted_records()
+        target_id = int(item_id)
+        restore_window = max(1, int(undo_window_seconds))
+        now = _utcnow_iso()
+        expires_at = self._restore_expires_at(restore_window)
+        id_subquery = self._json_id_subquery()
+        with self.transaction() as conn:
+            row = self.backend.execute(
+                """
+                SELECT si.id
+                FROM scraped_items si
+                JOIN scrape_jobs sj ON sj.id = si.job_id
+                WHERE si.id = ? AND sj.user_id = ? AND si.deleted_at IS NULL
+                """,
+                (target_id, self.user_id),
+                connection=conn,
+            ).first
+            if not row:
+                raise KeyError("item_not_found")
+            siblings_by_seed, _ = self._expand_sibling_item_ids([target_id], connection=conn)
+            deleted_ids = sorted(set(siblings_by_seed.get(target_id, [target_id])))
+            self.backend.execute(
+                f"""
+                UPDATE scraped_items
+                SET deleted_at = ?, restore_expires_at = ?
+                WHERE id IN ({id_subquery})
+                  AND deleted_at IS NULL
+                  AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)
+                """,  # nosec B608 - fixed _json_id_subquery helper; IDs bound as single JSON parameter
+                (now, expires_at, json.dumps(deleted_ids), self.user_id),
+                connection=conn,
+            )
+        return {
+            "item_id": target_id,
+            "deleted_ids": deleted_ids,
+            "deleted_count": len(deleted_ids),
+            "restore_window_seconds": restore_window,
+            "restore_expires_at": expires_at,
+        }
+
+    def batch_delete_items(
+        self,
+        *,
+        watchlist_id: int,
+        item_ids: list[int] | None = None,
+        scope: dict[str, Any] | None = None,
+        exclude_queued: bool = True,
+        dry_run: bool = False,
+        limit: int = 5000,
+        undo_window_seconds: int = 10,
+    ) -> dict[str, Any]:
+        self._purge_expired_deleted_records()
+        self.get_watchlist(int(watchlist_id))
+        if not item_ids and scope is None:
+            raise ValueError("batch_delete_scope_required")
+        if item_ids and scope is not None:
+            raise ValueError("batch_delete_scope_ambiguous")
+        capped_limit = max(1, int(limit))
+        capped = False
+
+        # Resolve candidate rows before opening any write transaction so SQLite does not self-lock.
+        if item_ids is not None:
+            unique_ids = list(dict.fromkeys(int(item_id) for item_id in item_ids))
+            process_ids = unique_ids[:capped_limit]
+            capped = len(unique_ids) > capped_limit
+            rows = self._get_watchlist_items_by_ids(
+                watchlist_id=int(watchlist_id),
+                item_ids=process_ids,
+            )
+        else:
+            clean_scope = self._normalize_item_filter_payload(
+                scope,
+                watchlist_id=int(watchlist_id),
+                allow_smart_filter=False,
+            )
+            rows, _ = self.list_items(
+                run_id=clean_scope.get("run_id"),
+                job_id=clean_scope.get("job_id"),
+                source_id=clean_scope.get("source_id"),
+                group_id=clean_scope.get("group_id"),
+                status=clean_scope.get("status"),
+                reviewed=clean_scope.get("reviewed"),
+                queued_for_briefing=clean_scope.get("queued_for_briefing"),
+                search=clean_scope.get("search") or clean_scope.get("q"),
+                since=clean_scope.get("since"),
+                until=clean_scope.get("until"),
+                watchlist_id=int(watchlist_id),
+                has_alert=clean_scope.get("has_alert"),
+                alert_status=clean_scope.get("alert_status"),
+                alert_severity=clean_scope.get("alert_severity"),
+                alert_rule_id=clean_scope.get("alert_rule_id"),
+                include_noise=clean_scope.get("include_noise"),
+                older_than_days=clean_scope.get("older_than_days"),
+                limit=capped_limit + 1,
+                offset=0,
+            )
+            capped = len(rows) > capped_limit
+            rows = rows[:capped_limit]
+
+        seed_ids = [int(row.id) for row in rows]
+        if dry_run:
+            siblings_by_seed, queued_seeds = self._expand_sibling_item_ids(seed_ids)
+            live_seed_ids = [sid for sid in seed_ids if sid in siblings_by_seed]
+            if exclude_queued:
+                skipped_queued_count = sum(1 for sid in live_seed_ids if sid in queued_seeds)
+                deletable = len(live_seed_ids) - skipped_queued_count
+            else:
+                skipped_queued_count = 0
+                deletable = len(live_seed_ids)
+            return {
+                "dry_run": True,
+                "matched": len(live_seed_ids),
+                "deletable": deletable,
+                "deleted_count": 0,
+                "skipped_queued_count": skipped_queued_count,
+                "deleted_ids": [],
+                "capped": capped,
+                "limit": capped_limit,
+                "restore_window_seconds": None,
+                "restore_expires_at": None,
+            }
+
+        id_subquery = self._json_id_subquery()
+        restore_window = max(1, int(undo_window_seconds))
+        with self.transaction() as conn:
+            siblings_by_seed, queued_seeds = self._expand_sibling_item_ids(seed_ids, connection=conn)
+            live_seed_ids = [sid for sid in seed_ids if sid in siblings_by_seed]
+            if exclude_queued:
+                skipped_queued_count = sum(1 for sid in live_seed_ids if sid in queued_seeds)
+                eligible_seed_ids = [sid for sid in live_seed_ids if sid not in queued_seeds]
+            else:
+                skipped_queued_count = 0
+                eligible_seed_ids = list(live_seed_ids)
+            expanded_ids = sorted(
+                {sib_id for sid in eligible_seed_ids for sib_id in siblings_by_seed.get(sid, [sid])}
+            )
+            if not expanded_ids:
+                return {
+                    "dry_run": False,
+                    "matched": len(live_seed_ids),
+                    "deletable": 0,
+                    "deleted_count": 0,
+                    "skipped_queued_count": skipped_queued_count,
+                    "deleted_ids": [],
+                    "capped": capped,
+                    "limit": capped_limit,
+                    "restore_window_seconds": None,
+                    "restore_expires_at": None,
+                }
+            now = _utcnow_iso()
+            expires_at = self._restore_expires_at(restore_window)
+            self.backend.execute(
+                f"""
+                UPDATE scraped_items
+                SET deleted_at = ?, restore_expires_at = ?
+                WHERE id IN ({id_subquery})
+                  AND deleted_at IS NULL
+                  AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)
+                """,  # nosec B608 - fixed _json_id_subquery helper; IDs bound as single JSON parameter
+                (now, expires_at, json.dumps(expanded_ids), self.user_id),
+                connection=conn,
+            )
+        return {
+            "dry_run": False,
+            "matched": len(live_seed_ids),
+            "deletable": len(eligible_seed_ids),
+            "deleted_count": len(expanded_ids),
+            "skipped_queued_count": skipped_queued_count,
+            "deleted_ids": expanded_ids,
+            "capped": capped,
+            "limit": capped_limit,
+            "restore_window_seconds": restore_window,
+            "restore_expires_at": expires_at,
+        }
+
+    def restore_deleted_items(self, item_ids: list[int]) -> dict[str, Any]:
+        positive_ids = list(dict.fromkeys(int(item_id) for item_id in (item_ids or []) if int(item_id) > 0))
+        if not positive_ids:
+            return {
+                "restored_count": 0,
+                "restored_ids": [],
+                "expired_ids": [],
+                "unknown_ids": [],
+            }
+        id_subquery = self._json_id_subquery()
+        restored_ids: list[int] = []
+        expired_ids: list[int] = []
+        unknown_ids: list[int] = []
+        with self.transaction() as conn:
+            rows = self.backend.execute(
+                f"""
+                SELECT si.id, si.deleted_at, si.restore_expires_at
+                FROM scraped_items si
+                JOIN scrape_jobs sj ON sj.id = si.job_id
+                WHERE si.id IN ({id_subquery}) AND sj.user_id = ?
+                """,  # nosec B608 - fixed _json_id_subquery helper; IDs bound as single JSON parameter
+                (json.dumps(positive_ids), self.user_id),
+                connection=conn,
+            ).rows
+            now_dt = datetime.now(timezone.utc)
+            by_id = {int(row["id"]): row for row in rows}
+            for item_id in positive_ids:
+                row = by_id.get(item_id)
+                if row is None or not row.get("deleted_at"):
+                    unknown_ids.append(item_id)
+                    continue
+                expires_at = _parse_iso_timestamp_utc(row.get("restore_expires_at"))
+                if expires_at is None or expires_at <= now_dt:
+                    expired_ids.append(item_id)
+                else:
+                    restored_ids.append(item_id)
+            if restored_ids:
+                self.backend.execute(
+                    f"""
+                    UPDATE scraped_items
+                    SET deleted_at = NULL, restore_expires_at = NULL
+                    WHERE id IN ({id_subquery})
+                      AND deleted_at IS NOT NULL
+                      AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)
+                    """,  # nosec B608 - fixed _json_id_subquery helper; IDs bound as single JSON parameter
+                    (json.dumps(restored_ids), self.user_id),
+                    connection=conn,
+                )
+        return {
+            "restored_count": len(restored_ids),
+            "restored_ids": restored_ids,
+            "expired_ids": expired_ids,
+            "unknown_ids": unknown_ids,
+        }
 
     @staticmethod
     def _item_patch_changes(
@@ -7264,6 +7743,8 @@ class WatchlistsDatabase:
                 alert_status=clean_scope.get("alert_status"),
                 alert_severity=clean_scope.get("alert_severity"),
                 alert_rule_id=clean_scope.get("alert_rule_id"),
+                include_noise=clean_scope.get("include_noise"),
+                older_than_days=clean_scope.get("older_than_days"),
                 limit=capped_limit + 1,
                 offset=0,
             )
@@ -7329,8 +7810,8 @@ class WatchlistsDatabase:
         params.extend([item_id, self.user_id])
         self.backend.execute(
             (
-                f"UPDATE scraped_items SET {', '.join(fields)} "  # nosec B608
-                "WHERE id = ? AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)"
+                f"UPDATE scraped_items SET {', '.join(fields)} "  # nosec B608 - fixed allowlisted column assignments
+                "WHERE id = ? AND deleted_at IS NULL AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)"
             ),
             tuple(params),
         )

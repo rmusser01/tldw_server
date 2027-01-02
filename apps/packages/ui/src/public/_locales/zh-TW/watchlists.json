@@ -1217,6 +1217,9 @@
   "overview_allClear_manual": {
     "message": "未發現問題。目前沒有已排程的監視器。"
   },
+  "overview_allClear_healthy": {
+    "message": "所有訂閱來源和監視器都正常。"
+  },
   "overview_stats_feedProblems": {
     "message": "{{count}} 個有問題"
   },
@@ -1331,6 +1334,27 @@
   "alerts_filters_allFeeds": {
     "message": "所有訂閱來源"
   },
+  "alerts_filters_searchRules": {
+    "message": "搜尋規則"
+  },
+  "alerts_filters_ruleSeverity": {
+    "message": "依嚴重程度篩選規則"
+  },
+  "alerts_filters_ruleKind": {
+    "message": "依類型篩選規則"
+  },
+  "alerts_filters_allKinds": {
+    "message": "所有類型"
+  },
+  "alerts_filters_ruleState": {
+    "message": "依狀態篩選規則"
+  },
+  "alerts_filters_allStates": {
+    "message": "所有狀態"
+  },
+  "alerts_filters_showingFeedsOfTotal": {
+    "message": "篩選清單中顯示 {{shown}} 個訂閱來源，共 {{total}} 個。"
+  },
   "alerts_emptyInboxNoRules": {
     "message": "當有更新符合您的某項規則時，提醒會顯示在這裡。"
   },
@@ -1339,6 +1363,171 @@
   },
   "alerts_totalItems_other": {
     "message": "{{total}} 則提醒"
+  },
+  "alerts_ruleKinds_keyword": {
+    "message": "關鍵字"
+  },
+  "alerts_ruleKinds_descriptor": {
+    "message": "描述詞"
+  },
+  "alerts_ruleKinds_classification": {
+    "message": "分類"
+  },
+  "alerts_ruleKinds_entity": {
+    "message": "實體"
+  },
+  "alerts_ruleKinds_regex": {
+    "message": "規則運算式"
+  },
+  "alerts_ruleKinds_phrase": {
+    "message": "詞組"
+  },
+  "alerts_ruleGuidance_keywordPlaceholder": {
+    "message": "例如：供應鏈攻擊"
+  },
+  "alerts_ruleGuidance_keywordHelper": {
+    "message": "比對更新標題、摘要或內文中的純文字字詞或詞組。"
+  },
+  "alerts_ruleGuidance_descriptorPlaceholder": {
+    "message": "例如：已遭實際利用"
+  },
+  "alerts_ruleGuidance_descriptorHelper": {
+    "message": "比對從文章中擷取的威脅或事件描述詞組。"
+  },
+  "alerts_ruleGuidance_classificationPlaceholder": {
+    "message": "例如：勒索軟體、零時差漏洞"
+  },
+  "alerts_ruleGuidance_classificationHelper": {
+    "message": "比對文章的分類或類別標籤。"
+  },
+  "alerts_ruleGuidance_entityPlaceholder": {
+    "message": "例如：OpenSSL、APT29"
+  },
+  "alerts_ruleGuidance_entityHelper": {
+    "message": "比對組織、產品、威脅行為者或人物的名稱。"
+  },
+  "alerts_ruleGuidance_iocPlaceholder": {
+    "message": "例如：198.51.100.42 或 evil.example"
+  },
+  "alerts_ruleGuidance_iocHelper": {
+    "message": "比對 IP、網域、雜湊值或 URL 等入侵指標。"
+  },
+  "alerts_ruleGuidance_cvePlaceholder": {
+    "message": "例如：CVE-2026-12345"
+  },
+  "alerts_ruleGuidance_cveHelper": {
+    "message": "比對 CVE 弱點編號（完全相符或開頭相符）。"
+  },
+  "alerts_ruleGuidance_regexPlaceholder": {
+    "message": "例如：CVE-202[56]-\\d{4,}"
+  },
+  "alerts_ruleGuidance_regexHelper": {
+    "message": "使用規則運算式比對（一律採用規則運算式比對方式）。"
+  },
+  "alerts_ruleGuidance_phrasePlaceholder": {
+    "message": "例如：供應鏈攻擊"
+  },
+  "alerts_matchModes_contains": {
+    "message": "包含"
+  },
+  "alerts_matchModes_exact": {
+    "message": "完全相符"
+  },
+  "alerts_matchModes_regex": {
+    "message": "規則運算式"
+  },
+  "alerts_severities_info": {
+    "message": "資訊"
+  },
+  "alerts_severities_low": {
+    "message": "低"
+  },
+  "alerts_severities_medium": {
+    "message": "中"
+  },
+  "alerts_severities_high": {
+    "message": "高"
+  },
+  "alerts_severities_critical": {
+    "message": "嚴重"
+  },
+  "alerts_statuses_unread": {
+    "message": "未讀"
+  },
+  "alerts_statuses_read": {
+    "message": "已讀"
+  },
+  "alerts_statuses_dismissed": {
+    "message": "已略過"
+  },
+  "alerts_statuses_all": {
+    "message": "全部"
+  },
+  "alerts_bulkEnableSuccess": {
+    "message": "已啟用 {{count}} 項規則。"
+  },
+  "alerts_bulkDisableSuccess": {
+    "message": "已停用 {{count}} 項規則。"
+  },
+  "alerts_bulkDismissSuccess": {
+    "message": "已略過 {{count}} 則提醒。"
+  },
+  "alerts_bulkMarkReadSuccess": {
+    "message": "已將 {{count}} 則提醒標為已讀。"
+  },
+  "alerts_subViewAria": {
+    "message": "提醒檢視"
+  },
+  "alerts_subViews_inbox": {
+    "message": "提醒收件匣"
+  },
+  "alerts_subViews_rules": {
+    "message": "提醒規則（{{count}}）"
+  },
+  "alerts_subViews_topics": {
+    "message": "追蹤主題"
+  },
+  "alerts_filteredByItem": {
+    "message": "已依項目 #{{id}} 篩選"
+  },
+  "alerts_clearItemFilter": {
+    "message": "清除項目篩選"
+  },
+  "alerts_filteredByRule": {
+    "message": "已依規則 #{{id}} 篩選"
+  },
+  "alerts_clearRuleFilter": {
+    "message": "清除規則篩選"
+  },
+  "alerts_bulkSelectedCount": {
+    "message": "已選取 {{count}} 則"
+  },
+  "alerts_selectPage": {
+    "message": "選取本頁"
+  },
+  "alerts_selectAlertAria": {
+    "message": "選取提醒：{{title}}"
+  },
+  "alerts_enabled": {
+    "message": "已啟用"
+  },
+  "alerts_selectAllRules": {
+    "message": "選取規則"
+  },
+  "alerts_emptyFilteredRules": {
+    "message": "沒有符合這些篩選條件的規則。"
+  },
+  "alerts_selectRuleAria": {
+    "message": "選取規則：{{name}}"
+  },
+  "alerts_toggleRuleAria": {
+    "message": "切換規則啟用狀態：{{name}}"
+  },
+  "alerts_editRuleAria": {
+    "message": "編輯規則：{{name}}"
+  },
+  "alerts_deleteRuleAria": {
+    "message": "刪除規則：{{name}}"
   },
   "healthBar_showAllViewsTooltip": {
     "message": "讓每個檢視都有自己的分頁"
@@ -1610,6 +1799,12 @@
   "runs_attention_stalled": {
     "message": "{{count}} 次停滯。"
   },
+  "runs_attention_showFailedPartial": {
+    "message": "顯示失敗和部分完成的執行"
+  },
+  "runs_attention_showActive": {
+    "message": "顯示進行中的執行"
+  },
   "runs_statusLabels_partial": {
     "message": "部分完成"
   },
@@ -1727,6 +1922,9 @@
   "runs_sources_editAria": {
     "message": "編輯訂閱來源：{{name}}"
   },
+  "runs_sources_resumed": {
+    "message": "已恢復"
+  },
   "runs_totalItems_one": {
     "message": "{{total}} 次執行"
   },
@@ -1765,6 +1963,15 @@
   },
   "items_filters_summary": {
     "message": "摘要"
+  },
+  "items_filters_duplicate": {
+    "message": "重複"
+  },
+  "items_filters_ignored": {
+    "message": "已忽略"
+  },
+  "items_filters_duplicates": {
+    "message": "重複"
   },
   "items_unknownSource": {
     "message": "未知的訂閱來源"
@@ -1900,6 +2107,12 @@
   },
   "items_stories_heading": {
     "message": "{{count}} 個訂閱來源報導了同一新聞事件"
+  },
+  "items_stories_articleCount": {
+    "message": "{{count}} 篇文章"
+  },
+  "items_stories_markStoryRead": {
+    "message": "將新聞事件標為已讀"
   },
   "reports_builder_includeExcluded": {
     "message": "列出未納入的內容"
@@ -2081,11 +2294,29 @@
   "settings_clusters_columns_subscribed": {
     "message": "已納入"
   },
+  "settings_clusters_columns_topic": {
+    "message": "追蹤主題"
+  },
+  "settings_clusters_trackedTopicsTitle": {
+    "message": "追蹤主題"
+  },
+  "settings_clusters_movedHint": {
+    "message": "請在「提醒 → 追蹤主題」中管理各監視器的追蹤主題訂閱。"
+  },
+  "settings_clusters_openInAlerts": {
+    "message": "在「提醒」中開啟追蹤主題"
+  },
+  "settings_clusters_showingMonitorsOfTotal": {
+    "message": "顯示 {{shown}} 個監視器，共 {{total}} 個。"
+  },
+  "settings_notificationsLink": {
+    "message": "通知偏好設定"
+  },
   "documentTitle": {
     "message": "{{name}} | 監視清單"
   },
   "subViews_collect": {
-    "message": "訂閱來源和監視器"
+    "message": "組態和狀態"
   },
   "subViews_review": {
     "message": "更新和活動"
@@ -2143,6 +2374,18 @@
   },
   "audioProvider_description": {
     "message": "在此伺服器設定好可用的語音供應商之前，音訊產生會失敗。文字簡報不受影響。"
+  },
+  "audioProvider_noVoicesDescription": {
+    "message": "可以連線到語音服務，但尚未設定用於音訊簡報的聲音。文字簡報不受影響。"
+  },
+  "audioProvider_noVoicesTitle": {
+    "message": "語音服務沒有可用的聲音"
+  },
+  "audioProvider_unknownDescription": {
+    "message": "如果此伺服器未設定語音供應商，音訊簡報可能會失敗。文字簡報不受影響。"
+  },
+  "audioProvider_unknownTitle": {
+    "message": "無法驗證語音供應商的狀態"
   },
   "items_batch_scope_selected": {
     "message": "所選更新"
@@ -2322,7 +2565,7 @@
     "message": "概覽"
   },
   "mobileNav_collectGroup": {
-    "message": "收集"
+    "message": "組態和狀態"
   },
   "mobileNav_reviewGroup": {
     "message": "檢閱"
@@ -3074,6 +3317,9 @@
   "errors_next_generic": {
     "message": "請重試該請求。如果問題持續，請檢查伺服器診斷資訊。"
   },
+  "errors_next_publishedTemplateReadOnly": {
+    "message": "已發布的預設範本為唯讀。請使用「另存為副本」建立可編輯的範本。"
+  },
   "commandPalette_open": {
     "message": "指令面板"
   },
@@ -3245,6 +3491,9 @@
   "alerts_validation_saveFailed": {
     "message": "儲存內容提醒規則失敗"
   },
+  "alerts_validation_invalidRegex": {
+    "message": "規則運算式無效：{{reason}}"
+  },
   "alerts_form_name": {
     "message": "規則名稱"
   },
@@ -3262,6 +3511,27 @@
   },
   "alerts_form_sourceTagsPlaceholder": {
     "message": "安全公告, cti"
+  },
+  "alerts_form_namePlaceholder": {
+    "message": "例如：嚴重 CVE 監控"
+  },
+  "alerts_form_testSampleLabel": {
+    "message": "以範例文字測試比對模式"
+  },
+  "alerts_form_testSamplePlaceholder": {
+    "message": "貼上範例標題或片段，預覽比對結果..."
+  },
+  "alerts_form_invalidRegexBadge": {
+    "message": "規則運算式無效"
+  },
+  "alerts_form_sampleMatched": {
+    "message": "相符內容：{{match}}"
+  },
+  "alerts_form_sampleNoMatch": {
+    "message": "沒有相符項目"
+  },
+  "alerts_form_advancedOptions": {
+    "message": "進階選項：範圍、測試和生命週期"
   },
   "alerts_filters_status": {
     "message": "提醒狀態"
@@ -3289,6 +3559,21 @@
   },
   "alerts_actions_dismiss": {
     "message": "略過"
+  },
+  "alerts_actions_markAllRead": {
+    "message": "全部標為已讀"
+  },
+  "alerts_actions_markSelectedRead": {
+    "message": "將所選標為已讀"
+  },
+  "alerts_actions_dismissSelected": {
+    "message": "略過所選"
+  },
+  "alerts_actions_enableSelected": {
+    "message": "啟用所選"
+  },
+  "alerts_actions_disableSelected": {
+    "message": "停用所選"
   },
   "alerts_ids_item": {
     "message": "項目 #{{id}}"
@@ -3445,6 +3730,12 @@
   },
   "help_topics_claimClusters_description": {
     "message": "訂閱說法群集，不必手動加上標籤即可追蹤同一說法在各訂閱來源中的演變。"
+  },
+  "help_topics_clusters_description": {
+    "message": "訂閱說法群集，不必手動加上標籤即可追蹤同一說法在各訂閱來源中的演變。"
+  },
+  "help_shortLabel": {
+    "message": "指南"
   },
   "sources_title": {
     "message": "訂閱來源"
@@ -4967,6 +5258,9 @@
   "items_sort_unreadFirst": {
     "message": "未讀優先"
   },
+  "items_sort_alertSeverity": {
+    "message": "提醒嚴重程度"
+  },
   "items_empty": {
     "message": "找不到更新"
   },
@@ -5147,11 +5441,44 @@
   "items_shortcuts_help": {
     "message": "開啟此快速鍵說明面板。"
   },
+  "items_shortcuts_toggleQueue": {
+    "message": "為所選更新加上星號，或將其加入/移出簡報佇列。"
+  },
+  "items_shortcuts_chat": {
+    "message": "開啟聊天，討論所選更新。"
+  },
+  "items_shortcuts_focusSearch": {
+    "message": "移至更新搜尋框。"
+  },
+  "items_shortcuts_toggleSelect": {
+    "message": "切換所選更新的核取方塊。"
+  },
+  "items_shortcuts_markPageRead": {
+    "message": "將本頁所有可見的更新標為已讀。"
+  },
+  "items_shortcuts_readerHelpHint": {
+    "message": "閱讀器鍵盤快速鍵"
+  },
+  "items_shortcuts_readerHintStrip": {
+    "message": "快速鍵：j/k 導覽，m 切換已讀狀態，s 加上星號/加入佇列，c 聊天，/ 搜尋，o 開啟原文，Delete 刪除更新。"
+  },
   "items_live_selectionChanged": {
     "message": "已選取來自 {{source}} 的 {{title}}（{{state}}）。"
   },
   "items_live_selectionCleared": {
     "message": "未選取更新。"
+  },
+  "items_live_markedReviewed": {
+    "message": "已將「{{title}}」標為已讀。"
+  },
+  "items_live_markedUnreviewed": {
+    "message": "已將「{{title}}」標為未讀。"
+  },
+  "items_live_queuedForReport": {
+    "message": "已將「{{title}}」加入報告佇列。"
+  },
+  "items_live_removedFromReport": {
+    "message": "已從報告佇列移除「{{title}}」。"
   },
   "items_alertSummary_openAlerts": {
     "message": "開啟提醒"
@@ -5294,6 +5621,12 @@
   "reports_evidence_columns_link": {
     "message": "連結"
   },
+  "reports_evidence_errorFallback": {
+    "message": "無法載入證據快照。"
+  },
+  "reports_evidence_openInUpdates": {
+    "message": "在「更新」中開啟"
+  },
   "outputs_title": {
     "message": "報告"
   },
@@ -5375,6 +5708,9 @@
   "outputs_live_deliveryChangedMultiple": {
     "message": "{{count}} 份報告的傳送狀態已更新。"
   },
+  "outputs_live_deleted": {
+    "message": "已刪除「{{title}}」。"
+  },
   "outputs_deliveryOverflowTitle": {
     "message": "其他傳送狀態"
   },
@@ -5398,6 +5734,9 @@
   },
   "outputs_deliveryStatus_stored": {
     "message": "已儲存"
+  },
+  "outputs_deliveryStatus_issues": {
+    "message": "有問題"
   },
   "outputs_audioStatus_completed": {
     "message": "已完成"
@@ -5759,6 +6098,9 @@
   "templates_columns_actions": {
     "message": "動作"
   },
+  "templates_columns_usedBy": {
+    "message": "使用此範本的監視器"
+  },
   "templates_fields_name": {
     "message": "範本名稱"
   },
@@ -5834,6 +6176,21 @@
   "templates_preview_liveEmpty": {
     "message": "尚無預覽內容。範本將在片刻後算繪。"
   },
+  "templates_preview_sampleDataOption": {
+    "message": "範例簡報資料（內建）"
+  },
+  "templates_preview_sampleNote": {
+    "message": "即時預覽正在本機以內建的範例簡報資料算繪。"
+  },
+  "templates_preview_useSampleData": {
+    "message": "以範例資料預覽"
+  },
+  "templates_preview_runAria": {
+    "message": "用於預覽的執行或範例資料"
+  },
+  "templates_preview_runLabel": {
+    "message": "監視器"
+  },
   "templates_docs_tab": {
     "message": "變數"
   },
@@ -5902,6 +6259,9 @@
   },
   "items_savedViews_importPartialError_other": {
     "message": "{{count}} 個已儲存的檢視無法匯入，可以重試。"
+  },
+  "items_savedViews_nameAria": {
+    "message": "已儲存檢視的名稱"
   },
   "items_alertSummary_total_one": {
     "message": "{{count}} 個相符項目"
@@ -6053,6 +6413,24 @@
   "reports_builder_excludedCount_other": {
     "message": "{{count}} 則未排入佇列的更新"
   },
+  "reports_builder_queueLoadError": {
+    "message": "無法載入這次執行在佇列中的更新。"
+  },
+  "reports_builder_requireReviewed": {
+    "message": "僅限已讀更新"
+  },
+  "reports_builder_allowWeakEvidence": {
+    "message": "允許證據薄弱的來源"
+  },
+  "reports_builder_queueErrorTitle": {
+    "message": "載入佇列中的更新失敗"
+  },
+  "reports_builder_selectedOfTotal": {
+    "message": "已選取 {{selected}} / {{total}}"
+  },
+  "reports_builder_queueUnavailable": {
+    "message": "無法使用佇列中的更新"
+  },
   "jobs_scope_summary_feedCount_one": {
     "message": "{{count}} 個訂閱來源"
   },
@@ -6176,6 +6554,12 @@
   "containers_updated": {
     "message": "已更新監視清單"
   },
+  "containers_showingOfTotal": {
+    "message": "顯示 {{shown}} 個監視清單，共 {{total}} 個。可輸入文字篩選，或切換頁面。"
+  },
+  "containers_morePagesHint": {
+    "message": "本頁顯示 {{shown}} 個監視清單。可使用分頁控制項瀏覽更多。"
+  },
   "emptyState_activity_title": {
     "message": "尚無活動"
   },
@@ -6193,6 +6577,9 @@
   },
   "errors_operation_apply": {
     "message": "套用"
+  },
+  "errors_operation_validate": {
+    "message": "驗證"
   },
   "filters_addPreset": {
     "message": "新增預設"
@@ -6260,6 +6647,30 @@
   "items_batch_watchlistRequired": {
     "message": "請先選擇一個監視清單。"
   },
+  "items_batch_completedUnreadScoped": {
+    "message": "已將{{scope}}標為未讀（共 {{count}} 則）。"
+  },
+  "items_batch_undone": {
+    "message": "動作已復原。"
+  },
+  "items_batch_undoError": {
+    "message": "復原批次動作失敗。"
+  },
+  "items_batch_noSelectedUnread": {
+    "message": "請選取一則或多則已讀更新以標為未讀。"
+  },
+  "items_batch_confirmSelectedUnreadTitle": {
+    "message": "要將所選更新標為未讀嗎？"
+  },
+  "items_batch_queuedSelected": {
+    "message": "已將所選的 {{count}} 則更新加入簡報佇列。"
+  },
+  "items_batch_markSelectedUnread": {
+    "message": "將所選標為未讀"
+  },
+  "items_batch_queueSelected": {
+    "message": "加入報告佇列"
+  },
   "items_chatAbout": {
     "message": "就此更新聊天"
   },
@@ -6295,6 +6706,57 @@
   },
   "items_sourceCapHint": {
     "message": "僅顯示前 {{limit}} 個訂閱來源。請使用「訂閱來源」分頁的篩選器縮小訂閱來源清單。"
+  },
+  "items_savedToReadingList": {
+    "message": "已儲存到閱讀清單。"
+  },
+  "items_openCollections": {
+    "message": "開啟收藏"
+  },
+  "items_saveToReadingListError": {
+    "message": "儲存到閱讀清單失敗。"
+  },
+  "items_unstarItem": {
+    "message": "移除星號/移出簡報佇列（s）"
+  },
+  "items_starItem": {
+    "message": "加入報告佇列（s）"
+  },
+  "items_starred": {
+    "message": "已加星號"
+  },
+  "items_star": {
+    "message": "加上星號"
+  },
+  "items_saveToReadingListHint": {
+    "message": "儲存到閱讀清單"
+  },
+  "items_savedToReadingListButton": {
+    "message": "已儲存"
+  },
+  "items_saveToReadingList": {
+    "message": "儲存到閱讀清單"
+  },
+  "items_operatorLinks": {
+    "message": "監視器、執行和報告連結"
+  },
+  "items_groups": {
+    "message": "群組"
+  },
+  "items_allGroups": {
+    "message": "所有群組"
+  },
+  "items_showPipelineFilters": {
+    "message": "顯示處理狀態篩選器"
+  },
+  "items_bulkToolsToggle": {
+    "message": "批次動作"
+  },
+  "items_previousUpdate": {
+    "message": "上一則更新"
+  },
+  "items_nextUpdate": {
+    "message": "下一則更新"
   },
   "jobs_clone": {
     "message": "複製"
@@ -6605,6 +7067,39 @@
   "outputs_chatAbout": {
     "message": "就此聊天"
   },
+  "outputs_chatLargeContentTitle": {
+    "message": "報告內容過大"
+  },
+  "outputs_chatLargeContentDescription": {
+    "message": "此報告包含 {{characters}} 個字元，可能會超出模型的上下文視窗。要繼續前往聊天嗎？"
+  },
+  "outputs_chatContinue": {
+    "message": "繼續前往聊天"
+  },
+  "outputs_stageRetryQueued": {
+    "message": "已開始重試：{{stage}}。"
+  },
+  "outputs_stageRetryError": {
+    "message": "重試階段失敗。"
+  },
+  "outputs_diagnosticsLabel": {
+    "message": "診斷"
+  },
+  "outputs_stageRecoveryLabel": {
+    "message": "階段復原"
+  },
+  "outputs_retryDeliveryAdapter": {
+    "message": "重試 {{adapter}} 傳送"
+  },
+  "outputs_pageIndicator": {
+    "message": "第 {{page}} 頁，共 {{total}} 頁"
+  },
+  "outputs_deliveryIssuesShowIssues": {
+    "message": "顯示問題"
+  },
+  "outputs_deliveryIssuesOpenActivity": {
+    "message": "開啟活動"
+  },
   "runs_detail_audioRetryError": {
     "message": "重試音訊失敗"
   },
@@ -6652,6 +7147,54 @@
   },
   "runs_detail_talliesExported": {
     "message": "已匯出統計 CSV"
+  },
+  "runs_detail_cancelledTitle": {
+    "message": "已由使用者取消"
+  },
+  "runs_detail_cancelledDescription": {
+    "message": "這次執行在完成前已停止。已收集的更新仍可使用。"
+  },
+  "runs_detail_briefingPipelineSubtitle": {
+    "message": "不必重新收集訂閱來源內容，即可個別檢查或重試報告、音訊和傳送階段。"
+  },
+  "runs_detail_briefingPipelineTitle": {
+    "message": "簡報處理階段"
+  },
+  "runs_detail_retryStageAction": {
+    "message": "重試：{{stage}}"
+  },
+  "runs_detail_stageRetryError": {
+    "message": "重試簡報階段失敗"
+  },
+  "runs_detail_stageRetrySkipped": {
+    "message": "未開始階段重試。"
+  },
+  "runs_detail_stageRetryStarted": {
+    "message": "已開始重試：{{stage}}。"
+  },
+  "runs_detail_stages_composeAudioScript": {
+    "message": "撰寫音訊指令碼"
+  },
+  "runs_detail_stages_deliverChatbook": {
+    "message": "Chatbook 傳送"
+  },
+  "runs_detail_stages_deliverEmail": {
+    "message": "電子郵件傳送"
+  },
+  "runs_detail_stages_generateAudio": {
+    "message": "產生音訊"
+  },
+  "runs_detail_stages_persistAudio": {
+    "message": "儲存音訊"
+  },
+  "runs_detail_stages_persistAudioScript": {
+    "message": "儲存音訊指令碼"
+  },
+  "runs_detail_stages_persistText": {
+    "message": "儲存報告"
+  },
+  "runs_detail_stages_renderText": {
+    "message": "產生報告"
   },
   "runs_exportCsv": {
     "message": "匯出 CSV"
@@ -6709,6 +7252,15 @@
   },
   "schedule_weekdayA11y": {
     "message": "星期"
+  },
+  "schedule_intervalUnitOption_hours": {
+    "message": "小時"
+  },
+  "schedule_intervalUnitOption_minutes": {
+    "message": "分鐘"
+  },
+  "schedule_unappliedWarning": {
+    "message": "cron 變更尚未套用，請按一下「套用」以更新排程。"
   },
   "setupRequired": {
     "message": "監視清單需要已連線的 tldw 伺服器來監控訂閱來源、執行排程監視器並儲存報告。"
@@ -6842,6 +7394,12 @@
   "sources_form_validationDiagnostics": {
     "message": "驗證診斷"
   },
+  "sources_form_autoDetectedRss": {
+    "message": "已根據 URL 自動偵測為 RSS/Atom 訂閱來源。"
+  },
+  "sources_form_autoDetectedSite": {
+    "message": "已根據 URL 自動偵測為網站。"
+  },
   "sources_importTooltip": {
     "message": "從 OPML 檔案匯入訂閱來源（標準 RSS 閱讀器匯出格式）"
   },
@@ -6923,6 +7481,9 @@
   "tabs_sourcesTooltip": {
     "message": "您要監控的 RSS 訂閱來源、網站或論壇"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "此監視清單的訂閱來源、監視器和執行活動"
+  },
   "templates_docs_snippets": {
     "message": "程式碼片段"
   },
@@ -6971,6 +7532,270 @@
   "templates_visual_tab": {
     "message": "視覺化"
   },
+  "templates_visual_generateFailed": {
+    "message": "區段草稿建立失敗"
+  },
+  "templates_visual_title": {
+    "message": "視覺化區塊編輯器"
+  },
+  "templates_visual_addBlock": {
+    "message": "新增{{label}}"
+  },
+  "templates_visual_addRawCode": {
+    "message": "新增原始程式碼"
+  },
+  "templates_visual_sectionGeneration": {
+    "message": "以執行資料建立的區段草稿（結果固定）"
+  },
+  "templates_visual_selectRunPlaceholder": {
+    "message": "選擇用於草擬區段的執行"
+  },
+  "templates_visual_emptyTitle": {
+    "message": "尚無視覺化區塊"
+  },
+  "templates_visual_emptyDescription": {
+    "message": "在上方新增區塊，開始建立此範本。"
+  },
+  "templates_visual_generateSection": {
+    "message": "依執行資料草擬區段"
+  },
+  "templates_visual_disabled": {
+    "message": "已停用"
+  },
+  "templates_visual_toggleBlock": {
+    "message": "啟用區塊：{{label}}"
+  },
+  "templates_visual_moveUp": {
+    "message": "上移區塊：{{label}}"
+  },
+  "templates_visual_moveDown": {
+    "message": "下移區塊：{{label}}"
+  },
+  "templates_visual_removeBlockAria": {
+    "message": "移除區塊：{{label}}"
+  },
+  "templates_visual_promptPlaceholder": {
+    "message": "此區段的內嵌提示詞"
+  },
+  "templates_visual_stylePlaceholder": {
+    "message": "風格提示"
+  },
+  "templates_visual_length_short": {
+    "message": "短"
+  },
+  "templates_visual_length_medium": {
+    "message": "中"
+  },
+  "templates_visual_length_long": {
+    "message": "長"
+  },
+  "templates_visual_sourcePlaceholder": {
+    "message": "區塊內容/Jinja 原始碼"
+  },
+  "templates_visual_generateDisabledHint": {
+    "message": "請在上方選擇一次已完成的執行，以根據該次執行的項目草擬此區段。"
+  },
+  "templates_visual_blocks_CtaFooterBlock": {
+    "message": "行動呼籲頁尾"
+  },
+  "templates_visual_blocks_FinalFlowCheckBlock": {
+    "message": "最終連貫性檢查"
+  },
+  "templates_visual_blocks_GroupSectionBlock": {
+    "message": "群組區段"
+  },
+  "templates_visual_blocks_HeaderBlock": {
+    "message": "頁首"
+  },
+  "templates_visual_blocks_IntroSummaryBlock": {
+    "message": "導言摘要"
+  },
+  "templates_visual_blocks_ItemLoopBlock": {
+    "message": "項目迴圈"
+  },
+  "templates_visual_blocks_RawCodeBlock": {
+    "message": "原始程式碼"
+  },
+  "templates_visual_lengthAria": {
+    "message": "{{label}}：長度"
+  },
+  "templates_visual_promptAria": {
+    "message": "{{label}}：提示詞"
+  },
+  "templates_visual_sourceAria": {
+    "message": "{{label}}：內容原始碼"
+  },
+  "templates_visual_styleAria": {
+    "message": "{{label}}：風格提示"
+  },
+  "templates_flowCheck_title": {
+    "message": "最終連貫性檢查"
+  },
+  "templates_flowCheck_suggestOnly": {
+    "message": "僅建議"
+  },
+  "templates_flowCheck_autoApply": {
+    "message": "自動套用"
+  },
+  "templates_flowCheck_issuesTitle": {
+    "message": "連貫性問題"
+  },
+  "templates_flowCheck_diffAria": {
+    "message": "範本連貫性檢查差異"
+  },
+  "templates_flowCheck_noDiffTitle": {
+    "message": "尚無差異"
+  },
+  "templates_flowCheck_noDiffDescription": {
+    "message": "執行連貫性檢查以產生建議。"
+  },
+  "templates_flowCheck_accept": {
+    "message": "接受"
+  },
+  "templates_flowCheck_reject": {
+    "message": "拒絕"
+  },
+  "templates_flowCheck_revert": {
+    "message": "還原"
+  },
+  "templates_flowCheck_sampleEmptySections": {
+    "message": "請至少新增一個區段，以便使用範例資料執行連貫性檢查。"
+  },
+  "templates_flowCheck_run": {
+    "message": "執行連貫性檢查"
+  },
+  "templates_flowCheck_selectCompletedRunTooltip": {
+    "message": "選擇一次已完成的執行以進行結構檢查"
+  },
+  "templates_hideReferencePanel": {
+    "message": "隱藏變數和程式碼片段"
+  },
+  "templates_showReferencePanel": {
+    "message": "顯示變數和程式碼片段"
+  },
+  "templates_formatLockedHint": {
+    "message": "建立後格式即鎖定，以維持範本鍵一致。"
+  },
+  "templates_snippets_searchPlaceholder": {
+    "message": "搜尋程式碼片段…"
+  },
+  "templates_snippets_empty": {
+    "message": "找不到相符的程式碼片段。"
+  },
+  "templates_snippets_categories_basic": {
+    "message": "基本"
+  },
+  "templates_snippets_categories_conditional": {
+    "message": "條件陳述式"
+  },
+  "templates_snippets_categories_groups": {
+    "message": "群組"
+  },
+  "templates_snippets_categories_summary": {
+    "message": "摘要"
+  },
+  "templates_insert": {
+    "message": "插入"
+  },
+  "templates_variables_searchPlaceholder": {
+    "message": "搜尋變數…"
+  },
+  "templates_variables_empty": {
+    "message": "找不到相符的變數。"
+  },
+  "templates_variables_categories_conditional": {
+    "message": "條件陳述式/摘要"
+  },
+  "templates_variables_categories_groups": {
+    "message": "群組"
+  },
+  "templates_variables_categories_item": {
+    "message": "項目（迴圈內）"
+  },
+  "templates_variables_categories_job": {
+    "message": "監視器"
+  },
+  "templates_variables_categories_run": {
+    "message": "執行"
+  },
+  "templates_variables_categories_top_level": {
+    "message": "頂層"
+  },
+  "templates_assignedSuccess": {
+    "message": "已將 {{template}} 指派給 {{monitor}}。"
+  },
+  "templates_assignError": {
+    "message": "將範本指派給監視器失敗。"
+  },
+  "templates_unused": {
+    "message": "未使用"
+  },
+  "templates_usedByMore": {
+    "message": "另有 {{count}} 個"
+  },
+  "templates_assignToMonitor": {
+    "message": "指派給監視器"
+  },
+  "templates_assignModalTitle": {
+    "message": "將範本指派給監視器"
+  },
+  "templates_assignAction": {
+    "message": "指派"
+  },
+  "templates_assignModalDescription": {
+    "message": "選擇一個監視器，使用「{{name}}」產生文字簡報。"
+  },
+  "templates_assignMonitorPlaceholder": {
+    "message": "選擇監視器"
+  },
+  "templates_context": {
+    "message": "範本"
+  },
+  "templates_readOnlyCannotDelete": {
+    "message": "已發布的預設範本為唯讀"
+  },
+  "templates_readOnlyDefaultBadge": {
+    "message": "唯讀預設範本，請另存為副本"
+  },
+  "templates_readOnlyDefaultDescription": {
+    "message": "已發布的預設範本無法直接覆寫。請儲存副本以自訂此範本。"
+  },
+  "templates_readOnlySaveError": {
+    "message": "已發布的預設範本為唯讀。按一下「另存為副本」，以新名稱儲存您的變更。"
+  },
+  "templates_saveAsCopy": {
+    "message": "另存為副本"
+  },
+  "templates_saveAsCopyNotice": {
+    "message": "正在另存為可編輯的新副本（{{name}}）。儲存前可自訂名稱。"
+  },
+  "templates_saveCopyAction": {
+    "message": "儲存副本"
+  },
+  "templates_validationContext": {
+    "message": "範本語法"
+  },
+  "templates_validationUnavailable": {
+    "message": "範本語法檢查無法連線到伺服器。"
+  },
+  "templates_validationUnavailableWarning": {
+    "message": "伺服器語法檢查無法使用，將繼續儲存。"
+  },
+  "templates_validationWarningTitle": {
+    "message": "無法驗證語法"
+  },
+  "templates_viewOrCopy": {
+    "message": "查看/另存為副本"
+  },
+  "templates_sharedWithCollectionsNotice": {
+    "message": "監視清單和收藏的輸出共用這些範本。"
+  },
+  "templates_assignCurrentTemplate": {
+    "message": "目前使用：{{current}}。指派後，監視器格式將更新為 {{format}}，並取消版本釘選。"
+  },
+  "templates_assignNoCurrentTemplate": {
+    "message": "目前使用預設簡報範本。指派後，格式將設為 {{format}}。"
+  },
   "jobs_outputLinkage_audioRequested": {
     "message": "目標 {{minutes}} 分鐘的 {{format}} 音訊"
   },
@@ -6982,6 +7807,9 @@
   },
   "runs_exported": {
     "message": "已匯出活動 CSV"
+  },
+  "runs_cancelConfirm": {
+    "message": "要取消這次執行嗎？"
   },
   "sources_emptyTableDescription": {
     "message": "尚無訂閱來源。新增訂閱來源或匯入 OPML 即可開始"
@@ -7013,11 +7841,56 @@
   "sources_checkNowSelectedTooltip_other": {
     "message": "立即檢查所選的 {{count}} 個訂閱來源"
   },
+  "sources_addFeed": {
+    "message": "新增訂閱來源"
+  },
+  "sources_feedTools": {
+    "message": "訂閱來源工具"
+  },
+  "sources_importFailedTableAria": {
+    "message": "OPML 匯入失敗項目表格"
+  },
+  "sources_importPreviewTableAria": {
+    "message": "OPML 預檢訂閱來源表格"
+  },
+  "sources_importPreviewTruncated": {
+    "message": "預覽中顯示 {{shown}} 個訂閱來源，共 {{total}} 個。全部 {{ready}} 個就緒的訂閱來源仍會匯入。"
+  },
+  "sources_detachedTitle": {
+    "message": "已從此監視清單移除 {{name}}"
+  },
+  "sources_detachedDescription": {
+    "message": "該訂閱來源在其他監視清單中仍維持啟用。復原可將其重新加入此處。"
+  },
+  "sources_detachError": {
+    "message": "從此監視清單移除訂閱來源失敗"
+  },
+  "sources_deleteOrDetachTitle": {
+    "message": "要移除還是刪除共用的訂閱來源？"
+  },
+  "sources_sharedAcrossWatchlistsNotice": {
+    "message": "此訂閱來源屬於 {{count}} 個監視清單。您可以只將其從此監視清單移除，也可以從所有監視清單中刪除。"
+  },
+  "sources_detachFromWatchlist": {
+    "message": "從此監視清單移除"
+  },
+  "sources_deleteEverywhere": {
+    "message": "從所有監視清單中刪除"
+  },
   "sources_seen_resetSuccess_one": {
     "message": "已清除 {{count}} 個已見項目"
   },
   "sources_seen_resetSuccess_other": {
     "message": "已清除 {{count}} 個已見項目"
+  },
+  "sources_seen_pausedBackoff": {
+    "message": "多次發生錯誤後已暫停"
+  },
+  "sources_seen_errorBackoff": {
+    "message": "發生錯誤，等待重試（{{n}}）"
+  },
+  "sources_seen_deferredBackoff": {
+    "message": "已延後"
   },
   "catalog_pageOf": {
     "message": "第 {{page}} 頁，共 {{pages}} 頁"
@@ -7028,8 +7901,17 @@
   "catalog_rulePages": {
     "message": "規則分頁"
   },
+  "starterLists_emptyCardDescription": {
+    "message": "使用 AI、網路安全、科學和新聞的精選訂閱來源套件，立即開始。"
+  },
   "jobs_preview_loadError": {
     "message": "無法載入監視器預覽。"
+  },
+  "jobs_preview_tableAria": {
+    "message": "監視器預覽項目表格"
+  },
+  "jobs_preview_showingSample": {
+    "message": "預覽中顯示 {{shown}} 則候選內容，共 {{total}} 則。"
   },
   "setupWizard_startModes_custom": {
     "message": "自訂監視清單"
@@ -7100,6 +7982,48 @@
   "overview_dismissReceipt": {
     "message": "關閉"
   },
+  "overview_operation_repeatStage": {
+    "message": "要再次請求此步驟嗎？"
+  },
+  "overview_operation_checkStage": {
+    "message": "重複此步驟前，請先在「活動」中查看執行 #{{id}}。"
+  },
+  "overview_operation_retryAgain": {
+    "message": "再次請求"
+  },
+  "overview_operation_repeatRun": {
+    "message": "要開始新的執行嗎？"
+  },
+  "overview_operation_repeatWarning": {
+    "message": "先前的請求可能已經執行。再次執行可能會產生重複的報告或傳送。"
+  },
+  "overview_operation_runAgain": {
+    "message": "再次執行"
+  },
+  "overview_operation_unknown": {
+    "message": "執行請求尚未確認。重試前請先查看「活動」。"
+  },
+  "overview_operation_regenerate": {
+    "message": "已請求重新產生音訊 · 執行 #{{id}}"
+  },
+  "overview_operation_retry": {
+    "message": "已請求重試 · {{stage}} · 執行 #{{id}}"
+  },
+  "overview_operation_run": {
+    "message": "執行 #{{id}} · {{status}}"
+  },
+  "overview_operation_accepted": {
+    "message": "已受理"
+  },
+  "overview_noMonitorBanner_cta": {
+    "message": "為這些訂閱來源建立每日監視器"
+  },
+  "overview_noMonitorBanner_description": {
+    "message": "只要一個引導步驟，就能設定每日排程和報告格式。"
+  },
+  "overview_noMonitorBanner_title": {
+    "message": "您有 {{count}} 個訂閱來源已就緒，建立監視器即可開始收集更新"
+  },
   "alerts_trial_action": {
     "message": "使用最近的項目測試"
   },
@@ -7163,11 +8087,50 @@
   "jobs_form_templateResolution": {
     "message": "排程報告會依名稱載入範本。即使先前已儲存版本，變更該範本仍會影響後續報告。"
   },
+  "jobs_form_retentionDefaultUnit": {
+    "message": "預設保留期限單位"
+  },
+  "jobs_form_retentionTemporaryUnit": {
+    "message": "暫時保留期限單位"
+  },
+  "jobs_form_basicFiltersTitle": {
+    "message": "內容篩選器（選填）"
+  },
+  "jobs_form_basicFiltersHint": {
+    "message": "不必離開基本模式，即可包含、排除或標記符合的項目。"
+  },
+  "jobs_form_basicFiltersHide": {
+    "message": "隱藏篩選器"
+  },
+  "jobs_form_basicFiltersShow": {
+    "message": "設定篩選器"
+  },
   "jobs_scope_incomplete": {
     "message": "部分訂閱來源無法載入，清單可能不完整。"
   },
+  "jobs_scope_showingGroupsOfTotal": {
+    "message": "顯示 {{shown}} 個群組，共 {{total}} 個。"
+  },
+  "jobs_scope_showingTagsOfTotal": {
+    "message": "顯示 {{shown}} 個標籤，共 {{total}} 個。"
+  },
+  "jobs_scope_unionHelp": {
+    "message": "訂閱來源、群組和標籤中的選擇會合併（邏輯「或」，OR）：只要符合任一選擇，就會包含該訂閱來源。"
+  },
+  "jobs_scope_resolvedFeedCount": {
+    "message": "找到 {{count}} 個符合且不重複的訂閱來源"
+  },
+  "jobs_scope_pausedSelectionWarning": {
+    "message": "符合的訂閱來源中有 {{count}} 個已暫停，恢復前會略過。"
+  },
   "jobs_cloneReview": {
     "message": "已建立暫停中的副本，保留原有範圍、篩選條件、排程和輸出設定。已清除電子郵件收件者，並關閉電子郵件與 Chatbook 傳送功能。啟用前請先檢查。"
+  },
+  "jobs_scopeCatalogTruncated": {
+    "message": "顯示 {{shown}} 個訂閱來源名稱，共 {{total}} 個。"
+  },
+  "jobs_groupCatalogTruncated": {
+    "message": "顯示 {{shown}} 個群組名稱，共 {{total}} 個。"
   },
   "filters_conditionalSummary": {
     "message": "待收集 {{ingestable}} 項，已篩除 {{filtered}} 項，{{count}} 項取決於繼承的納入原則。"
@@ -7232,6 +8195,9 @@
   "reports_builder_excludedCount": {
     "message": "{{count}} 則更新未加入佇列"
   },
+  "reports_builder_showingRunsOfTotal": {
+    "message": "顯示最近 {{shown}} 次執行，共 {{total}} 次。"
+  },
   "reports_only": {
     "message": "僅儲存到報告。郵件、Chatbook 和音訊已關閉。"
   },
@@ -7292,6 +8258,87 @@
   "outputs_latest": {
     "message": "最新／預設"
   },
+  "outputs_untitledReplacement": {
+    "message": "無標題報告"
+  },
+  "outputs_replacementHelp": {
+    "message": "無法使用「{{title}}」的原始輸入。請選擇更新以建立新報告。"
+  },
+  "outputs_cancelReplacement": {
+    "message": "取消取代"
+  },
+  "outputs_createReplacement": {
+    "message": "以 {{count}} 項建立新報告"
+  },
+  "outputs_audioSkipBack": {
+    "message": "倒轉 15 秒"
+  },
+  "outputs_audioSkipForward": {
+    "message": "快轉 15 秒"
+  },
+  "outputs_audioSpeedAria": {
+    "message": "播放速度"
+  },
+  "outputs_audioSpeedLabel": {
+    "message": "速度"
+  },
+  "outputs_inlineAudioError": {
+    "message": "無法在此直接播放音訊。請開啟預覽以了解詳情。"
+  },
+  "outputs_searchAria": {
+    "message": "搜尋報告"
+  },
+  "outputs_searchPlaceholder": {
+    "message": "搜尋報告..."
+  },
+  "outputs_stageRecoveryAvailable": {
+    "message": "可進行階段復原"
+  },
+  "outputs_tabs_aria": {
+    "message": "報告分頁"
+  },
+  "outputs_tabs_audio": {
+    "message": "音訊"
+  },
+  "outputs_tabs_deliveryStages": {
+    "message": "傳送和階段"
+  },
+  "outputs_tabs_evidence": {
+    "message": "證據"
+  },
+  "outputs_tabs_report": {
+    "message": "報告"
+  },
+  "outputs_typeFilter_all": {
+    "message": "全部"
+  },
+  "outputs_typeFilter_audio": {
+    "message": "音訊"
+  },
+  "outputs_typeFilter_written": {
+    "message": "文字"
+  },
+  "outputs_typeFilterAria": {
+    "message": "依報告類型篩選"
+  },
+  "outputs_deletedTitle": {
+    "message": "已刪除「{{title}}」"
+  },
+  "outputs_deletedUndoDescription": {
+    "message": "復原可將此報告還原到「報告」中。"
+  },
+  "outputs_deleteError": {
+    "message": "刪除報告失敗"
+  },
+  "outputs_deleteConfirmTitle": {
+    "message": "要刪除報告嗎？"
+  },
+  "outputs_deleteConfirmDescription": {
+    "message": "「{{title}}」將從「報告」中移除。刪除後可立即復原。"
+  },
+  "outputs_delete": {
+    "message": "刪除"
+  },
   "setup_scheduledSuccess": {
     "message": "已排定簡報。可在「監控器」中編輯訂閱來源、篩選條件或傳送設定。"
   },
@@ -7300,6 +8347,45 @@
   },
   "items_descriptionRows": {
     "message": "說明列數"
+  },
+  "items_openNotes": {
+    "message": "開啟筆記"
+  },
+  "items_openReadingList": {
+    "message": "開啟閱讀清單"
+  },
+  "items_queueForReport": {
+    "message": "加入報告佇列"
+  },
+  "items_queueForReportHint": {
+    "message": "加入報告佇列（s）"
+  },
+  "items_removeFromReportQueueHint": {
+    "message": "從報告佇列移除（s）"
+  },
+  "items_saveToNotes": {
+    "message": "儲存到筆記"
+  },
+  "items_saveToNotesError": {
+    "message": "儲存到筆記失敗。"
+  },
+  "items_saveToNotesHint": {
+    "message": "將文章儲存到筆記"
+  },
+  "items_savedToNotes": {
+    "message": "已儲存到筆記。"
+  },
+  "items_savedToNotesButton": {
+    "message": "已儲存到筆記"
+  },
+  "items_showHidden": {
+    "message": "顯示隱藏項目"
+  },
+  "items_showHiddenTooltip": {
+    "message": "一併顯示預設清單中排除的已篩除項目和重複項目"
+  },
+  "items_articleImageAlt": {
+    "message": "文章圖片"
   },
   "alerts_ruleSaved": {
     "message": "規則已儲存 · {{name}}"
@@ -7436,6 +8522,9 @@
   "draft_briefingFields": {
     "message": "儲存已選取的現有訂閱來源、排程與寫作設定。還原後請檢查訂閱來源。網址、傳送設定、語音、服務供應商及測試結果不會儲存。新增前，請在「監控器」中查看已測試的草稿。"
   },
+  "allWatchlists_noResults": {
+    "message": "沒有相符的監視清單"
+  },
   "reports_combined_one": {
     "message": "共執行 {{count}} 次（{{runs}}）。儲存於執行 #{{primary}} 下。只包含勾選的文章。"
   },
@@ -7448,11 +8537,86 @@
   "alerts_caseHint": {
     "message": "預設不區分大小寫。"
   },
+  "alerts_showAllAlerts": {
+    "message": "顯示所有提醒"
+  },
+  "alerts_noRecordedAlerts": {
+    "message": "此監視清單尚無提醒紀錄。"
+  },
+  "alerts_finishDraft": {
+    "message": "請先完成或取消目前的規則，再從更新建立新規則。"
+  },
+  "alerts_historyUnavailable": {
+    "message": "無法取得評估紀錄。請在「活動」中查看最近的訂閱來源執行紀錄，或檢查您的規則和篩選器。"
+  },
+  "alerts_allWatchlistsInboxTitle": {
+    "message": "所有監視清單的提醒收件匣"
+  },
+  "alerts_editRuleTitle": {
+    "message": "編輯提醒規則"
+  },
+  "alerts_exactHintWord": {
+    "message": "全字/完整識別碼（不區分大小寫）"
+  },
+  "alerts_inboxZeroCalm": {
+    "message": "一切正常。監視器執行時，規則會自動檢查新的更新。"
+  },
+  "alerts_invalidExpiryLocal": {
+    "message": "請選擇未來的當地日期/時間，或清除結束日期。"
+  },
+  "alerts_matchHelpHonest": {
+    "message": "比對項目的標題、摘要、內容、URL 和標籤。「關鍵字」和「詞組」會比對文字（在「完全相符」模式下以全字比對），「CVE」和「IOC」只比對邊界完整的識別碼，「規則運算式」比對時不區分大小寫。"
+  },
   "reports_fixedCount_one": {
     "message": "已選取 {{count}} 則更新"
   },
   "filters_policyUnknown": {
-    "message": "Depends on inherited policy"
+    "message": "取決於繼承的原則"
+  },
+  "filters_includeGatingLabel": {
+    "message": "僅保留符合納入規則的更新"
+  },
+  "filters_includeGatingOn": {
+    "message": "必須符合（此監視器個別設定）"
+  },
+  "filters_includeGatingOff": {
+    "message": "不必符合（此監視器個別設定）"
+  },
+  "filters_includeGatingInheritOn": {
+    "message": "繼承（目前：開啟）"
+  },
+  "filters_includeGatingInheritOff": {
+    "message": "繼承（目前：關閉）"
+  },
+  "filters_includeGatingInherit": {
+    "message": "繼承預設設定"
+  },
+  "filters_includeGatingOptionOn": {
+    "message": "必須符合"
+  },
+  "filters_includeGatingOptionOff": {
+    "message": "不必符合"
+  },
+  "filters_sampleTitlePlaceholder": {
+    "message": "範例文章標題..."
+  },
+  "filters_sampleTitleAria": {
+    "message": "以範例標題測試篩選器"
+  },
+  "filters_sampleSummaryPlaceholder": {
+    "message": "範例摘要或內文（選填）..."
+  },
+  "filters_sampleSummaryAria": {
+    "message": "以範例文字測試篩選器"
+  },
+  "filters_sampleAuthorPlaceholder": {
+    "message": "範例作者（選填）..."
+  },
+  "filters_sampleAuthorAria": {
+    "message": "以範例作者測試篩選器"
+  },
+  "filters_sampleDateAria": {
+    "message": "以範例發布日期測試篩選器"
   },
   "overview_latest_actions_runDeliverHint": {
     "message": "立即執行此監控並傳送已設定的發佈。"
@@ -7473,306 +8637,582 @@
     "message": "請在步驟 4 啟用電子郵件或 Chatbook 發佈以傳送測試發佈。"
   },
   "jobs_runNowAria": {
-    "message": "Run {{name}} now"
+    "message": "立即執行 {{name}}"
   },
   "jobs_runNowDisabledAria": {
-    "message": "Activate {{name}} to run it manually"
+    "message": "啟用 {{name}} 後才能手動執行"
   },
   "jobs_previewMonitorAria": {
-    "message": "Preview {{name}}"
+    "message": "預覽 {{name}}"
   },
   "runs_viewDetailsAria": {
-    "message": "View details for run #{{id}}"
+    "message": "查看執行 #{{id}} 的詳情"
   },
   "runs_openReportsAria": {
-    "message": "Open reports for run #{{id}}"
+    "message": "開啟執行 #{{id}} 的報告"
   },
   "runs_cancellingAria": {
-    "message": "Cancelling run #{{id}}"
+    "message": "正在取消執行 #{{id}}"
   },
   "runs_cancelFailedRetryAria": {
-    "message": "Cancel failed for run #{{id}}. Retry."
+    "message": "取消執行 #{{id}} 失敗，請重試。"
   },
   "runs_cancelRunAria": {
-    "message": "Cancel run #{{id}}"
+    "message": "取消執行 #{{id}}"
   },
   "outputs_previewAria": {
-    "message": "Preview {{title}}"
+    "message": "預覽 {{title}}"
   },
   "outputs_regenerateAria": {
-    "message": "Regenerate {{title}}"
+    "message": "重新產生 {{title}}"
   },
   "templates_assignToMonitorAria": {
-    "message": "Assign {{name}} to monitor"
+    "message": "將 {{name}} 指派給監視器"
   },
   "templates_viewOrCopyAria": {
-    "message": "View or copy {{name}}"
+    "message": "查看或複製 {{name}}"
   },
   "templates_editAria": {
-    "message": "Edit {{name}}"
+    "message": "編輯 {{name}}"
   },
   "templates_deleteAria": {
-    "message": "Delete {{name}}"
+    "message": "刪除 {{name}}"
   },
   "runs_cancelRunConfirm": {
-    "message": "Stop this active run now?"
+    "message": "要立即停止這次進行中的執行嗎？"
   },
   "header_moreActionsAria": {
-    "message": "Watchlist actions"
+    "message": "監視清單動作"
   },
   "jobs_allScheduledTasks": {
-    "message": "All scheduled tasks"
+    "message": "所有排程工作"
   },
   "jobs_viewActivity": {
-    "message": "View Activity"
+    "message": "查看活動"
   },
   "jobs_scope_inactiveFeedsHint": {
-    "message": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
+    "message": "無法選取未啟用或已暫停的訂閱來源。請先在「訂閱來源」中啟用，再將其包含在此處。"
   },
   "jobs_form_topicSubscriptionError": {
-    "message": "Failed to update tracked topic subscription"
+    "message": "更新追蹤主題訂閱失敗"
   },
   "reports_builder_open": {
-    "message": "Create report"
+    "message": "建立報告"
   },
   "jobs_searchPlaceholder": {
-    "message": "Search monitors..."
+    "message": "搜尋監視器..."
   },
   "jobs_searchAria": {
-    "message": "Search monitors"
+    "message": "搜尋監視器"
   },
   "jobs_statusFilterAria": {
-    "message": "Filter monitors by status"
+    "message": "依狀態篩選監視器"
   },
   "jobs_statusFilterAll": {
-    "message": "All statuses"
+    "message": "所有狀態"
   },
   "jobs_statusActive": {
-    "message": "Active"
+    "message": "已啟用"
   },
   "jobs_statusInactive": {
-    "message": "Inactive"
+    "message": "未啟用"
   },
   "jobs_clearFilters": {
-    "message": "Clear filters"
+    "message": "清除篩選條件"
   },
   "jobs_emptyNoFeeds": {
-    "message": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule."
+    "message": "請先將訂閱來源新增至此監視清單，再建立監視器依排程檢查這些訂閱來源。"
   },
   "jobs_emptyFiltered": {
-    "message": "No monitors match your current filter."
+    "message": "沒有符合目前篩選條件的監視器。"
   },
   "jobs_empty": {
-    "message": "No monitors yet. Create one to check feeds on a schedule."
+    "message": "尚無監視器。建立一個監視器，即可依排程檢查訂閱來源。"
   },
   "jobs_emptyGoToFeeds": {
-    "message": "Add feeds"
+    "message": "新增訂閱來源"
   },
   "jobs_form_savedPresetsCount": {
-    "message": "{{count}} saved"
+    "message": "已儲存 {{count}} 個"
   },
   "jobs_form_savedPresetsOptional": {
-    "message": "Optional"
+    "message": "選填"
   },
   "runs_empty": {
-    "message": "No monitor activity yet. Run a monitor to see results here."
+    "message": "尚無監視器活動。執行監視器後，即可在此查看結果。"
   },
   "runs_emptyFiltered": {
-    "message": "No activity runs match your current filters."
+    "message": "沒有符合目前篩選條件的執行記錄。"
   },
   "runs_statusFailedPartial": {
-    "message": "Failed & partial"
+    "message": "失敗和部分完成"
   },
   "runs_monitorFallback": {
-    "message": "Monitor #{{id}}"
+    "message": "監視器 #{{id}}"
   },
   "runs_attention_partial": {
-    "message": "{{count}} partly completed."
+    "message": "{{count}} 次部分完成。"
   },
   "runs_attention_viewNewestProblemRun": {
-    "message": "View newest problem run"
+    "message": "查看最近一次有問題的執行"
   },
   "runs_hideAdvancedColumns": {
-    "message": "Hide advanced columns"
+    "message": "隱藏進階欄位"
   },
   "runs_showAdvancedColumns": {
-    "message": "Show advanced columns"
+    "message": "顯示進階欄位"
   },
   "runs_detail_audioStatusContext": {
-    "message": "audio status"
+    "message": "音訊狀態"
   },
   "runs_detail_filterLogsPlaceholder": {
-    "message": "Filter logs..."
+    "message": "篩選記錄..."
   },
   "runs_detail_filterLogsAria": {
-    "message": "Filter logs"
+    "message": "篩選記錄"
   },
   "runs_detail_logMatchCount": {
-    "message": "{{matched}} / {{total}} lines"
+    "message": "{{matched}} / {{total}} 行"
   },
   "runs_detail_copyLogs": {
-    "message": "Copy logs"
+    "message": "複製記錄"
   },
   "runs_detail_noMatchingLogLines": {
-    "message": "No matching log lines."
+    "message": "沒有相符的記錄行。"
   },
   "outputs_previewContext": {
-    "message": "report preview"
+    "message": "報告預覽"
   },
   "outputs_previewError": {
-    "message": "Failed to load report content"
+    "message": "載入報告內容失敗"
   },
   "outputs_emptyFiltered": {
-    "message": "No reports match your current filters."
+    "message": "沒有符合目前篩選條件的報告。"
   },
   "outputs_empty": {
-    "message": "No reports yet. Run a monitor or build a report from your Updates."
+    "message": "尚無報告。請執行監視器，或以您的更新建立報告。"
   },
   "templates_preview_context": {
-    "message": "template preview"
+    "message": "範本預覽"
   },
   "templates_preview_error": {
-    "message": "Preview failed"
+    "message": "預覽失敗"
   },
   "templates_preview_flowCheckContext": {
-    "message": "template flow check"
+    "message": "範本連貫性檢查"
   },
   "templates_preview_flowCheckError": {
-    "message": "Flow-check failed"
+    "message": "連貫性檢查失敗"
   },
   "items_moreViews": {
-    "message": "More views"
+    "message": "更多檢視"
   },
   "items_moreActions": {
-    "message": "More actions"
+    "message": "更多動作"
   },
   "items_filtersAndDisplay": {
-    "message": "Filters"
+    "message": "篩選器"
   },
   "items_markReadHint": {
-    "message": "Mark as read (m)"
+    "message": "標為已讀（m）"
   },
   "items_markUnreadHint": {
-    "message": "Mark as unread (m)"
+    "message": "標為未讀（m）"
   },
   "items_openOriginalHint": {
-    "message": "Open original article (o)"
+    "message": "開啟原文（o）"
   },
   "alerts_filters_moreFilters": {
-    "message": "More filters"
+    "message": "更多篩選條件"
   },
   "alerts_topics_context": {
-    "message": "tracked topics"
+    "message": "追蹤主題"
   },
   "overview_stats_allCaughtUp": {
-    "message": "All caught up"
+    "message": "全部已讀"
   },
   "overview_stats_noOpenAlerts": {
-    "message": "None open"
+    "message": "沒有待處理項目"
   },
   "healthBar_runsAttention": {
-    "message": "{{count}} need review"
+    "message": "{{count}} 次執行需要檢查"
   },
   "healthBar_runsAttention_one": {
-    "message": "{{count}} needs review"
+    "message": "{{count}} 次執行需要檢查"
   },
   "healthBar_runsAttention_other": {
-    "message": "{{count}} need review"
+    "message": "{{count}} 次執行需要檢查"
   },
   "healthBar_reportsCount": {
-    "message": "{{count}} saved"
+    "message": "已儲存 {{count}} 份"
   },
   "forms_discardTitle": {
-    "message": "Discard unsaved changes?"
+    "message": "要捨棄未儲存的變更嗎？"
   },
   "forms_discardBody": {
-    "message": "You have unsaved edits in this form. Closing now will discard them."
+    "message": "此表單中有未儲存的變更。現在關閉將捨棄這些變更。"
   },
   "forms_discardAction": {
-    "message": "Discard changes"
+    "message": "捨棄變更"
   },
   "forms_keepEditing": {
-    "message": "Keep editing"
+    "message": "繼續編輯"
   },
   "sources_filterByStatus": {
-    "message": "Filter by status"
+    "message": "依狀態篩選"
   },
   "sources_allStatuses": {
-    "message": "All statuses"
+    "message": "所有狀態"
   },
   "sources_healthOptions_healthy": {
-    "message": "Healthy"
+    "message": "正常"
   },
   "sources_healthOptions_paused": {
-    "message": "Paused"
+    "message": "已暫停"
   },
   "sources_healthOptions_error": {
-    "message": "Error / Backoff"
+    "message": "錯誤/等待重試"
   },
   "sources_healthOptions_inactive": {
-    "message": "Inactive"
+    "message": "未啟用"
   },
   "sources_resumePausedCount": {
-    "message": "Resume paused ({{count}})"
+    "message": "恢復已暫停的訂閱來源（{{count}}）"
   },
   "sources_resumedPausedSuccess": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "已恢復 {{count}} 個暫停的訂閱來源"
   },
   "sources_resumedPausedSuccess_one": {
-    "message": "Resumed {{count}} paused feed"
+    "message": "已恢復 {{count}} 個暫停的訂閱來源"
   },
   "sources_resumedPausedSuccess_other": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "已恢復 {{count}} 個暫停的訂閱來源"
   },
   "sources_resumedPausedPartial": {
-    "message": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "message": "已恢復 {{succeeded}} 個暫停的訂閱來源，{{failed}} 個恢復失敗"
   },
   "sources_form_skipArticleFetch": {
-    "message": "Use feed summary only (skip full article fetch)"
+    "message": "僅使用訂閱來源摘要（不擷取文章全文）"
   },
   "sources_form_skipArticleFetchHelp": {
-    "message": "Keep RSS/Atom entry summaries without downloading each linked article page."
+    "message": "保留 RSS/Atom 項目摘要，不下載各連結的文章頁面。"
   },
   "sources_form_groupsHelp": {
-    "message": "Assign this feed to one or more groups."
+    "message": "將此訂閱來源指派到一個或多個群組。"
   },
   "sources_seen_context": {
-    "message": "seen stats"
+    "message": "已見項目統計"
   },
   "sources_seen_loadError": {
-    "message": "Failed to load seen stats"
+    "message": "載入已見項目統計失敗"
   },
   "containers_emptyPresets_newsTitle": {
-    "message": "Daily News Digest"
+    "message": "每日新聞摘要"
   },
   "containers_emptyPresets_newsDescription": {
-    "message": "Track developing news with a scheduled written briefing and optional spoken audio."
+    "message": "依排程產生文字簡報，並可選擇加上語音版本，持續追蹤新聞發展。"
   },
   "containers_emptyPresets_ctiTitle": {
-    "message": "CTI / Advisory Watch"
+    "message": "CTI/安全公告監控"
   },
   "containers_emptyPresets_ctiDescription": {
-    "message": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules."
+    "message": "透過簡報和內容提醒規則，監控安全公告、CVE 和威脅情資來源。"
   },
   "containers_emptyPresets_researchTitle": {
-    "message": "Research & Release Tracker"
+    "message": "研究與版本發布追蹤"
   },
   "containers_emptyPresets_researchDescription": {
-    "message": "Follow releases, papers, or blogs and turn new updates into a clean written digest."
+    "message": "關注版本發布、論文或部落格，並將新的更新整理成清楚的文字摘要。"
   },
   "containers_emptyPresets_opmlDescription": {
-    "message": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    "message": "建立監視清單，並直接開始匯入您現有的 RSS 訂閱。"
   },
   "help_startTour": {
-    "message": "Start guided tour"
+    "message": "開始導覽"
   },
   "keyboardShortcuts_readerTitle": {
-    "message": "Updates reader shortcuts"
+    "message": "更新閱讀器快速鍵"
   },
   "commandPalette_commands_switchWatchlist": {
-    "message": "Switch Watchlist: {{name}}"
+    "message": "切換監視清單：{{name}}"
   },
   "outputs_deleteAria": {
-    "message": "Delete {{title}}"
+    "message": "刪除 {{title}}"
+  },
+  "overview_latest_actions_generateNow": {
+    "message": "立即產生簡報"
+  },
+  "overview_latest_actions_updateNow": {
+    "message": "立即更新簡報"
+  },
+  "overview_latest_actions_updateNowAria": {
+    "message": "立即更新簡報：{{name}}"
+  },
+  "overview_latest_actions_updateDeliverNow": {
+    "message": "立即更新並發佈"
+  },
+  "overview_latest_actions_editBriefing": {
+    "message": "編輯簡報"
+  },
+  "overview_latest_actions_checkFeedsOnly": {
+    "message": "僅檢查訂閱來源"
+  },
+  "overview_latest_checkFeeds_noActiveFeeds": {
+    "message": "沒有可檢查的啟用訂閱來源"
+  },
+  "alerts_itemDeleted": {
+    "message": "此更新已刪除"
+  },
+  "sources_checkAllFeeds": {
+    "message": "檢查所有訂閱來源"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "要立即檢查全部 {{count}} 個訂閱來源嗎？"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "要立即檢查此監視清單中所有啟用的訂閱來源嗎？"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "將檢查此監視清單中每個啟用的訂閱來源是否有新的更新。"
+  },
+  "sources_checkAllError": {
+    "message": "檢查訂閱來源失敗"
+  },
+  "sources_viewInUpdates": {
+    "message": "在「更新」中檢視"
+  },
+  "sources_reloadList": {
+    "message": "重新載入清單"
+  },
+  "sources_notScheduled": {
+    "message": "未排程"
+  },
+  "sources_includeInMonitor": {
+    "message": "加入監視器"
+  },
+  "sources_includedInMonitor": {
+    "message": "已將 {{source}} 加入 {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "無法將訂閱來源加入監視器"
+  },
+  "sources_setUpSchedule": {
+    "message": "設定排程"
+  },
+  "sources_createdNotScheduled": {
+    "message": "已新增 · 尚未排程"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "此監視清單中有 {{count}} 個啟用的訂閱來源未包含在此監視器中。"
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "切換為此監視清單中的所有訂閱來源"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "此監視清單中的所有訂閱來源"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "自動包含此監視清單中目前所有啟用的訂閱來源，以及您日後新增的訂閱來源。"
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "監視器會動態追蹤此監視清單中所有啟用的訂閱來源。"
+  },
+  "items_batch_deleteSelected": {
+    "message": "刪除所選"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "刪除所選更新（可復原）。"
+  },
+  "items_deleteUpdate": {
+    "message": "刪除更新"
+  },
+  "items_quickActions_markRead": {
+    "message": "標為已讀：{{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "標為未讀：{{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "刪除更新：{{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "檢查訂閱來源"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "檢查訂閱來源"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "檢查此訂閱來源是否有新的更新"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "檢查訂閱來源是否有新的更新"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "將本頁標為已讀"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "將所有篩選結果標為已讀"
+  },
+  "items_actionBar_markRead": {
+    "message": "標為已讀"
+  },
+  "items_actionBar_markUnread": {
+    "message": "標為未讀"
+  },
+  "items_actionBar_chatShort": {
+    "message": "聊天"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "已檢查 {{count}} 個訂閱來源 · {{ingested}} 則新更新 · {{failed}} 個失敗"
+  },
+  "items_checkFeeds_partial": {
+    "message": "已檢查 {{count}} 個訂閱來源 · {{failed}} 個失敗"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "已檢查 {{count}} 個訂閱來源 · {{ingested}} 則新更新"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "已檢查 {{count}} 個訂閱來源 · 全部都是最新"
+  },
+  "items_checkFeeds_error": {
+    "message": "無法檢查訂閱來源。請稍後再試。"
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "此監視清單中沒有啟用的訂閱來源。請在「訂閱來源」分頁啟用或新增訂閱來源。"
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "沒有可檢查的啟用訂閱來源。請在「訂閱來源」分頁啟用或新增訂閱來源。"
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "要檢查 {{count}} 個啟用的訂閱來源嗎？"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "一次檢查大量訂閱來源可能需要一分鐘。"
+  },
+  "items_cleanup_button": {
+    "message": "清理"
+  },
+  "items_cleanup_menuAria": {
+    "message": "清理動作"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "請先選擇一個監視清單"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "將超過 7 天的更新標為已讀"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "將超過 30 天的更新標為已讀"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "刪除已讀項目"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "刪除超過 7 天的更新"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "刪除超過 30 天的更新"
+  },
+  "items_cleanup_custom": {
+    "message": "自訂清理…"
+  },
+  "items_cleanup_title": {
+    "message": "清理更新"
+  },
+  "items_cleanup_confirm": {
+    "message": "刪除更新"
+  },
+  "items_cleanup_scope": {
+    "message": "範圍"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "符合「{{query}}」"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "時間"
+  },
+  "items_cleanup_ageAny": {
+    "message": "不限時間"
+  },
+  "items_cleanup_age7": {
+    "message": "超過 7 天"
+  },
+  "items_cleanup_age14": {
+    "message": "超過 14 天"
+  },
+  "items_cleanup_age30": {
+    "message": "超過 30 天"
+  },
+  "items_cleanup_age90": {
+    "message": "超過 90 天"
+  },
+  "items_cleanup_readOnly": {
+    "message": "僅限已讀項目"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "保留已加入簡報佇列的項目"
+  },
+  "items_cleanup_loading": {
+    "message": "正在計算符合的更新…"
+  },
+  "items_cleanup_previewError": {
+    "message": "無法預覽清理數量。請調整選項或再試一次。"
+  },
+  "items_cleanup_willDelete": {
+    "message": "將刪除 {{count}} 則更新"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "將保留 {{skipped}} 則已加入簡報佇列的項目。"
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "每次清理的預覽上限為 {{limit}} 則更新。若要處理其餘符合的項目，請再次清理。"
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "沒有超過 {{days}} 天的未讀更新。"
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "已將 {{count}} 則超過 {{days}} 天的更新標為已讀。"
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "已將 {{count}} 則超過 {{days}} 天的更新標為已讀；可能還有其他更新。"
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "已將 {{count}} 則超過 {{days}} 天的更新標為已讀；{{failed}} 則失敗。"
+  },
+  "items_cleanup_error": {
+    "message": "清理更新失敗。"
+  },
+  "items_delete_undoTitleOne": {
+    "message": "已刪除 1 則更新"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "已刪除 {{count}} 則更新"
+  },
+  "items_delete_undoDescription": {
+    "message": "復原可還原已刪除的更新。"
+  },
+  "items_delete_undoExpired": {
+    "message": "已超過可復原的時間"
+  },
+  "items_delete_undoPartial": {
+    "message": "已還原 {{restored}} 則更新；{{expired}} 則已超過可復原的時間。"
+  },
+  "items_delete_error": {
+    "message": "刪除更新失敗。"
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "要刪除所選的 {{count}} 則更新嗎？"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "其中包含已加入簡報佇列的更新。刪除後可立即復原。"
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "刪除後可立即復原。"
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "建立每日監視器"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "新加入的訂閱來源會透過您現有的排程監視器自動更新。"
   }
 }

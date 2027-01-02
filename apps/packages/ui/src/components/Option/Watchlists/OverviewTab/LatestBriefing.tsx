@@ -9,6 +9,7 @@ import {
   MoreHorizontal,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   ScrollText
 } from "lucide-react"
@@ -63,10 +64,13 @@ export interface LatestBriefingProps {
   ) => void
   onRegenerate: (runId: number, stage: WatchlistBriefingRetryStage) => void
   startingRun?: boolean
+  checkingFeeds?: boolean
   pendingStage?: WatchlistBriefingRetryStage | null
   onTestNow: (jobId?: number) => void
   onViewReports: () => void
   onReviewDeliverySettings: (jobId: number) => void
+  onEditBriefing?: (jobId: number) => void
+  onCheckFeedsOnly?: () => void
   onSetupBriefing?: () => void
 }
 
@@ -273,10 +277,13 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
   onRetryStage,
   onRegenerate,
   startingRun = false,
+  checkingFeeds = false,
   pendingStage = null,
   onTestNow,
   onViewReports,
   onReviewDeliverySettings,
+  onEditBriefing,
+  onCheckFeedsOnly,
   onSetupBriefing
 }) => {
   const { t, i18n } = useTranslation(["watchlists", "common"])
@@ -437,12 +444,28 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 ? t("watchlists:overview.latest.empty.manual", "No briefing has been generated yet. Run the monitor when you are ready.")
                 : t("watchlists:overview.firstBriefing.help", "Choose feeds, a schedule and a format to get your first briefing.")}
           </p>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <Button type="primary" className={ACTION_CLASS} loading={startingRun} disabled={startingRun} aria-busy={startingRun} onClick={() => onTestNow(emptyJobId)}>
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+            <Button
+              type="primary"
+              className={ACTION_CLASS}
+              loading={startingRun}
+              disabled={emptyJobId ? startingRun || checkingFeeds : startingRun}
+              aria-busy={startingRun}
+              onClick={() => onTestNow(emptyJobId)}
+            >
               {emptyJobId
-                ? t("watchlists:overview.latest.actions.testNow", "Run now")
+                ? t("watchlists:overview.latest.actions.generateNow", "Generate briefing now")
                 : t("watchlists:overview.pipelineSetup.open", "Set up briefing")}
             </Button>
+            {emptyJobId && onEditBriefing && (
+              <Button
+                className={ACTION_CLASS}
+                onClick={() => onEditBriefing(emptyJobId)}
+                data-testid="watchlists-overview-edit-briefing"
+              >
+                {t("watchlists:overview.latest.actions.editBriefing", "Edit briefing")}
+              </Button>
+            )}
             {emptyJobId && onSetupBriefing && (
               <Button
                 type="text"
@@ -679,7 +702,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           block
           className="min-h-11 justify-start whitespace-normal text-start"
           icon={<RotateCcw className="h-4 w-4" aria-hidden />}
-          disabled={startingRun || !!pendingStage}
+          disabled={startingRun || !!pendingStage || checkingFeeds}
           loading={pendingStage === "generate_audio"}
           aria-busy={pendingStage === "generate_audio"}
           aria-label={t("watchlists:overview.latest.actions.regenerateAudioAria", "Regenerate {{style}} {{noun}} audio for {{name}}", { style: speakerStyle, noun: outcomeNoun, name: objectName })}
@@ -721,6 +744,24 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           {t("watchlists:overview.latest.actions.reviewScript", "Review script")}
         </Button>
       )}
+      {onCheckFeedsOnly && (
+        <Button
+          type="text"
+          block
+          className="min-h-11 justify-start whitespace-normal text-start"
+          icon={<RefreshCw className="h-4 w-4" aria-hidden />}
+          loading={checkingFeeds}
+          disabled={startingRun || !!pendingStage || checkingFeeds}
+          aria-busy={checkingFeeds}
+          data-testid="watchlists-overview-check-feeds"
+          onClick={() => {
+            setMoreActionsOpen(false)
+            onCheckFeedsOnly()
+          }}
+        >
+          {t("watchlists:overview.latest.actions.checkFeedsOnly", "Check feeds only")}
+        </Button>
+      )}
       <Button
         type="text"
         block
@@ -734,6 +775,20 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
       >
         {t("watchlists:overview.latest.actions.inspect", "Inspect run")}
       </Button>
+      {onSetupBriefing && (
+        <Button
+          type="text"
+          block
+          className="min-h-11 justify-start whitespace-normal text-start"
+          data-testid="watchlists-overview-setup-briefing"
+          onClick={() => {
+            setMoreActionsOpen(false)
+            onSetupBriefing()
+          }}
+        >
+          {t("watchlists:overview.pipelineSetup.newMonitor", "New briefing monitor")}
+        </Button>
+      )}
     </div>
   )
 
@@ -968,7 +1023,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                         aria-label={unknown
                           ? t("watchlists:overview.latest.delivery.retryUnknownAria", "Review and retry {{adapter}} delivery for {{name}}", { adapter, name: objectName })
                           : t("watchlists:overview.latest.delivery.retryAria", "Retry {{adapter}} delivery for {{name}}", { adapter, name: objectName })}
-                        disabled={startingRun || !!pendingStage}
+                        disabled={startingRun || !!pendingStage || checkingFeeds}
                         loading={pendingStage === stageName}
                         aria-busy={pendingStage === stageName}
                         onClick={(event) => retryDelivery(stageName, adapter, outcome, event.currentTarget)}
@@ -1041,7 +1096,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 "Retry {{stage}} for {{name}}",
                 { stage: retryStageLabel(stageName, t), name: objectName }
               )}
-              disabled={startingRun || !!pendingStage}
+              disabled={startingRun || !!pendingStage || checkingFeeds}
               loading={pendingStage === stageName}
               aria-busy={pendingStage === stageName}
               onClick={() => onRetryStage(projection.run_id, stageName)}
@@ -1067,15 +1122,19 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             >
               <Button
                 className={`flex-1 ${ACTION_CLASS}`}
-                aria-label={`${t("watchlists:overview.latest.actions.testNow", "Run now")}: ${objectName}`}
+                aria-label={`${
+                  deliveryRows.length > 0
+                    ? t("watchlists:overview.latest.actions.updateDeliverNow", "Update & deliver now")
+                    : t("watchlists:overview.latest.actions.updateNow", "Update briefing now")
+                }: ${objectName}`}
                 loading={startingRun}
-                disabled={startingRun || !!pendingStage}
+                disabled={startingRun || !!pendingStage || checkingFeeds}
                 aria-busy={startingRun}
                 onClick={() => onTestNow(projection.job_id)}
               >
                 {deliveryRows.length > 0
-                  ? t("watchlists:overview.latest.actions.runDeliverNow", "Run & deliver now")
-                  : t("watchlists:overview.latest.actions.testNow", "Run now")}
+                  ? t("watchlists:overview.latest.actions.updateDeliverNow", "Update & deliver now")
+                  : t("watchlists:overview.latest.actions.updateNow", "Update briefing now")}
               </Button>
             </Tooltip>
             <Popover
@@ -1093,21 +1152,19 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
               />
             </Popover>
           </div>
+          {onEditBriefing && (
+            <Button
+              block
+              className={ACTION_CLASS}
+              onClick={() => onEditBriefing(projection.job_id)}
+              data-testid="watchlists-overview-edit-briefing"
+            >
+              {t("watchlists:overview.latest.actions.editBriefing", "Edit briefing")}
+            </Button>
+          )}
           <Button block type="text" className={`${ACTION_CLASS} !text-primaryStrong dark:!text-primary hover:underline`} onClick={onViewReports}>
             {t("watchlists:overview.latest.actions.viewReports", "View all reports")}
           </Button>
-          {onSetupBriefing && (
-            <Button
-              block
-              type="text"
-              size="small"
-              className="whitespace-normal text-start text-text-muted hover:text-text"
-              onClick={onSetupBriefing}
-              data-testid="watchlists-overview-setup-briefing"
-            >
-              {t("watchlists:overview.pipelineSetup.newMonitor", "New briefing monitor")}
-            </Button>
-          )}
         </aside>
       </div>
     </section>
@@ -1144,7 +1201,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           key="retry"
           type="primary"
           danger
-          disabled={!deliveryReviewed || startingRun || !!pendingStage}
+          disabled={!deliveryReviewed || startingRun || !!pendingStage || checkingFeeds}
           aria-label={t(
             "watchlists:overview.latest.delivery.confirmRetryAria",
             "Retry {{adapter}} delivery",

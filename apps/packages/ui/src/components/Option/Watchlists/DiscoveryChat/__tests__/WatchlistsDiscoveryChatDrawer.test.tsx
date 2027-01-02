@@ -28,6 +28,9 @@ const mocks = vi.hoisted(() => ({
   buildOpenInChatPayload: vi.fn(),
   setSetting: vi.fn(),
   navigate: vi.fn(),
+  fetchWatchlistJobs: vi.fn(),
+  fetchWatchlistSources: vi.fn(),
+  messageInfo: vi.fn(),
   throwMissingRouter: false,
   connectionState: {
     phase: "connected" as ConnectionPhase,
@@ -75,6 +78,20 @@ vi.mock("react-router-dom", async () => {
 
 vi.mock("@/services/settings", () => ({
   setSetting: (...args: unknown[]) => mocks.setSetting(...args)
+}))
+
+vi.mock("@/services/watchlists", () => ({
+  fetchWatchlistJobs: (...args: unknown[]) => mocks.fetchWatchlistJobs(...args),
+  fetchWatchlistSources: (...args: unknown[]) => mocks.fetchWatchlistSources(...args)
+}))
+
+vi.mock("@/hooks/useAntdMessage", () => ({
+  useAntdMessage: () => ({
+    info: (...args: unknown[]) => mocks.messageInfo(...args),
+    success: vi.fn(),
+    warning: vi.fn(),
+    error: vi.fn()
+  })
 }))
 
 vi.mock("@/hooks/useConnectionState", () => ({
@@ -154,6 +171,8 @@ describe("WatchlistsDiscoveryChatDrawer", () => {
     vi.clearAllMocks()
     mocks.hookCallArgs = []
     mocks.throwMissingRouter = false
+    mocks.fetchWatchlistJobs.mockResolvedValue({ items: [], total: 0, has_more: false })
+    mocks.fetchWatchlistSources.mockResolvedValue({ items: [], total: 0, has_more: false })
     window.location.hash = "#/watchlists"
     mocks.connectionState = {
       phase: ConnectionPhase.CONNECTED,
@@ -674,5 +693,56 @@ describe("WatchlistsDiscoveryChatDrawer", () => {
     expect(shortcutActions.onRefresh).toHaveBeenCalledTimes(1)
 
     trigger.remove()
+  })
+
+  it("shows an unscheduled hint after adding a verified feed when the watchlist has no active all-feeds monitor", async () => {
+    mocks.fetchWatchlistJobs.mockResolvedValue({ items: [], total: 0, has_more: false })
+    mocks.addVerifiedFeed.mockResolvedValue(true)
+    resetHookState({
+      messages: [
+        {
+          id: "msg-add-1",
+          role: "assistant",
+          content: "Found one verified feed.",
+          createdAt: "2026-12-28T00:00:00Z",
+          verifiedFeeds: [
+            {
+              resolvedUrl: "https://example.com/rss.xml",
+              suggestedName: "Example Security",
+              sourceType: "rss",
+              itemCount: 10,
+              sampleTitles: ["Sample"],
+              alreadyTracked: false,
+              adding: false,
+              added: false
+            }
+          ]
+        }
+      ]
+    })
+
+    render(
+      <WatchlistsDiscoveryChatDrawer
+        open
+        onClose={vi.fn()}
+        selectedWatchlistId={2}
+        watchlists={WATCHLISTS}
+        existingSources={[]}
+      />
+    )
+
+    await waitFor(() => {
+      expect(mocks.fetchWatchlistJobs).toHaveBeenCalledWith(
+        expect.objectContaining({ watchlist_id: 2 }),
+        expect.any(AbortSignal)
+      )
+    })
+
+    fireEvent.click(await screen.findByRole("button", { name: /Add to watchlist/i }))
+
+    await waitFor(() => {
+      expect(mocks.addVerifiedFeed).toHaveBeenCalledTimes(1)
+      expect(mocks.messageInfo).toHaveBeenCalledWith("Added · Not on a schedule yet")
+    })
   })
 })

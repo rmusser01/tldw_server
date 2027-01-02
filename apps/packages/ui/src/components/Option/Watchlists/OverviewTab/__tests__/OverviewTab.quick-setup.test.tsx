@@ -388,6 +388,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
 
   it("updates a persisted new source when its draft identity changes", async () => {
     mocks.fetchOverview.mockResolvedValue(overview(0, 0))
+    mocks.fetchSources.mockResolvedValue({ items: [], total: 0 })
     render(<OverviewTab />)
     fireEvent.click(await screen.findByRole("button", { name: "Set up briefing" }))
     if (pipeline().queryByLabelText("Add a new feed")) {
@@ -419,7 +420,7 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
     expect(mocks.updateSource.mock.calls[0]?.[1]).not.toHaveProperty("watchlist_id")
     expect(mocks.updateJob).toHaveBeenCalledWith(
       303,
-      expect.objectContaining({ scope: { sources: [501] }, active: false })
+      expect.objectContaining({ scope: { all_watchlist_sources: true }, active: false })
     )
     expect(mocks.createJob).toHaveBeenCalledTimes(1)
   })
@@ -480,5 +481,72 @@ describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
       expect.objectContaining({ scope: { sources: [12] }, active: false })
     ))
     expect(mocks.updateSource).not.toHaveBeenCalled()
+  })
+
+  it("emits all_watchlist_sources when all existing Watchlist feeds are selected", async () => {
+    render(<OverviewTab />)
+    await openPipelineWithSources()
+    await setExistingSourceSelected("Security Feed", true)
+    await reachTestStep()
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate 60-second sample" }))
+
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { all_watchlist_sources: true },
+        active: false,
+        watchlist_id: 42
+      })
+    ))
+  })
+
+  it("keeps all_watchlist_sources when activating after sources refetch returns the newly created feed", async () => {
+    mocks.fetchOverview.mockResolvedValue(overview(0, 0))
+    let created = false
+    mocks.fetchSources.mockImplementation(async () =>
+      created
+        ? {
+            items: [
+              { id: 501, name: "Policy feed", url: "https://example.com/one.xml", source_type: "rss", active: true }
+            ],
+            total: 1
+          }
+        : { items: [], total: 0 }
+    )
+    mocks.createSource.mockImplementationOnce(async () => {
+      created = true
+      return { id: 501, active: true, was_created: true, was_attached: true }
+    })
+
+    render(<OverviewTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Set up briefing" }))
+    if (pipeline().queryByLabelText("Add a new feed")) {
+      fireEvent.click(pipeline().getByLabelText("Add a new feed"))
+    }
+    fireEvent.change(pipeline().getByLabelText("Feed name"), { target: { value: "Policy feed" } })
+    fireEvent.change(pipeline().getByLabelText("Feed URL"), { target: { value: "https://example.com/one.xml" } })
+    fireEvent.click(pipeline().getByRole("button", { name: "Next: Cadence" }))
+    fireEvent.change(pipeline().getByLabelText("Monitor name"), { target: { value: "Policy monitor" } })
+    fireEvent.click(pipeline().getByRole("button", { name: "Next: Briefing" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Next: Delivery" }))
+    fireEvent.click(pipeline().getByRole("button", { name: "Next: Test" }))
+    const fetchesBeforeTest = mocks.fetchSources.mock.calls.length
+    fireEvent.click(pipeline().getByRole("button", { name: "Generate test report" }))
+
+    await waitFor(() => {
+      expect(mocks.createJob).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: { all_watchlist_sources: true }, active: false })
+      )
+      expect(mocks.fetchSources.mock.calls.length).toBeGreaterThan(fetchesBeforeTest)
+    })
+
+    fireEvent.click(await readyPipelineAction("Activate schedule"))
+
+    await waitFor(() => {
+      expect(mocks.updateJob).toHaveBeenCalledWith(
+        303,
+        expect.objectContaining({ scope: { all_watchlist_sources: true }, active: false })
+      )
+      expect(mocks.updateJob).toHaveBeenCalledWith(303, { active: true })
+    })
   })
 })

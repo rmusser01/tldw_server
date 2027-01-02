@@ -270,13 +270,17 @@
       "label": "Watchlist-Grundlagen",
       "description": "Erfahren Sie, wie Sie Feeds hinzufügen, Monitore erstellen und gesammelte Aktualisierungen prüfen",
       "setupTitle": "Ihre Watchlist",
-      "setupContent": "Wählen Sie hier eine Watchlist aus. „Watchlist erstellen“ führt Sie durch Quellen, Zeitplan, Format und Zustellung.",
+      "setupContent": "Wählen Sie hier eine Watchlist aus. „Watchlist erstellen“ führt Sie durch Feeds, Zeitplan, Format und Zustellung.",
+      "setupHealthTitle": "Einrichtung und Status",
+      "setupHealthContent": "Verwalten Sie hier Feeds, Monitore und Aktivität, damit Ihre Watchlist reibungslos weitersammelt.",
       "feedsTitle": "Feeds hinzufügen",
       "feedsContent": "Feeds sind Quellen wie RSS-Feeds oder Websites, die Ihre Monitore auf neue Inhalte prüfen.",
       "monitorsTitle": "Monitore erstellen",
       "monitorsContent": "Monitore laufen nach Zeitplan, um Inhalte aus Ihren Feeds abzurufen und zu verarbeiten. Sie finden sie neben Ihren Feeds; wählen Sie einen vordefinierten Zeitplan wie täglich oder stündlich.",
       "articlesTitle": "Aktualisierungen prüfen",
-      "articlesContent": "Aktualisierungen sind das, was Ihre Monitore gesammelt haben. Öffnen Sie „Aktualisierungen“, um sie zu lesen und zu sichten."
+      "articlesContent": "Aktualisierungen sind das, was Ihre Monitore gesammelt haben. Öffnen Sie „Aktualisierungen“, um sie zu lesen und zu sichten.",
+      "reportsTitle": "Berichte lesen",
+      "reportsContent": "Öffnen Sie „Berichte“, um erstellte Briefings zu lesen, Audio-Zusammenfassungen anzuhören und Vorlagen anzupassen."
     }
   },
   "monitoring": {

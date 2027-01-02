@@ -16,6 +16,7 @@ export interface UseItemsKeyboardNavOptions {
   onMarkPageReviewed: () => void
   onToggleReviewed: (item: ScrapedItem) => void
   onToggleBriefingQueue: (item: ScrapedItem) => void
+  onDeleteItem?: (item: ScrapedItem) => void
   onChatAboutItem: (item: ScrapedItem) => void
   onToggleItemSelected: (itemId: number, checked: boolean) => void
   onOpenOriginal: () => void
@@ -36,6 +37,7 @@ export const useItemsKeyboardNav = ({
   onMarkPageReviewed,
   onToggleReviewed,
   onToggleBriefingQueue,
+  onDeleteItem,
   onChatAboutItem,
   onToggleItemSelected,
   onOpenOriginal,
@@ -64,6 +66,20 @@ export const useItemsKeyboardNav = ({
           event.preventDefault()
           onMarkPageReviewed()
         }
+        return
+      }
+
+      if (event.key === "Delete") {
+        if (
+          !onDeleteItem ||
+          !selectedItem ||
+          updatingItemId !== null ||
+          batchReviewScope !== null
+        ) {
+          return
+        }
+        event.preventDefault()
+        onDeleteItem(selectedItem)
         return
       }
 
@@ -143,6 +159,7 @@ export const useItemsKeyboardNav = ({
       closeShortcuts,
       isBlockedTarget,
       onChatAboutItem,
+      onDeleteItem,
       onMarkPageReviewed,
       onMoveSelectionBy,
       onOpenOriginal,

@@ -279,11 +279,6 @@
     "params": 9,
     "reason": null
   },
-  "tldw_Server_API.app.core.DB_Management.Watchlists_DB:WatchlistsDatabase.ensure_schema": {
-    "lines": 748,
-    "params": 1,
-    "reason": null
-  },
   "tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies:build_chacha_rls_sql": {
     "lines": 549,
     "params": 0,

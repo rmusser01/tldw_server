@@ -315,7 +315,7 @@ describe("WatchlistSetupWizard", () => {
     expect(onCreateSources).toHaveBeenCalledTimes(1)
     expect(props.onUpdateJob).toHaveBeenCalledWith(
       77,
-      expect.objectContaining({ scope: { sources: [301] }, active: false })
+      expect.objectContaining({ scope: { all_watchlist_sources: true }, active: false })
     )
     expect(props.onCreateJob).toHaveBeenCalledTimes(1)
   }, 20_000)
@@ -356,7 +356,7 @@ describe("WatchlistSetupWizard", () => {
     expect(props.onUpdateSource).not.toHaveBeenCalled()
     expect(props.onUpdateJob).toHaveBeenCalledWith(
       77,
-      expect.objectContaining({ scope: { sources: [301] }, active: false })
+      expect.objectContaining({ scope: { all_watchlist_sources: true }, active: false })
     )
 
     fireEvent.click(pipeline.getByRole("button", { name: "Feeds" }))
@@ -370,7 +370,7 @@ describe("WatchlistSetupWizard", () => {
 
     await waitFor(() => expect(props.onUpdateJob).toHaveBeenCalledWith(
       77,
-      expect.objectContaining({ scope: { sources: [12] }, active: false })
+      expect.objectContaining({ scope: { all_watchlist_sources: true }, active: false })
     ))
     expect(props.onCreateSources).toHaveBeenCalledTimes(1)
     expect(props.onUpdateSource).not.toHaveBeenCalled()

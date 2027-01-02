@@ -16,7 +16,7 @@ interface ScopeSelectorProps {
   watchlistId?: number | null
 }
 
-type ScopeMode = "sources" | "groups" | "tags"
+type ScopeMode = "all" | "sources" | "groups" | "tags"
 const CATALOG_PARAMS = { page: 1, size: 200 }
 
 export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
@@ -30,15 +30,23 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
   const groupsQuery = useWatchlistsQuery("groups", CATALOG_PARAMS, ({ signal }) => fetchWatchlistGroups(CATALOG_PARAMS, signal))
   const tagsQuery = useWatchlistsQuery("tags", CATALOG_PARAMS, ({ signal }) => fetchWatchlistTags(CATALOG_PARAMS, signal))
 
+  const showAllMode = watchlistId != null || Boolean(value.all_watchlist_sources)
+
   // Initialize active mode once from initial value; do not yank tabs when user edits selections
   const getInitialMode = (): ScopeMode => {
+    if (value.all_watchlist_sources) return "all"
     if (value.sources?.length) return "sources"
     if (value.groups?.length) return "groups"
     if (value.tags?.length) return "tags"
-    return "sources"
+    return watchlistId != null ? "all" : "sources"
   }
 
   const [activeMode, setActiveMode] = useState<ScopeMode>(getInitialMode)
+  const effectiveActiveMode: ScopeMode = value.all_watchlist_sources
+    ? "all"
+    : activeMode === "all" && !showAllMode
+      ? "sources"
+      : activeMode
 
   const selectedSourceCount = value.sources?.length ?? 0
   const selectedGroupCount = value.groups?.length ?? 0
@@ -46,6 +54,20 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
   const inactiveSourcesCount = sources.filter((s) => !s.active).length
 
   const resolvedScopeSummary = useMemo(() => {
+    if (value.all_watchlist_sources) {
+      let activeCount = 0
+      let pausedCount = 0
+      for (const source of sources) {
+        if (source.active) activeCount += 1
+        else pausedCount += 1
+      }
+      return {
+        uniqueCount: sources.length,
+        activeCount,
+        pausedCount,
+        hasAnySelection: true
+      }
+    }
     const selectedSourceIds = new Set(value.sources ?? [])
     const selectedGroupIds = new Set(value.groups ?? [])
     const selectedTagsLower = new Set(
@@ -89,38 +111,86 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
       pausedCount,
       hasAnySelection: true
     }
-  }, [sources, value.groups, value.sources, value.tags])
+  }, [sources, value.all_watchlist_sources, value.groups, value.sources, value.tags])
 
   // Handle mode change
   const handleModeChange = (mode: string) => {
-    setActiveMode(mode as ScopeMode)
+    const nextMode = mode as ScopeMode
+    setActiveMode(nextMode)
+    if (nextMode === "all") {
+      onChange({ all_watchlist_sources: true })
+      return
+    }
+    if (value.all_watchlist_sources) {
+      const { all_watchlist_sources: _removed, ...rest } = value
+      onChange(rest)
+    }
   }
 
   // Handle source selection
   const handleSourcesChange = (sourceIds: number[]) => {
+    const { all_watchlist_sources: _removed, ...rest } = value
     onChange({
-      ...value,
+      ...rest,
       sources: sourceIds.length > 0 ? sourceIds : undefined
     })
   }
 
   // Handle group selection
   const handleGroupsChange = (groupIds: number[]) => {
+    const { all_watchlist_sources: _removed, ...rest } = value
     onChange({
-      ...value,
+      ...rest,
       groups: groupIds.length > 0 ? groupIds : undefined
     })
   }
 
   // Handle tag selection
   const handleTagsChange = (tagNames: string[]) => {
+    const { all_watchlist_sources: _removed, ...rest } = value
     onChange({
-      ...value,
+      ...rest,
       tags: tagNames.length > 0 ? tagNames : undefined
     })
   }
 
   const tabItems = [
+    ...(showAllMode
+      ? [
+          {
+            key: "all",
+            label: (
+              <span className="flex items-center gap-1.5" data-testid="watchlists-scope-mode-all">
+                <Rss className="h-3.5 w-3.5" />
+                <span>
+                  {t(
+                    "watchlists:jobs.scope.summary.allWatchlistFeeds",
+                    "All feeds in this Watchlist"
+                  )}
+                </span>
+              </span>
+            ),
+            children: (
+              <div className="space-y-1.5 text-sm text-text-muted">
+                {sourcesError && (
+                  <p role="alert">
+                    {t(
+                      "watchlists:jobs.scope.incomplete",
+                      "Some feeds could not be loaded. The list may be incomplete."
+                    )}
+                  </p>
+                )}
+                <p className="m-0">
+                  {t(
+                    "watchlists:jobs.scope.allWatchlistFeedsDescription",
+                    "Automatically includes every active feed currently in this Watchlist and any feeds you add later."
+                  )}
+                </p>
+              </div>
+            )
+          }
+        ]
+      : []),
     {
       key: "sources",
       label: (
@@ -291,26 +361,33 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
   return (
     <div className="border border-border rounded-lg p-3">
       <Tabs
-        activeKey={activeMode}
+        activeKey={effectiveActiveMode}
         onChange={handleModeChange}
         items={tabItems}
         size="small"
       />
       <div className="mt-2 space-y-1 text-xs text-text-muted">
         <div>
-          {activeMode === "sources" &&
+          {effectiveActiveMode === "all" &&
+            t(
+              "watchlists:jobs.scope.allWatchlistFeedsHelp",
+              "Monitor dynamically tracks all active feeds in this Watchlist."
+            )}
+          {effectiveActiveMode === "sources" &&
             t("watchlists:jobs.scope.sourcesHelp", "Monitor will fetch directly from selected feeds")}
-          {activeMode === "groups" &&
+          {effectiveActiveMode === "groups" &&
             t("watchlists:jobs.scope.groupsHelp", "Monitor will fetch from all feeds in selected groups")}
-          {activeMode === "tags" &&
+          {effectiveActiveMode === "tags" &&
             t("watchlists:jobs.scope.tagsHelp", "Monitor will fetch from all feeds with selected tags")}
         </div>
-        <div data-testid="scope-union-explainer">
-          {t(
-            "watchlists:jobs.scope.unionHelp",
-            "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection."
-          )}
-        </div>
+        {effectiveActiveMode !== "all" && (
+          <div data-testid="scope-union-explainer">
+            {t(
+              "watchlists:jobs.scope.unionHelp",
+              "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection."
+            )}
+          </div>
+        )}
         {resolvedScopeSummary.hasAnySelection && (
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <span

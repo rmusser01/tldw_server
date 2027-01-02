@@ -229,8 +229,13 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     RunStageRetryResponse,
     RunsListResponse,
     ScrapedItem,
+    ScrapedItemBatchDeleteRequest,
+    ScrapedItemBatchDeleteResponse,
     ScrapedItemBatchUpdateRequest,
     ScrapedItemBatchUpdateResponse,
+    ScrapedItemDeleteResponse,
+    ScrapedItemRestoreRequest,
+    ScrapedItemRestoreResponse,
     ScrapedItemSortMode,
     ScrapedItemSmartCountsResponse,
     ScrapedItemStoriesResponse,
@@ -847,7 +852,7 @@ def _register_watchlist_job_schedule(
 
         register_watchlist_schedule(
             db, row,
-            tenant_id=str(getattr(current_user, "tenant_id", "default")),
+            tenant_id=_resolve_request_tenant_id(current_user),
             timezone=_normalize_tz(row.schedule_timezone) or "UTC",
         )
         row = db.get_job(row.id)
@@ -1212,6 +1217,8 @@ def _raise_watchlists_validation_error(
 def _scope_has_selection(scope: dict[str, Any] | None) -> bool:
     if not isinstance(scope, dict):
         return False
+    if bool(scope.get("all_watchlist_sources")):
+        return True
     for key in ("sources", "groups", "tags"):
         raw = scope.get(key)
         if isinstance(raw, list):
@@ -2560,18 +2567,35 @@ async def check_sources_now(
     current_user: User = Depends(get_request_user),
     db=Depends(get_watchlists_db_for_user),
 ):
-    source_ids: list[int] = []
-    seen_ids: set[int] = set()
-    for raw_id in payload.source_ids:
-        source_id = int(raw_id)
-        if source_id in seen_ids:
-            continue
-        seen_ids.add(source_id)
-        source_ids.append(source_id)
-
     requested_watchlist_id = payload.watchlist_id
     if requested_watchlist_id is not None:
         _ensure_watchlist_exists(db, requested_watchlist_id)
+
+    truncated = False
+    if payload.all_watchlist_sources:
+        if requested_watchlist_id is None:
+            raise HTTPException(status_code=422, detail="watchlist_id_required_for_all_watchlist_sources")
+        resolved_ids = db.list_active_watchlist_source_ids(requested_watchlist_id, limit=201)
+        truncated = len(resolved_ids) > 200
+        source_ids = resolved_ids[:200]
+        if not source_ids:
+            return SourcesCheckNowResponse(
+                items=[],
+                total=0,
+                success=0,
+                failed=0,
+                ingested=0,
+                truncated=False,
+            )
+    else:
+        source_ids = []
+        seen_ids: set[int] = set()
+        for raw_id in payload.source_ids or []:
+            source_id = int(raw_id)
+            if source_id in seen_ids:
+                continue
+            seen_ids.add(source_id)
+            source_ids.append(source_id)
 
     manual_job_name = (
         f"[System] Manual Source Refresh (Watchlist #{requested_watchlist_id})"
@@ -2580,7 +2604,12 @@ async def check_sources_now(
     )
 
     def _ensure_manual_refresh_job() -> int:
-        list_kwargs: dict[str, Any] = {"q": manual_job_name, "limit": 50, "offset": 0}
+        list_kwargs: dict[str, Any] = {
+            "q": manual_job_name,
+            "limit": 50,
+            "offset": 0,
+            "include_system": True,
+        }
         if requested_watchlist_id is not None:
             list_kwargs["watchlist_id"] = requested_watchlist_id
         rows, _ = db.list_jobs(**list_kwargs)
@@ -2634,6 +2663,7 @@ async def check_sources_now(
 
     active_results: dict[int, SourceCheckNowItem] = {}
     run_id: int | None = None
+    ingested = 0
 
     if active_source_ids:
         try:
@@ -2647,6 +2677,7 @@ async def check_sources_now(
             )
             raw_run_id = run_result.get("run_id") if isinstance(run_result, dict) else None
             run_id = int(raw_run_id) if raw_run_id is not None else None
+            ingested = int(run_result.get("items_ingested") or 0) if isinstance(run_result, dict) else 0
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"watchlists.check_sources_now: run trigger failed for {active_source_ids}: {exc}")
             for source_id in active_source_ids:
@@ -2727,6 +2758,8 @@ async def check_sources_now(
         total=len(items),
         success=success,
         failed=failed,
+        ingested=ingested,
+        truncated=truncated,
     )
 
 
@@ -3539,7 +3572,7 @@ async def apply_starter_list(
         job_row = db.create_job(
             name=f"{watchlist_row.name} monitor",
             description=pack.description,
-            scope_json=json.dumps({"sources": [int(r.id) for r in applied_rows]}),
+            scope_json=json.dumps({"all_watchlist_sources": True}),
             schedule_expr=cron_expr,
             schedule_timezone=tz,
             active=True,
@@ -3777,12 +3810,15 @@ async def create_job(
         output_prefs,
         scheduled=bool(payload.schedule_expr),
     ).output_prefs
+    scope = payload.scope.model_dump(exclude_none=True)
     _validate_job_request(
-        scope=payload.scope or {},
+        scope=scope,
         schedule_expr=payload.schedule_expr,
         timezone=payload.timezone,
         output_prefs=output_prefs,
     )
+    if bool(scope.get("all_watchlist_sources")) and payload.watchlist_id is None:
+        raise HTTPException(status_code=422, detail="all_watchlist_sources_requires_watchlist_id")
     _ensure_watchlist_exists(db, payload.watchlist_id)
     try:
         jf_json = None
@@ -3794,7 +3830,7 @@ async def create_job(
         row = db.create_job(
             name=payload.name,
             description=payload.description,
-            scope_json=json.dumps(payload.scope or {}),
+            scope_json=json.dumps(scope),
             schedule_expr=payload.schedule_expr,
             schedule_timezone=payload.timezone,
             active=payload.active,
@@ -3837,42 +3873,52 @@ async def preview_job(
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
         scope = {}
 
-    selected: dict[int, Any] = {}
-    # One batched fetch for explicit scope source IDs instead of one get_source per ID,
-    # skipping invalid IDs individually and preserving scope["sources"] order.
-    scope_source_ids: list[int] = []
-    for raw_sid in scope.get("sources", []) or []:
-        try:
-            scope_source_ids.append(int(raw_sid))
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-            continue
-    if scope_source_ids:
-        try:
-            scope_sources_by_id = db.get_sources_by_ids(scope_source_ids)
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-            scope_sources_by_id = {}
-        for sid in scope_source_ids:
-            r = scope_sources_by_id.get(sid)
-            if r is not None and int(r.active or 0) == 1:
-                selected[int(r.id)] = r
-    tag_names = scope.get("tags") or []
-    if tag_names:
-        # Listing path: capped at _SOURCE_SCOPE_MAX (env-tunable) so tag
-        # enrichment stays a single batched query per page.
-        rows, _ = db.list_sources(q=None, tag_names=tag_names, limit=_SOURCE_SCOPE_MAX, offset=0)
-        for r in rows:
-            if int(r.active or 0) == 1:
-                selected[int(r.id)] = r
-    group_ids = scope.get("groups") or []
-    if group_ids:
-        try:
-            rows = db.list_sources_by_group_ids(group_ids, limit=_SOURCE_SCOPE_MAX)
+    if bool(scope.get("all_watchlist_sources")):
+        from tldw_Server_API.app.core.Watchlists.pipeline import _select_sources_for_scope
+
+        sources = _select_sources_for_scope(
+            db,
+            scope,
+            watchlist_id=getattr(job, "watchlist_id", None),
+            include_paused=False,
+        )
+    else:
+        selected: dict[int, Any] = {}
+        # One batched fetch for explicit scope source IDs instead of one get_source per ID,
+        # skipping invalid IDs individually and preserving scope["sources"] order.
+        scope_source_ids: list[int] = []
+        for raw_sid in scope.get("sources", []) or []:
+            try:
+                scope_source_ids.append(int(raw_sid))
+            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
+                continue
+        if scope_source_ids:
+            try:
+                scope_sources_by_id = db.get_sources_by_ids(scope_source_ids)
+            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
+                scope_sources_by_id = {}
+            for sid in scope_source_ids:
+                r = scope_sources_by_id.get(sid)
+                if r is not None and int(r.active or 0) == 1:
+                    selected[int(r.id)] = r
+        tag_names = scope.get("tags") or []
+        if tag_names:
+            # Listing path: capped at _SOURCE_SCOPE_MAX (env-tunable) so tag
+            # enrichment stays a single batched query per page.
+            rows, _ = db.list_sources(q=None, tag_names=tag_names, limit=_SOURCE_SCOPE_MAX, offset=0)
             for r in rows:
                 if int(r.active or 0) == 1:
                     selected[int(r.id)] = r
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-            pass
-    sources = list(selected.values())
+        group_ids = scope.get("groups") or []
+        if group_ids:
+            try:
+                rows = db.list_sources_by_group_ids(group_ids, limit=_SOURCE_SCOPE_MAX)
+                for r in rows:
+                    if int(r.active or 0) == 1:
+                        selected[int(r.id)] = r
+            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
+                pass
+        sources = list(selected.values())
 
     # Load job filters and include-only gating default
     raw_filters = {}
@@ -4207,6 +4253,9 @@ async def update_job(
         enforce_schedule=("schedule_expr" in patch or "schedule_timezone" in patch),
         enforce_email_recipients="output_prefs_json" in patch,
     )
+    effective_watchlist_id = patch.get("watchlist_id", current.watchlist_id)
+    if bool(effective_scope.get("all_watchlist_sources")) and effective_watchlist_id is None:
+        raise HTTPException(status_code=422, detail="all_watchlist_sources_requires_watchlist_id")
     if patch.get("schedule_expr"):
         from tldw_Server_API.app.services.workflows_scheduler import delete_retired_watchlist_schedule
 
@@ -4250,7 +4299,7 @@ async def update_job(
 
             register_watchlist_schedule(
                 db, r,
-                tenant_id=str(getattr(current_user, "tenant_id", "default")),
+                tenant_id=_resolve_request_tenant_id(current_user),
                 timezone=_normalize_tz(r.schedule_timezone) or "UTC",
                 force=(current.schedule_expr, current.schedule_timezone, current.active)
                 != (r.schedule_expr, r.schedule_timezone, r.active),
@@ -4467,7 +4516,7 @@ async def restore_job(
 
             register_watchlist_schedule(
                 db, row,
-                tenant_id=str(getattr(current_user, "tenant_id", "default")),
+                tenant_id=_resolve_request_tenant_id(current_user),
                 timezone=_normalize_tz(row.schedule_timezone) or "UTC",
             )
             row = db.get_job(row.id)
@@ -6735,6 +6784,62 @@ async def batch_update_scraped_items(
     return ScrapedItemBatchUpdateResponse(**result)
 
 
+@router.post(
+    "/items/batch-delete",
+    response_model=ScrapedItemBatchDeleteResponse,
+    summary="Soft-delete scraped items in batch",
+)
+async def batch_delete_scraped_items(
+    payload: ScrapedItemBatchDeleteRequest = Body(...),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+):
+    _ = current_user
+    _ensure_watchlist_exists(db, payload.watchlist_id)
+    scope = payload.scope.model_dump(exclude_none=True) if payload.scope is not None else None
+    try:
+        result = db.batch_delete_items(
+            watchlist_id=payload.watchlist_id,
+            item_ids=payload.item_ids,
+            scope=scope,
+            exclude_queued=payload.exclude_queued,
+            dry_run=payload.dry_run,
+            limit=payload.limit,
+            undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="watchlist_not_found") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return ScrapedItemBatchDeleteResponse(**result)
+
+
+@router.post(
+    "/items/restore",
+    response_model=ScrapedItemRestoreResponse,
+    summary="Restore recently deleted scraped items",
+)
+async def restore_scraped_items(
+    payload: ScrapedItemRestoreRequest = Body(...),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+):
+    _ = current_user
+    result = db.restore_deleted_items(payload.item_ids)
+    restored_count = int(result.get("restored_count") or 0)
+    restored_ids = list(result.get("restored_ids") or [])
+    expired_ids = list(result.get("expired_ids") or [])
+    if restored_count == 0:
+        if expired_ids:
+            raise HTTPException(status_code=410, detail="item_restore_expired")
+        raise HTTPException(status_code=404, detail="item_not_found")
+    return ScrapedItemRestoreResponse(
+        restored_count=restored_count,
+        restored_ids=restored_ids,
+        expired_ids=expired_ids,
+    )
+
+
 @router.get(
     "/items/stories",
     response_model=ScrapedItemStoriesResponse,
@@ -6824,6 +6929,27 @@ async def update_scraped_item(
             event_timestamp=_utcnow_iso(),
         )
     return _row_to_scraped_item(row)
+
+
+@router.delete(
+    "/items/{item_id}",
+    response_model=ScrapedItemDeleteResponse,
+    summary="Soft-delete a scraped item",
+)
+async def delete_scraped_item(
+    item_id: int = Path(..., ge=1),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+):
+    _ = current_user
+    try:
+        result = db.soft_delete_item(
+            item_id,
+            undo_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="item_not_found") from None
+    return ScrapedItemDeleteResponse(success=True, **result)
 
 
 @router.get(

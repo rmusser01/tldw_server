@@ -432,3 +432,57 @@ def test_watchlists_postgres_counts_articles_once(request: pytest.FixtureRequest
     feed = Feed(WatchlistsDatabase(user_id="9", backend=_pg_backend(db_name)))
     feed.run(("x" * 3000 + "1", "error"), ("x" * 3000 + "2", "error"))
     assert unread(feed) == 2
+
+
+def test_watchlists_postgres_leaves_out_manual_refresh_monitors(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+):
+    _client, db_name = request.getfixturevalue("isolated_test_environment")
+    backend = _pg_backend(db_name)
+    owner = WatchlistsDatabase(user_id="1", backend=backend)
+    watchlist = owner.create_watchlist(name="News").id
+
+    def monitor(db: WatchlistsDatabase, name: str, watchlist_id: int | None = None) -> int:
+        return db.create_job(
+            name=name,
+            description=None,
+            scope_json="{}",
+            schedule_expr="0 8 * * *",
+            schedule_timezone="UTC",
+            active=True,
+            max_concurrency=None,
+            per_host_delay_ms=None,
+            retry_policy_json=None,
+            output_prefs_json=None,
+            watchlist_id=watchlist_id,
+        ).id
+
+    mine = monitor(owner, "Refresh daily", watchlist)
+    system = monitor(owner, "[System] Manual Source Refresh (Watchlist #1)", watchlist)
+    # This owner has nothing to recover: only a manual refresh monitor.
+    monitor(WatchlistsDatabase(user_id="2", backend=backend), "[System] Manual Source Refresh")
+
+    # Every other filter binds its own value, so the order of the bound pattern matters.
+    for filters in ({}, {"q": "Refresh", "watchlist_id": watchlist, "active": True}):
+        scope = {"q": None, "limit": 10, "offset": 0, **filters}
+        rows, total = owner.list_jobs(**scope)
+        assert ([row.id for row in rows], total) == ([mine], 1)
+        rows, total = owner.list_jobs(**scope, include_system=True)
+        assert ({row.id for row in rows}, total) == ({mine, system}, 2)
+
+    assert [job.id for job in owner.list_orphaned_scheduled_jobs()] == [mine]
+    assert WatchlistsDatabase.list_shared_orphaned_schedule_owners(backend) == ["1"]
+    assert owner.get_watchlist_summaries([watchlist])[watchlist]["monitors"] == 1
+
+    run = backend.execute
+
+    def execute(sql, params=None, **kwargs):
+        # The overview also sends literal status patterns, which open PRs 5969 (TASK-17032) and 6059 bind.
+        # Escape only those here; this does nothing once either is merged and can then go.
+        if "Manual Source Refresh" not in sql and ("'paused%'" in sql or "'%error%'" in sql):
+            sql = sql.replace("%", "%%")
+        return run(sql, params, **kwargs)
+
+    monkeypatch.setattr(backend, "execute", execute)
+    for scope_id in (None, watchlist):
+        assert owner.get_overview_summary(watchlist_id=scope_id)["jobs"]["total"] == 1

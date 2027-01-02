@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   fetchAlerts: vi.fn(),
   fetchClaimClusters: vi.fn(),
   fetchJobClaimClusters: vi.fn(),
+  fetchScrapedItem: vi.fn(),
   fetchJobs: vi.fn(),
   fetchSources: vi.fn(),
   fetchRules: vi.fn(),
@@ -34,7 +35,14 @@ const mocks = vi.hoisted(() => ({
   setRunsStatusFilter: vi.fn(),
   openRunDetail: vi.fn(),
   openJobForm: vi.fn(),
-  modalConfirm: vi.fn()
+  modalConfirm: vi.fn(),
+  messageInfo: vi.fn(),
+  accountGeneration: 1
+}))
+
+vi.mock("@/services/watchlists-account-boundary", () => ({
+  getWatchlistsAccountGeneration: () => mocks.accountGeneration,
+  watchWatchlistsAccountChanges: () => () => {}
 }))
 
 vi.mock("react-i18next", () => {
@@ -160,7 +168,11 @@ vi.mock("antd", async () => {
       null
     ]
   })
-  return { ...actual, Alert, Button, Checkbox, Drawer, Empty, Input, Modal, Segmented, Select, Switch, Tag, Tooltip }
+  const message = {
+    ...actual.message,
+    info: (...args: unknown[]) => mocks.messageInfo(...args)
+  }
+  return { ...actual, Alert, Button, Checkbox, Drawer, Empty, Input, Modal, Segmented, Select, Switch, Tag, Tooltip, message }
 })
 
 vi.mock("@/store/watchlists", () => ({
@@ -191,6 +203,7 @@ vi.mock("@/services/watchlists", () => ({
   deleteWatchlistContentAlertRule: (...args: unknown[]) => mocks.deleteRule(...args),
   fetchClaimClusters: (...args: unknown[]) => mocks.fetchClaimClusters(...args),
   fetchJobClaimClusters: (...args: unknown[]) => mocks.fetchJobClaimClusters(...args),
+  fetchScrapedItem: (...args: unknown[]) => mocks.fetchScrapedItem(...args),
   fetchWatchlistContentAlertRules: (...args: unknown[]) => mocks.fetchRules(...args),
   fetchWatchlistContentAlerts: (...args: unknown[]) => mocks.fetchAlerts(...args),
   fetchWatchlistJobs: (...args: unknown[]) => mocks.fetchJobs(...args),
@@ -266,6 +279,7 @@ describe("AlertsTab", () => {
     mocks.alertSeed = null
     mocks.setAlertSeed.mockImplementation(seed => { mocks.alertSeed = seed })
     mocks.selectedWatchlistId = 42
+    mocks.accountGeneration = 1
     mocks.alertsItemFilter = null
     mocks.alertsRuleFilter = null
     mocks.fetchSources.mockResolvedValue({ items: [], total: 0 })
@@ -697,6 +711,7 @@ describe("AlertsTab", () => {
       item_id: 502,
       title: "Second critical alert"
     }
+    mocks.fetchScrapedItem.mockResolvedValue({ id: 501, source_id: 11, title: alert.title })
     mocks.fetchAlerts.mockResolvedValue({ items: [alert, secondAlert], total: 2 })
 
     render(<AlertsTab />)
@@ -710,9 +725,12 @@ describe("AlertsTab", () => {
     expect(mocks.setActiveTab).toHaveBeenCalledWith("sources")
 
     fireEvent.click(screen.getByTestId("watchlists-alert-nav-item-99"))
-    expect(mocks.setItemsSelectedSourceId).toHaveBeenCalledWith(11)
-    expect(mocks.setItemsSearchQuery).toHaveBeenCalledWith(alert.title)
-    expect(mocks.setActiveTab).toHaveBeenCalledWith("items")
+    await waitFor(() => {
+      expect(mocks.fetchScrapedItem).toHaveBeenCalledWith(501)
+      expect(mocks.setItemsSelectedSourceId).toHaveBeenCalledWith(11)
+      expect(mocks.setItemsSearchQuery).toHaveBeenCalledWith(alert.title)
+      expect(mocks.setActiveTab).toHaveBeenCalledWith("items")
+    })
 
     fireEvent.click(screen.getByTestId("watchlists-alert-nav-run-99"))
     expect(mocks.setRunsJobFilter).toHaveBeenCalledWith(22)
@@ -732,6 +750,50 @@ describe("AlertsTab", () => {
       expect(mocks.updateAlert).toHaveBeenCalledWith(42, 99, { status: "read" })
       expect(mocks.updateAlert).toHaveBeenCalledWith(42, 100, { status: "read" })
     })
+  })
+
+  it("shows an info message without crashing or navigating when an alert item was deleted (404 / item_not_found)", async () => {
+    mocks.fetchAlerts.mockResolvedValue({ items: [alert], total: 1 })
+    mocks.fetchScrapedItem.mockRejectedValueOnce(
+      Object.assign(new Error("item_not_found"), { status: 404, detail: "item_not_found" })
+    )
+
+    render(<AlertsTab />)
+    expect(await screen.findByText(alert.title)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("watchlists-alert-nav-item-99"))
+    await waitFor(() => {
+      expect(mocks.messageInfo).toHaveBeenCalledWith("This update was deleted")
+    })
+    expect(mocks.setActiveTab).not.toHaveBeenCalledWith("items")
+  })
+
+  it("aborts item navigation and deleted-item toast if the active account changes mid-request", async () => {
+    mocks.fetchAlerts.mockResolvedValue({ items: [alert], total: 1 })
+    let resolveItem!: (value: unknown) => void
+    mocks.fetchScrapedItem.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveItem = resolve
+      })
+    )
+
+    render(<AlertsTab />)
+    expect(await screen.findByText(alert.title)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("watchlists-alert-nav-item-99"))
+    await waitFor(() => {
+      expect(mocks.fetchScrapedItem).toHaveBeenCalledWith(501)
+    })
+
+    mocks.accountGeneration += 1
+    resolveItem({ id: 501, title: alert.title })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(mocks.setActiveTab).not.toHaveBeenCalledWith("items")
+    expect(mocks.setItemsSearchQuery).not.toHaveBeenCalled()
+    expect(mocks.messageInfo).not.toHaveBeenCalled()
   })
 
   it("passes alertsItemFilter as server item_id param, preserves server pagination, and provides a clearable chip", async () => {

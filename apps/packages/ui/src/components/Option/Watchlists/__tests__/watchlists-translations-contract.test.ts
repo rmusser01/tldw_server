@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
+import { watchlistsTutorials } from "@/tutorials/definitions/watchlists"
 
 const root = path.join(process.cwd(), "src/assets/locale")
 
@@ -11,8 +12,8 @@ const flatten = (value: unknown, prefix = ""): Array<[string, string]> =>
         flatten(nested, prefix ? `${prefix}.${key}` : key)
       )
 
-const read = (language: string): Map<string, string> =>
-  new Map(flatten(JSON.parse(readFileSync(path.join(root, language, "watchlists.json"), "utf8"))))
+const read = (language: string, namespace = "watchlists"): Map<string, string> =>
+  new Map(flatten(JSON.parse(readFileSync(path.join(root, language, `${namespace}.json`), "utf8"))))
 
 const english = read("en")
 const languages = readdirSync(root).filter((language) => language !== "en")
@@ -33,6 +34,52 @@ it("has English copy for every Watchlists key the page uses", () => {
   )
   expect(used.length).toBeGreaterThan(1000)
   expect([...new Set(used)].filter((key) => !english.has(key) && !families.has(key))).toEqual([])
+})
+
+it("shows the text written in the code for each tooltip with a literal title", () => {
+  // The locale file wins over the text in the code, so a reused key or outdated copy shows the wrong tooltip.
+  const tooltips = sourceFiles(path.join(process.cwd(), "src/components/Option/Watchlists")).flatMap((file) =>
+    [
+      ...readFileSync(file, "utf8").matchAll(
+        /<Tooltip\s+title=\{\s*t\(\s*"watchlists:([\w.-]+)",\s*("(?:[^"\\]|\\.)*")/g
+      )
+    ].map((match) => ({ key: match[1], written: JSON.parse(match[2]) as string }))
+  )
+  expect(tooltips.length).toBeGreaterThan(10)
+  expect(tooltips.filter(({ key, written }) => english.get(key) !== written)).toEqual([])
+})
+
+it("shows the text written in the code in the visual template editor", () => {
+  const file = path.join(process.cwd(), "src/components/Option/Watchlists/TemplatesTab/VisualComposerPane.tsx")
+  const texts = [
+    ...readFileSync(file, "utf8").matchAll(/\bt\(\s*"watchlists:([\w.-]+)",\s*("(?:[^"\\]|\\.)*")/g)
+  ].map((match) => ({ key: match[1], written: JSON.parse(match[2]) as string }))
+  expect(texts.length).toBeGreaterThan(10)
+  expect(texts.filter(({ key, written }) => english.get(key) !== written)).toEqual([])
+})
+
+const tourTexts = watchlistsTutorials
+  .flatMap((tour) => [
+    { key: tour.labelKey, written: tour.labelFallback },
+    { key: tour.descriptionKey, written: tour.descriptionFallback },
+    ...tour.steps.flatMap((step) => [
+      { key: step.titleKey, written: step.titleFallback },
+      { key: step.contentKey, written: step.contentFallback }
+    ])
+  ])
+  .map(({ key, written }) => ({ key: key.replace("tutorials:", ""), written }))
+
+it("shows the text written in the code in the Watchlists tour", () => {
+  const copy = read("en", "tutorials")
+  expect(tourTexts.filter(({ key, written }) => copy.get(key) !== written)).toEqual([])
+})
+
+it.each(["en", ...languages])("names the Setup & Health tab the same everywhere in %s", (language) => {
+  const copy = read(language)
+  const name = copy.get("subViews.collect")
+  expect(name).toBeTruthy()
+  expect(copy.get("mobileNav.collectGroup")).toBe(name)
+  expect(read(language, "tutorials").get("watchlists.basics.setupHealthTitle")).toBe(name)
 })
 
 const resolveNested = (tree: Record<string, unknown>, dottedKey: string): unknown => {
@@ -80,8 +127,66 @@ it("never resolves a Watchlists translation key in any namespace to a non-string
 const placeholders = (text: string): string[] =>
   [...new Set([...text.matchAll(/{{\s*(\w+)\s*}}/g)].map((match) => match[1]))].sort()
 
+// Names, addresses, code samples and technical terms that read the same in all or most languages.
+const sameAsEnglish = new Set([
+  "alerts.matchModes.regex",
+  "alerts.ruleKinds.cve",
+  "alerts.ruleKinds.ioc",
+  "alerts.ruleKinds.regex",
+  "discoveryChat.sourceType.rss",
+  "jobs.form.audioBackgroundTrackPlaceholder",
+  "jobs.form.audioVoiceMapPlaceholder",
+  "jobs.form.emailBodyHtml",
+  "outputs.chatbookPath",
+  "overview.latest.delivery.chatbookDestination",
+  "overview.onboarding.quickSetup.placeholders.sourceUrl",
+  "overview.pipelineSetup.fields.chatbookDelivery",
+  "overview.pipelineSetup.receipt.destinations.chatbook",
+  "settings.diagnostics.adminCrossUser",
+  "sources.columns.url",
+  "sources.form.contentSelectorPlaceholder",
+  "sources.form.dateSelectorPlaceholder",
+  "sources.form.guidSelectorPlaceholder",
+  "sources.form.itemSelectorPlaceholder",
+  "sources.form.linkSelectorPlaceholder",
+  "sources.form.summarySelectorPlaceholder",
+  "sources.form.titleSelectorPlaceholder",
+  "sources.form.url",
+  "starterLists.timezonePlaceholder",
+  "templates.namePlaceholder"
+])
+
+const wordCount = (text: string): number =>
+  (text.replace(/{{.*?}}/g, " ").match(/\p{L}{2,}/gu) ?? []).length
+
+const leftInEnglish = (copy: Map<string, string>, minimumWords: number): string[] =>
+  [...copy]
+    .filter(
+      ([key, text]) =>
+        text === english.get(key) && wordCount(text) >= minimumWords && !sameAsEnglish.has(key)
+    )
+    .map(([key]) => key)
+
+it("does not leave a label in English in most languages", () => {
+  // A short label can be the same word in a few languages ("Status", "Format"), but not in most of them.
+  const counts = new Map<string, number>()
+  for (const key of languages.flatMap((language) => leftInEnglish(read(language), 1))) {
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  expect([...counts].filter(([, count]) => count > languages.length / 2).map(([key]) => key)).toEqual([])
+})
+
 describe.each(languages)("Watchlists copy in %s", (language) => {
   const copy = read(language)
+
+  it("does not leave a phrase in English", () => {
+    expect(leftInEnglish(copy, 3)).toEqual([])
+  })
+
+  it("translates every text of the tour", () => {
+    const tour = read(language, "tutorials")
+    expect(tourTexts.filter(({ key, written }) => [undefined, written].includes(tour.get(key)))).toEqual([])
+  })
 
   it("has every English string", () => {
     expect([...english.keys()].filter((key) => !copy.has(key))).toEqual([])

@@ -4,6 +4,7 @@ import {
   Empty,
   Input,
   Pagination,
+  Popover,
   Select,
   Space,
   Switch,
@@ -18,6 +19,7 @@ import {
   BookOpen,
   CheckCircle2,
   Circle,
+  Clock,
   Compass,
   Copy,
   Download,
@@ -51,6 +53,7 @@ import {
   getWatchlistSettings,
   getWatchlistSource,
   restoreWatchlistSource,
+  updateWatchlistJob,
   updateWatchlistSource
 } from "@/services/watchlists"
 import type {
@@ -94,7 +97,12 @@ import {
   type SourceHealthCategory,
   type SourceStatusIconToken
 } from "./sourceStatus"
-import { findActiveSourceUsage, mapActiveSourceUsage } from "./source-usage"
+import {
+  findActiveSourceUsage,
+  findScheduledSourceUsage,
+  mapActiveSourceUsage,
+  mapScheduledSourceUsage
+} from "./source-usage"
 import { createWatchlistsUndoScopeChangedError, mapWatchlistsError, toWatchlistsUndoError } from "../shared/watchlists-error"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 import { buildClonedWatchlistSourcePayload } from "./clone-utils"
@@ -108,6 +116,7 @@ const SOURCE_TYPE_COLORS: Record<SourceType, string> = {
 }
 const EMPTY_SOURCES: WatchlistSource[] = []
 const EMPTY_GROUPS: WatchlistGroup[] = []
+const EMPTY_JOBS: WatchlistJob[] = []
 const EMPTY_TAGS: WatchlistTag[] = []
 const CATALOG_PARAMS = { page: 1, size: 200 }
 const SOURCE_USAGE_LOOKUP_PAGE_SIZE = 200
@@ -179,6 +188,7 @@ export const SourcesTab: React.FC = () => {
   const setSelectedGroupId = useWatchlistsStore((s) => s.setSelectedGroupId)
   const setSelectedTagName = useWatchlistsStore((s) => s.setSelectedTagName)
   const openSourceForm = useWatchlistsStore((s) => s.openSourceForm)
+  const openJobForm = useWatchlistsStore((s) => s.openJobForm)
   const closeSourceForm = useWatchlistsStore((s) => s.closeSourceForm)
   const openDiscoveryChat = useWatchlistsStore((s) => s.openDiscoveryChat)
   const openStarterLists = useWatchlistsStore((s) => s.openStarterLists)
@@ -196,6 +206,13 @@ export const SourcesTab: React.FC = () => {
   const [sourceCloneDraft, setSourceCloneDraft] = useState<WatchlistSourceCreate | null>(null)
   const [bulkMoveTargetValue, setBulkMoveTargetValue] = useState<BulkMoveTargetValue>(null)
   const [checkingSourceIds, setCheckingSourceIds] = useState<number[]>([])
+  const [checkingAllFeeds, setCheckingAllFeeds] = useState(false)
+  const checkingAllTokenRef = useRef<symbol | null>(null)
+  const [attachingSourceIds, setAttachingSourceIds] = useState<number[]>([])
+  const attachingSourceIdsRef = useRef<Set<number>>(new Set())
+  const [attachingMonitorIds, setAttachingMonitorIds] = useState<number[]>([])
+  const attachingMonitorIdsRef = useRef<Set<number>>(new Set())
+  const [attachPopoverSourceId, setAttachPopoverSourceId] = useState<number | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [seenDrawerSourceId, setSeenDrawerSourceId] = useState<number | null>(null)
   const [feedToolsOpen, setFeedToolsOpen] = useState(false)
@@ -351,6 +368,44 @@ export const SourcesTab: React.FC = () => {
   }, [allFetchedSources, groups, hasCompleteSourceCatalog])
   const { data: tagsPage } = useWatchlistsQuery("tags", CATALOG_PARAMS, ({ signal }) => fetchWatchlistTags(CATALOG_PARAMS, signal))
   const tags = Array.isArray(tagsPage?.items) ? tagsPage.items : EMPTY_TAGS
+  const watchlistJobsParams = {
+    watchlist_id: selectedWatchlistId ?? undefined,
+    page: 1,
+    size: 200
+  }
+  const watchlistJobsQuery = useWatchlistsQuery(
+    "jobs",
+    watchlistJobsParams,
+    ({ signal }) => fetchWatchlistJobs(watchlistJobsParams, signal),
+    { enabled: selectedWatchlistId != null }
+  )
+  const watchlistJobs = Array.isArray(watchlistJobsQuery.data?.items)
+    ? watchlistJobsQuery.data.items
+    : EMPTY_JOBS
+  const scheduledUsageBySourceId = useMemo(
+    () => mapScheduledSourceUsage(watchlistJobs, sources),
+    [watchlistJobs, sources]
+  )
+  const hasActiveScheduledAllFeedsMonitor = useMemo(
+    () =>
+      watchlistJobs.some(
+        (job) =>
+          job.active &&
+          Boolean(job.schedule_expr?.trim()) &&
+          Boolean(job.scope?.all_watchlist_sources)
+      ),
+    [watchlistJobs]
+  )
+  const explicitScheduledMonitors = useMemo(
+    () =>
+      watchlistJobs.filter(
+        (job) =>
+          job.active &&
+          Boolean(job.schedule_expr?.trim()) &&
+          !job.scope?.all_watchlist_sources
+      ),
+    [watchlistJobs]
+  )
   const { data: settings } = useWatchlistsQuery("settings", {}, ({ signal }) => getWatchlistSettings(signal))
 
   const selectedSources = useMemo(
@@ -368,7 +423,7 @@ export const SourcesTab: React.FC = () => {
   const hasActiveFilters = useMemo(
     () =>
       Boolean(
-        selectedGroupId ||
+        selectedGroupId != null ||
           selectedTagName ||
           selectedTypeFilter ||
           selectedHealthFilter ||
@@ -376,6 +431,7 @@ export const SourcesTab: React.FC = () => {
       ),
     [selectedGroupId, selectedTagName, selectedTypeFilter, selectedHealthFilter, sourcesSearch]
   )
+  const isFilteredWatchlistCheck = selectedWatchlistId != null && hasActiveFilters
   const unifiedEmptyState = shouldShowUnifiedWatchlistsEmptyState({
     groupsCount: groups.length,
     sourcesCount: sources.length,
@@ -1152,6 +1208,199 @@ export const SourcesTab: React.FC = () => {
     void executeCheckNow(normalizedIds)
   }, [executeCheckNow, t])
 
+  const executeCheckAllFeeds = useCallback(async () => {
+    if (!isCurrentAccount() || checkingAllTokenRef.current) return
+    const fallbackActiveIds = normalizeSourceIds(
+      allFetchedSources.filter((source) => source.active).map((source) => source.id)
+    )
+    if (selectedWatchlistId == null && fallbackActiveIds.length === 0) {
+      message.info(
+        t(
+          "watchlists:items.checkFeeds.noActiveFeedsGlobal",
+          "No active feeds to check. Enable or add feeds in the Feeds tab."
+        )
+      )
+      return
+    }
+    const token = Symbol()
+    checkingAllTokenRef.current = token
+    setCheckingAllFeeds(true)
+    try {
+      const result =
+        selectedWatchlistId != null
+          ? await checkWatchlistSourcesNow([], {
+              watchlist_id: selectedWatchlistId,
+              all_watchlist_sources: true
+            })
+          : await checkWatchlistSourcesNow(fallbackActiveIds)
+      if (!isCurrentAccount() || checkingAllTokenRef.current !== token) return
+      const checkedCount =
+        typeof result.total === "number"
+          ? result.total
+          : Array.isArray(result.items)
+            ? result.items.length
+            : 0
+      const ingestedCount = typeof result.ingested === "number" ? result.ingested : 0
+      const failedCount = typeof result.failed === "number" ? result.failed : 0
+      const successCount =
+        typeof result.success === "number"
+          ? result.success
+          : Math.max(checkedCount - failedCount, 0)
+      const viewUpdatesAction = (
+        <Button
+          type="link"
+          size="small"
+          className="px-0"
+          data-testid="watchlists-sources-view-updates"
+          onClick={() => setActiveTab("items")}
+        >
+          {t("watchlists:sources.viewInUpdates", "View in Updates")}
+        </Button>
+      )
+
+      if (checkedCount === 0 && failedCount === 0) {
+        message.info(
+          t(
+            "watchlists:items.checkFeeds.noActiveFeeds",
+            "No active feeds in this watchlist. Enable or add feeds in the Feeds tab."
+          )
+        )
+      } else if (failedCount === 0) {
+        message.success({
+          content: (
+            <span>
+              {ingestedCount > 0
+                ? t(
+                    "watchlists:items.checkFeeds.successWithNew",
+                    "Checked {{count}} feeds · {{ingested}} new updates",
+                    { count: checkedCount, ingested: ingestedCount }
+                  )
+                : t(
+                    "watchlists:items.checkFeeds.successUpToDate",
+                    "Checked {{count}} feeds · All up to date",
+                    { count: checkedCount }
+                  )}{" "}
+              {viewUpdatesAction}
+            </span>
+          )
+        })
+      } else if (successCount > 0) {
+        message.warning({
+          content: (
+            <span>
+              {ingestedCount > 0
+                ? t(
+                    "watchlists:items.checkFeeds.partialWithNew",
+                    "Checked {{count}} feeds · {{ingested}} new updates · {{failed}} failed",
+                    { count: checkedCount, ingested: ingestedCount, failed: failedCount }
+                  )
+                : t(
+                    "watchlists:items.checkFeeds.partial",
+                    "Checked {{count}} feeds · {{failed}} failed",
+                    { count: checkedCount, failed: failedCount }
+                  )}{" "}
+              {viewUpdatesAction}
+            </span>
+          )
+        })
+      } else {
+        message.error(t("watchlists:sources.checkAllError", "Failed to check feeds"))
+      }
+
+      await invalidateWatchlists("sources", "items", "items-counts", "overview")
+    } catch (err) {
+      console.error("Failed to check all feeds:", err)
+      if (isCurrentAccount() && checkingAllTokenRef.current === token) {
+        message.error(t("watchlists:sources.checkAllError", "Failed to check feeds"))
+      }
+    } finally {
+      if (checkingAllTokenRef.current === token) {
+        checkingAllTokenRef.current = null
+        setCheckingAllFeeds(false)
+      }
+    }
+  }, [allFetchedSources, invalidateWatchlists, isCurrentAccount, message, selectedWatchlistId, setActiveTab, t])
+
+  const requestCheckAllFeeds = useCallback(() => {
+    if ((!isFilteredWatchlistCheck && serverSourcesTotal === 0) || checkingAllFeeds || checkingAllTokenRef.current) return
+    if (isFilteredWatchlistCheck) {
+      modal.confirm({
+        rootClassName: "watchlists-portal",
+        title: t(
+          "watchlists:sources.checkAllActiveConfirmTitle",
+          "Check all active feeds in this Watchlist now?"
+        ),
+        content: t(
+          "watchlists:sources.checkAllConfirmDescription",
+          "This will check every active feed in this Watchlist for new updates."
+        ),
+        okText: t("watchlists:sources.checkAllFeeds", "Check all feeds"),
+        cancelText: t("common:cancel", "Cancel"),
+        onOk: () => executeCheckAllFeeds()
+      })
+      return
+    }
+    if (serverSourcesTotal > 1) {
+      modal.confirm({
+        rootClassName: "watchlists-portal",
+        title: t(
+          "watchlists:sources.checkAllConfirmTitle",
+          "Check all {{count}} feeds now?",
+          { count: serverSourcesTotal }
+        ),
+        content: t(
+          "watchlists:sources.checkAllConfirmDescription",
+          "This will check every active feed in this Watchlist for new updates."
+        ),
+        okText: t("watchlists:sources.checkAllFeeds", "Check all feeds"),
+        cancelText: t("common:cancel", "Cancel"),
+        onOk: () => executeCheckAllFeeds()
+      })
+      return
+    }
+    void executeCheckAllFeeds()
+  }, [checkingAllFeeds, executeCheckAllFeeds, isFilteredWatchlistCheck, modal, serverSourcesTotal, t])
+
+  const handleAttachSourceToMonitor = useCallback(async (
+    source: WatchlistSource,
+    monitor: WatchlistJob
+  ) => {
+    if (
+      !isCurrentAccount() ||
+      attachingSourceIdsRef.current.has(source.id) ||
+      attachingMonitorIdsRef.current.has(monitor.id)
+    ) return
+    attachingSourceIdsRef.current.add(source.id)
+    attachingMonitorIdsRef.current.add(monitor.id)
+    setAttachingSourceIds((prev) => Array.from(new Set([...prev, source.id])))
+    setAttachingMonitorIds((prev) => Array.from(new Set([...prev, monitor.id])))
+    try {
+      const nextSources = Array.from(new Set([...(monitor.scope?.sources ?? []), source.id]))
+      await updateWatchlistJob(monitor.id, {
+        scope: { ...monitor.scope, sources: nextSources }
+      })
+      if (!isCurrentAccount()) return
+      setAttachPopoverSourceId((current) => (current === source.id ? null : current))
+      message.success(
+        t("watchlists:sources.includedInMonitor", "Added {{source}} to {{monitor}}", {
+          source: source.name,
+          monitor: monitor.name
+        })
+      )
+      await invalidateWatchlists("jobs", "sources", "overview")
+    } catch (err) {
+      console.error("Failed to attach feed to monitor:", err)
+      if (isCurrentAccount()) {
+        message.error(t("watchlists:sources.includeInMonitorError", "Failed to add feed to monitor"))
+      }
+    } finally {
+      attachingSourceIdsRef.current.delete(source.id)
+      attachingMonitorIdsRef.current.delete(monitor.id)
+      setAttachingSourceIds((prev) => prev.filter((id) => id !== source.id))
+      setAttachingMonitorIds((prev) => prev.filter((id) => id !== monitor.id))
+    }
+  }, [invalidateWatchlists, isCurrentAccount, message, t])
+
   const toggleSourceSelection = useCallback((source: WatchlistSource) => {
     setSelectedRowKeys((previousKeys) => {
       const selectedSet = new Set(previousKeys.map((key) => String(key)))
@@ -1248,7 +1497,7 @@ export const SourcesTab: React.FC = () => {
       await updateWatchlistSource(sourceFormEditId, values)
       message.success(t("watchlists:sources.updated", "Source updated"))
     } else {
-      await createWatchlistSource({
+      const created = await createWatchlistSource({
         ...values,
         ...(sourceCloneDraft
           ? {
@@ -1260,13 +1509,31 @@ export const SourcesTab: React.FC = () => {
               watchlist_id: selectedWatchlistId ?? undefined
             })
       })
+      if (!isCurrentAccount()) return
+      const createdIsUnscheduled =
+        !sourceCloneDraft &&
+        watchlistJobsQuery.isSuccess &&
+        findScheduledSourceUsage(watchlistJobs, {
+          id: typeof created?.id === "number" ? created.id : -1,
+          group_ids: Array.isArray(created?.group_ids)
+            ? created.group_ids
+            : values.group_ids ?? [],
+          tags: Array.isArray(created?.tags) ? created.tags : values.tags ?? [],
+          watchlist_ids: Array.isArray(created?.watchlist_ids)
+            ? created.watchlist_ids
+            : selectedWatchlistId != null
+              ? [selectedWatchlistId]
+              : undefined
+        }).length === 0
       message.success(
         sourceCloneDraft
           ? t(
               "watchlists:sources.cloneSuccess",
               "Feed cloned as an inactive copy. Review and enable it when ready."
             )
-          : t("watchlists:sources.created", "Source created")
+          : createdIsUnscheduled
+            ? t("watchlists:sources.createdNotScheduled", "Added · Not on a schedule yet")
+            : t("watchlists:sources.created", "Source created")
       )
     }
     handleCloseSourceForm()
@@ -1410,7 +1677,7 @@ export const SourcesTab: React.FC = () => {
     {
       title: t("watchlists:sources.columns.status", "Status"),
       key: "status",
-      width: 180,
+      width: 240,
       render: (_, record) => renderSourceStatus(record)
     },
     {
@@ -1571,6 +1838,88 @@ export const SourcesTab: React.FC = () => {
             {t("watchlists:sources.resume", "Resume feed")}
           </Button>
         )}
+        {watchlistJobsQuery.isSuccess &&
+          source.active &&
+          (scheduledUsageBySourceId.get(source.id)?.length ?? 0) === 0 && (
+            <>
+              <Badge
+                variant="warning"
+                size="sm"
+                data-testid={`watchlists-source-not-scheduled-${source.id}`}
+              >
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="h-3 w-3" aria-hidden />
+                  <span>{t("watchlists:sources.notScheduled", "Not scheduled")}</span>
+                </span>
+              </Badge>
+              {explicitScheduledMonitors.length === 1 ? (() => {
+                const targetMonitor = explicitScheduledMonitors[0]
+                const isAttachBusy =
+                  attachingSourceIds.includes(source.id) ||
+                  attachingMonitorIds.includes(targetMonitor.id)
+                return (
+                  <Button
+                    size="small"
+                    loading={isAttachBusy}
+                    disabled={isAttachBusy}
+                    data-testid={`watchlists-source-include-monitor-${source.id}`}
+                    onClick={() => void handleAttachSourceToMonitor(source, targetMonitor)}
+                  >
+                    {t("watchlists:sources.includeInMonitor", "Include in monitor")}
+                  </Button>
+                )
+              })() : explicitScheduledMonitors.length > 1 ? (
+                <Popover
+                  rootClassName="watchlists-portal"
+                  trigger="click"
+                  open={attachPopoverSourceId === source.id}
+                  onOpenChange={(open) => setAttachPopoverSourceId(open ? source.id : null)}
+                  content={
+                    <div className="flex min-w-44 flex-col gap-1">
+                      {explicitScheduledMonitors.map((monitor) => {
+                        const isMonitorBusy =
+                          attachingSourceIds.includes(source.id) ||
+                          attachingMonitorIds.includes(monitor.id)
+                        return (
+                          <Button
+                            key={monitor.id}
+                            type="text"
+                            size="small"
+                            block
+                            className="justify-start"
+                            loading={isMonitorBusy}
+                            disabled={isMonitorBusy}
+                            onClick={() => void handleAttachSourceToMonitor(source, monitor)}
+                          >
+                            {monitor.name}
+                          </Button>
+                        )
+                      })}
+                    </div>
+                  }
+                >
+                  <Button
+                    size="small"
+                    loading={attachingSourceIds.includes(source.id)}
+                    data-testid={`watchlists-source-include-monitor-${source.id}`}
+                  >
+                    {t("watchlists:sources.includeInMonitor", "Include in monitor")}
+                  </Button>
+                </Popover>
+              ) : (
+                <Button
+                  size="small"
+                  data-testid={`watchlists-source-setup-schedule-${source.id}`}
+                  onClick={() => {
+                    setActiveTab("jobs")
+                    openJobForm()
+                  }}
+                >
+                  {t("watchlists:sources.setUpSchedule", "Set up schedule")}
+                </Button>
+              )}
+            </>
+          )}
       </div>
     )
   }
@@ -1845,6 +2194,15 @@ export const SourcesTab: React.FC = () => {
             </Button>
           )}
           <Button
+            icon={<RefreshCw className="h-4 w-4" aria-hidden />}
+            loading={checkingAllFeeds}
+            disabled={(!isFilteredWatchlistCheck && serverSourcesTotal === 0) || checkingAllFeeds}
+            onClick={requestCheckAllFeeds}
+            data-testid="watchlists-sources-check-all"
+          >
+            {t("watchlists:sources.checkAllFeeds", "Check all feeds")}
+          </Button>
+          <Button
             icon={<BookOpen className="h-4 w-4" />}
             onClick={openStarterLists}
             data-testid="watchlists-sources-starter-lists"
@@ -1917,7 +2275,7 @@ export const SourcesTab: React.FC = () => {
                   }}
                   loading={sourcesLoading}
                 >
-                  {t("common:refresh", "Refresh")}
+                  {t("watchlists:sources.reloadList", "Reload list")}
                 </Button>
                 <Button
                   type="text"
@@ -2202,7 +2560,14 @@ export const SourcesTab: React.FC = () => {
         tags={tags}
         defaultGroupId={selectedGroupId}
         watchlistId={selectedWatchlistId}
-        onImported={() => void refreshSourceCatalog()}
+        onImported={() => {
+          void refreshSourceCatalog()
+          if (watchlistJobsQuery.isSuccess && !hasActiveScheduledAllFeedsMonitor) {
+            message.info(
+              t("watchlists:sources.createdNotScheduled", "Added · Not on a schedule yet")
+            )
+          }
+        }}
       />
 
       <SourceSeenDrawer

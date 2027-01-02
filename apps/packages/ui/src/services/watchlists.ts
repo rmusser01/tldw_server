@@ -14,8 +14,12 @@ import type {
   RunDetailResponse,
   ScrapedItem,
   ScrapedItemAlertFilterParams,
+  ScrapedItemBatchDeleteRequest,
+  ScrapedItemBatchDeleteResponse,
   ScrapedItemBatchUpdateRequest,
   ScrapedItemBatchUpdateResponse,
+  ScrapedItemDeleteResponse,
+  ScrapedItemRestoreResponse,
   ScrapedItemSortMode,
   ScrapedItemSmartCounts,
   ScrapedItemUpdate,
@@ -541,14 +545,18 @@ export const clearSourceSeen = async (
 
 export const checkWatchlistSourcesNow = async (
   sourceIds: number[],
-  options?: { watchlist_id?: number }
+  options?: { watchlist_id?: number; all_watchlist_sources?: boolean }
 ): Promise<SourcesCheckNowResponse> => {
-  const body: { source_ids: number[]; watchlist_id?: number } = { source_ids: sourceIds }
-  if (options?.watchlist_id != null) {
-    body.watchlist_id = options.watchlist_id
-  }
+  const body:
+    | { watchlist_id: number; all_watchlist_sources: true }
+    | { source_ids: number[]; watchlist_id?: number } =
+    options?.all_watchlist_sources && options?.watchlist_id != null
+      ? { watchlist_id: options.watchlist_id, all_watchlist_sources: true }
+      : options?.watchlist_id != null
+        ? { source_ids: sourceIds, watchlist_id: options.watchlist_id }
+        : { source_ids: sourceIds }
   return bgRequest<SourcesCheckNowResponse>({
-    path: "/api/v1/watchlists/sources/check-now" as any,
+    path: "/api/v1/watchlists/sources/check-now",
     method: "POST",
     timeoutMs: 600000,
     body
@@ -1083,6 +1091,17 @@ export const fetchScrapedItemSmartCounts = async (
   })
 }
 
+export const fetchScrapedItem = async (
+  itemId: number,
+  signal?: AbortSignal
+): Promise<ScrapedItem> => {
+  return bgRequest<ScrapedItem>({
+    path: `/api/v1/watchlists/items/${itemId}` as ClientPathRuntimeWithQuery,
+    ...(signal && { abortSignal: signal }),
+    method: "GET"
+  })
+}
+
 export const updateScrapedItem = async (
   itemId: number,
   updates: ScrapedItemUpdate
@@ -1102,6 +1121,82 @@ export const batchUpdateScrapedItems = async (
     method: "POST",
     body: payload
   })
+}
+
+export const deleteScrapedItem = async (
+  itemId: number
+): Promise<ScrapedItemDeleteResponse> => {
+  return bgRequest<ScrapedItemDeleteResponse>({
+    path: `/api/v1/watchlists/items/${itemId}` as ClientPathRuntimeWithQuery,
+    method: "DELETE"
+  })
+}
+
+export const batchDeleteScrapedItems = async (
+  payload: ScrapedItemBatchDeleteRequest
+): Promise<ScrapedItemBatchDeleteResponse> => {
+  return bgRequest<ScrapedItemBatchDeleteResponse>({
+    path: "/api/v1/watchlists/items/batch-delete",
+    method: "POST",
+    body: payload
+  })
+}
+
+const MAX_SCRAPED_ITEM_RESTORE_BATCH = 5000
+
+export const restoreScrapedItems = async (
+  itemIds: number[]
+): Promise<ScrapedItemRestoreResponse> => {
+  if (itemIds.length <= MAX_SCRAPED_ITEM_RESTORE_BATCH) {
+    return bgRequest<ScrapedItemRestoreResponse>({
+      path: "/api/v1/watchlists/items/restore",
+      method: "POST",
+      body: { item_ids: itemIds }
+    })
+  }
+  const restoredIds: number[] = []
+  const expiredIds: number[] = []
+  let restoredCount = 0
+  let lastExpiredError: unknown = null
+
+  for (let start = 0; start < itemIds.length; start += MAX_SCRAPED_ITEM_RESTORE_BATCH) {
+    const chunk = itemIds.slice(start, start + MAX_SCRAPED_ITEM_RESTORE_BATCH)
+    try {
+      const response = await bgRequest<ScrapedItemRestoreResponse>({
+        path: "/api/v1/watchlists/items/restore",
+        method: "POST",
+        body: { item_ids: chunk }
+      })
+      restoredCount += Number(response.restored_count || 0)
+      if (Array.isArray(response.restored_ids)) {
+        restoredIds.push(...response.restored_ids)
+      }
+      if (Array.isArray(response.expired_ids)) {
+        expiredIds.push(...response.expired_ids)
+      }
+    } catch (error) {
+      const status =
+        typeof error === "object" && error !== null && "status" in error
+          ? Number((error as { status?: unknown }).status)
+          : undefined
+      if (status === 410) {
+        lastExpiredError = error
+        expiredIds.push(...chunk)
+        continue
+      }
+      throw error
+    }
+  }
+
+  if (restoredCount === 0 && lastExpiredError !== null) {
+    throw lastExpiredError
+  }
+
+  return {
+    restored_count: restoredCount,
+    restored_ids: restoredIds,
+    expired_ids: expiredIds
+  }
 }
 
 export const fetchWatchlistItemViews = async (

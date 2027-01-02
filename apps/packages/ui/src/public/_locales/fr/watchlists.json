@@ -1226,6 +1226,9 @@
   "overview_allClear_manual": {
     "message": "Aucun problème détecté. Aucun moniteur n’est planifié."
   },
+  "overview_allClear_healthy": {
+    "message": "Tous les flux et moniteurs sont en bon état."
+  },
   "overview_stats_feedProblems": {
     "message": "{{count}} avec problèmes"
   },
@@ -1340,6 +1343,27 @@
   "alerts_filters_allFeeds": {
     "message": "Tous les flux"
   },
+  "alerts_filters_searchRules": {
+    "message": "Rechercher des règles"
+  },
+  "alerts_filters_ruleSeverity": {
+    "message": "Filtrer les règles par gravité"
+  },
+  "alerts_filters_ruleKind": {
+    "message": "Filtrer les règles par type"
+  },
+  "alerts_filters_allKinds": {
+    "message": "Tous les types"
+  },
+  "alerts_filters_ruleState": {
+    "message": "Filtrer les règles par état"
+  },
+  "alerts_filters_allStates": {
+    "message": "Tous les états"
+  },
+  "alerts_filters_showingFeedsOfTotal": {
+    "message": "Flux affichés dans la liste des filtres : {{shown}} sur {{total}}."
+  },
   "alerts_emptyInboxNoRules": {
     "message": "Les alertes apparaissent ici lorsqu’une mise à jour correspond à l’une de vos règles."
   },
@@ -1348,6 +1372,171 @@
   },
   "alerts_totalItems_other": {
     "message": "{{total}} alertes"
+  },
+  "alerts_ruleKinds_keyword": {
+    "message": "Mot-clé"
+  },
+  "alerts_ruleKinds_descriptor": {
+    "message": "Descripteur"
+  },
+  "alerts_ruleKinds_classification": {
+    "message": "Classification"
+  },
+  "alerts_ruleKinds_entity": {
+    "message": "Entité"
+  },
+  "alerts_ruleKinds_regex": {
+    "message": "Regex"
+  },
+  "alerts_ruleKinds_phrase": {
+    "message": "Expression"
+  },
+  "alerts_ruleGuidance_keywordPlaceholder": {
+    "message": "ex. : compromission de la chaîne d’approvisionnement"
+  },
+  "alerts_ruleGuidance_keywordHelper": {
+    "message": "Correspond à des mots ou expressions en texte brut dans le titre, le résumé ou le corps de la mise à jour."
+  },
+  "alerts_ruleGuidance_descriptorPlaceholder": {
+    "message": "ex. : exploitation active"
+  },
+  "alerts_ruleGuidance_descriptorHelper": {
+    "message": "Correspond à des expressions décrivant des menaces ou des événements, extraites des articles."
+  },
+  "alerts_ruleGuidance_classificationPlaceholder": {
+    "message": "ex. : rançongiciel, zero-day"
+  },
+  "alerts_ruleGuidance_classificationHelper": {
+    "message": "Correspond aux libellés de classification ou de catégorie des articles."
+  },
+  "alerts_ruleGuidance_entityPlaceholder": {
+    "message": "ex. : OpenSSL, APT29"
+  },
+  "alerts_ruleGuidance_entityHelper": {
+    "message": "Correspond aux noms d’organisations, de produits, d’acteurs malveillants ou de personnes."
+  },
+  "alerts_ruleGuidance_iocPlaceholder": {
+    "message": "ex. : 198.51.100.42 ou evil.example"
+  },
+  "alerts_ruleGuidance_iocHelper": {
+    "message": "Correspond aux indicateurs de compromission tels que les adresses IP, les domaines, les hachages ou les URL."
+  },
+  "alerts_ruleGuidance_cvePlaceholder": {
+    "message": "ex. : CVE-2026-12345"
+  },
+  "alerts_ruleGuidance_cveHelper": {
+    "message": "Correspond aux identifiants de vulnérabilité CVE (correspondance exacte ou par préfixe)."
+  },
+  "alerts_ruleGuidance_regexPlaceholder": {
+    "message": "ex. : CVE-202[56]-\\d{4,}"
+  },
+  "alerts_ruleGuidance_regexHelper": {
+    "message": "Recherche à l’aide d’une expression régulière (utilise toujours le mode de correspondance Regex)."
+  },
+  "alerts_ruleGuidance_phrasePlaceholder": {
+    "message": "ex. : compromission de la chaîne d’approvisionnement"
+  },
+  "alerts_matchModes_contains": {
+    "message": "Contient"
+  },
+  "alerts_matchModes_exact": {
+    "message": "Exact"
+  },
+  "alerts_matchModes_regex": {
+    "message": "Regex"
+  },
+  "alerts_severities_info": {
+    "message": "Info"
+  },
+  "alerts_severities_low": {
+    "message": "Faible"
+  },
+  "alerts_severities_medium": {
+    "message": "Moyenne"
+  },
+  "alerts_severities_high": {
+    "message": "Élevée"
+  },
+  "alerts_severities_critical": {
+    "message": "Critique"
+  },
+  "alerts_statuses_unread": {
+    "message": "Non lue"
+  },
+  "alerts_statuses_read": {
+    "message": "Lue"
+  },
+  "alerts_statuses_dismissed": {
+    "message": "Ignorée"
+  },
+  "alerts_statuses_all": {
+    "message": "Toutes"
+  },
+  "alerts_bulkEnableSuccess": {
+    "message": "Règles activées : {{count}}."
+  },
+  "alerts_bulkDisableSuccess": {
+    "message": "Règles désactivées : {{count}}."
+  },
+  "alerts_bulkDismissSuccess": {
+    "message": "Alertes ignorées : {{count}}."
+  },
+  "alerts_bulkMarkReadSuccess": {
+    "message": "Alertes marquées comme lues : {{count}}."
+  },
+  "alerts_subViewAria": {
+    "message": "Vues des alertes"
+  },
+  "alerts_subViews_inbox": {
+    "message": "Boîte de réception des alertes"
+  },
+  "alerts_subViews_rules": {
+    "message": "Règles d’alerte ({{count}})"
+  },
+  "alerts_subViews_topics": {
+    "message": "Sujets suivis"
+  },
+  "alerts_filteredByItem": {
+    "message": "Filtre : élément n°{{id}}"
+  },
+  "alerts_clearItemFilter": {
+    "message": "Effacer le filtre par élément"
+  },
+  "alerts_filteredByRule": {
+    "message": "Filtre : règle n°{{id}}"
+  },
+  "alerts_clearRuleFilter": {
+    "message": "Effacer le filtre par règle"
+  },
+  "alerts_bulkSelectedCount": {
+    "message": "Sélection : {{count}}"
+  },
+  "alerts_selectPage": {
+    "message": "Sélectionner la page"
+  },
+  "alerts_selectAlertAria": {
+    "message": "Sélectionner l’alerte : {{title}}"
+  },
+  "alerts_enabled": {
+    "message": "Activée"
+  },
+  "alerts_selectAllRules": {
+    "message": "Sélectionner les règles"
+  },
+  "alerts_emptyFilteredRules": {
+    "message": "Aucune règle ne correspond à ces filtres."
+  },
+  "alerts_selectRuleAria": {
+    "message": "Sélectionner la règle {{name}}"
+  },
+  "alerts_toggleRuleAria": {
+    "message": "Activer ou désactiver la règle {{name}}"
+  },
+  "alerts_editRuleAria": {
+    "message": "Modifier la règle {{name}}"
+  },
+  "alerts_deleteRuleAria": {
+    "message": "Supprimer la règle {{name}}"
   },
   "healthBar_showAllViewsTooltip": {
     "message": "Afficher chaque vue dans son propre onglet"
@@ -1619,6 +1808,12 @@
   "runs_attention_stalled": {
     "message": "Bloquées : {{count}}."
   },
+  "runs_attention_showFailedPartial": {
+    "message": "Afficher les échecs et les exécutions partielles"
+  },
+  "runs_attention_showActive": {
+    "message": "Afficher les exécutions actives"
+  },
   "runs_statusLabels_partial": {
     "message": "Terminée partiellement"
   },
@@ -1736,6 +1931,9 @@
   "runs_sources_editAria": {
     "message": "Modifier le flux : {{name}}"
   },
+  "runs_sources_resumed": {
+    "message": "Repris"
+  },
   "runs_totalItems_one": {
     "message": "{{total}} exécution"
   },
@@ -1774,6 +1972,15 @@
   },
   "items_filters_summary": {
     "message": "Résumé"
+  },
+  "items_filters_duplicate": {
+    "message": "Doublon"
+  },
+  "items_filters_ignored": {
+    "message": "Ignoré"
+  },
+  "items_filters_duplicates": {
+    "message": "Doublons"
   },
   "items_unknownSource": {
     "message": "Flux inconnu"
@@ -1909,6 +2116,12 @@
   },
   "items_stories_heading": {
     "message": "Même actualité dans {{count}} flux"
+  },
+  "items_stories_articleCount": {
+    "message": "Articles : {{count}}"
+  },
+  "items_stories_markStoryRead": {
+    "message": "Marquer l’actualité comme lue"
   },
   "reports_builder_includeExcluded": {
     "message": "Lister ce qui a été exclu"
@@ -2090,11 +2303,29 @@
   "settings_clusters_columns_subscribed": {
     "message": "Inclus"
   },
+  "settings_clusters_columns_topic": {
+    "message": "Sujet suivi"
+  },
+  "settings_clusters_trackedTopicsTitle": {
+    "message": "Sujets suivis"
+  },
+  "settings_clusters_movedHint": {
+    "message": "Gérez les abonnements aux sujets suivis de chaque moniteur dans Alertes → Sujets suivis."
+  },
+  "settings_clusters_openInAlerts": {
+    "message": "Ouvrir Sujets suivis dans Alertes"
+  },
+  "settings_clusters_showingMonitorsOfTotal": {
+    "message": "Moniteurs affichés : {{shown}} sur {{total}}."
+  },
+  "settings_notificationsLink": {
+    "message": "Préférences de notification"
+  },
   "documentTitle": {
     "message": "{{name}} | Listes de veille"
   },
   "subViews_collect": {
-    "message": "Flux et moniteurs"
+    "message": "Configuration et état"
   },
   "subViews_review": {
     "message": "Mises à jour et activité"
@@ -2152,6 +2383,18 @@
   },
   "audioProvider_description": {
     "message": "L’audio échouera tant que ce serveur n’aura pas de fournisseur vocal opérationnel. Les briefings écrits ne sont pas concernés."
+  },
+  "audioProvider_noVoicesDescription": {
+    "message": "Le service vocal est accessible, mais aucune voix n’est configurée pour les briefings audio. Les briefings écrits ne sont pas concernés."
+  },
+  "audioProvider_noVoicesTitle": {
+    "message": "Aucune voix de synthèse disponible"
+  },
+  "audioProvider_unknownDescription": {
+    "message": "Les briefings audio peuvent échouer si aucun fournisseur vocal n’est configuré sur ce serveur. Les briefings écrits ne sont pas concernés."
+  },
+  "audioProvider_unknownTitle": {
+    "message": "Impossible de vérifier l’état du fournisseur vocal"
   },
   "items_batch_scope_selected": {
     "message": "mises à jour sélectionnées"
@@ -2328,7 +2571,7 @@
     "message": "Vue d’ensemble"
   },
   "mobileNav_collectGroup": {
-    "message": "Collecte"
+    "message": "Configuration et état"
   },
   "mobileNav_reviewGroup": {
     "message": "Examen"
@@ -3065,6 +3308,9 @@
   "errors_next_generic": {
     "message": "Relancez la requête. Si le problème persiste, consultez les diagnostics du serveur."
   },
+  "errors_next_publishedTemplateReadOnly": {
+    "message": "Les modèles par défaut publiés sont en lecture seule. Utilisez « Enregistrer comme copie » pour créer un modèle modifiable."
+  },
   "commandPalette_open": {
     "message": "Palette de commandes"
   },
@@ -3233,6 +3479,9 @@
   "alerts_validation_saveFailed": {
     "message": "Impossible d’enregistrer la règle d’alerte de contenu"
   },
+  "alerts_validation_invalidRegex": {
+    "message": "Expression régulière non valide : {{reason}}"
+  },
   "alerts_form_name": {
     "message": "Nom de la règle"
   },
@@ -3274,6 +3523,21 @@
   },
   "alerts_actions_dismiss": {
     "message": "Ignorer"
+  },
+  "alerts_actions_markAllRead": {
+    "message": "Tout marquer comme lu"
+  },
+  "alerts_actions_markSelectedRead": {
+    "message": "Marquer la sélection comme lue"
+  },
+  "alerts_actions_dismissSelected": {
+    "message": "Ignorer la sélection"
+  },
+  "alerts_actions_enableSelected": {
+    "message": "Activer la sélection"
+  },
+  "alerts_actions_disableSelected": {
+    "message": "Désactiver la sélection"
   },
   "alerts_ids_item": {
     "message": "Élément n°{{id}}"
@@ -3427,6 +3691,12 @@
   },
   "help_topics_claimClusters_description": {
     "message": "Abonnez-vous à des groupes d’affirmations pour suivre l’évolution d’une même affirmation dans vos flux, sans étiquetage manuel."
+  },
+  "help_topics_clusters_description": {
+    "message": "Abonnez-vous à des groupes d’affirmations pour suivre l’évolution d’une même affirmation dans vos flux, sans étiquetage manuel."
+  },
+  "help_shortLabel": {
+    "message": "Aide"
   },
   "sources_title": {
     "message": "Flux"
@@ -4907,6 +5177,9 @@
   "items_sort_unreadFirst": {
     "message": "Non lus d’abord"
   },
+  "items_sort_alertSeverity": {
+    "message": "Gravité de l’alerte"
+  },
   "items_empty": {
     "message": "Aucune mise à jour trouvée"
   },
@@ -5087,11 +5360,44 @@
   "items_shortcuts_help": {
     "message": "Ouvrir ce panneau d’aide sur les raccourcis."
   },
+  "items_shortcuts_toggleQueue": {
+    "message": "Ajouter la mise à jour sélectionnée à la file du briefing (étoile) ou l’en retirer."
+  },
+  "items_shortcuts_chat": {
+    "message": "Ouvrir une discussion sur la mise à jour sélectionnée."
+  },
+  "items_shortcuts_focusSearch": {
+    "message": "Aller au champ de recherche des mises à jour."
+  },
+  "items_shortcuts_toggleSelect": {
+    "message": "Cocher ou décocher la mise à jour sélectionnée."
+  },
+  "items_shortcuts_markPageRead": {
+    "message": "Marquer toutes les mises à jour visibles de cette page comme lues."
+  },
+  "items_shortcuts_readerHelpHint": {
+    "message": "Raccourcis clavier du lecteur"
+  },
+  "items_shortcuts_readerHintStrip": {
+    "message": "Raccourcis : j/k (naviguer), m (lu ou non lu), s (étoile/file), c (discuter), / (rechercher), o (ouvrir l’original), Suppr (supprimer la mise à jour)."
+  },
   "items_live_selectionChanged": {
     "message": "{{title}} de {{source}} sélectionné ({{state}})."
   },
   "items_live_selectionCleared": {
     "message": "Aucune mise à jour sélectionnée."
+  },
+  "items_live_markedReviewed": {
+    "message": "Marquée comme lue : {{title}}."
+  },
+  "items_live_markedUnreviewed": {
+    "message": "Marquée comme non lue : {{title}}."
+  },
+  "items_live_queuedForReport": {
+    "message": "Ajoutée à la file du rapport : {{title}}."
+  },
+  "items_live_removedFromReport": {
+    "message": "Retirée de la file du rapport : {{title}}."
   },
   "items_alertSummary_openAlerts": {
     "message": "Ouvrir Alertes"
@@ -5225,6 +5531,12 @@
   "reports_evidence_columns_link": {
     "message": "Lien"
   },
+  "reports_evidence_errorFallback": {
+    "message": "Impossible de charger l’instantané des preuves."
+  },
+  "reports_evidence_openInUpdates": {
+    "message": "Ouvrir dans Mises à jour"
+  },
   "outputs_title": {
     "message": "Rapports"
   },
@@ -5306,6 +5618,9 @@
   "outputs_live_deliveryChangedMultiple": {
     "message": "Statut de livraison mis à jour pour {{count}} rapports."
   },
+  "outputs_live_deleted": {
+    "message": "Rapport supprimé : {{title}}."
+  },
   "outputs_deliveryOverflowTitle": {
     "message": "Autres statuts de livraison"
   },
@@ -5329,6 +5644,9 @@
   },
   "outputs_deliveryStatus_stored": {
     "message": "Stockée"
+  },
+  "outputs_deliveryStatus_issues": {
+    "message": "Problèmes"
   },
   "outputs_audioStatus_completed": {
     "message": "Terminé"
@@ -5735,6 +6053,21 @@
   "templates_preview_liveEmpty": {
     "message": "Aucun contenu d’aperçu pour l’instant. Le modèle sera rendu après un court délai."
   },
+  "templates_preview_sampleDataOption": {
+    "message": "Exemple de données de briefing (intégré)"
+  },
+  "templates_preview_sampleNote": {
+    "message": "L’aperçu en direct est rendu localement avec l’exemple de données de briefing intégré."
+  },
+  "templates_preview_useSampleData": {
+    "message": "Aperçu avec des données d’exemple"
+  },
+  "templates_preview_runAria": {
+    "message": "Exécution ou données d’exemple pour l’aperçu"
+  },
+  "templates_preview_runLabel": {
+    "message": "Moniteur"
+  },
   "templates_docs_title": {
     "message": "Variables disponibles"
   },
@@ -5797,6 +6130,9 @@
   },
   "items_savedViews_importPartialError_other": {
     "message": "{{count}} vues enregistrées n’ont pas pu être importées ; vous pouvez réessayer."
+  },
+  "items_savedViews_nameAria": {
+    "message": "Nom de la vue enregistrée"
   },
   "items_alertSummary_total_one": {
     "message": "{{count}} correspondance"
@@ -5942,6 +6278,24 @@
   "reports_builder_excludedCount_other": {
     "message": "{{count}} mises à jour hors file"
   },
+  "reports_builder_queueLoadError": {
+    "message": "Impossible de charger les mises à jour en file pour cette exécution."
+  },
+  "reports_builder_requireReviewed": {
+    "message": "Exiger des mises à jour lues"
+  },
+  "reports_builder_allowWeakEvidence": {
+    "message": "Autoriser les preuves faibles"
+  },
+  "reports_builder_queueErrorTitle": {
+    "message": "Impossible de charger les mises à jour en file"
+  },
+  "reports_builder_selectedOfTotal": {
+    "message": "Sélection : {{selected}} sur {{total}}"
+  },
+  "reports_builder_queueUnavailable": {
+    "message": "Mises à jour en file indisponibles"
+  },
   "jobs_scope_summary_feedCount_one": {
     "message": "{{count}} flux"
   },
@@ -5987,8 +6341,29 @@
   "alerts_form_sourceTagsPlaceholder": {
     "message": "advisory, cti"
   },
+  "alerts_form_namePlaceholder": {
+    "message": "ex. : Veille des CVE critiques"
+  },
+  "alerts_form_testSampleLabel": {
+    "message": "Tester le motif sur un exemple de texte"
+  },
+  "alerts_form_testSamplePlaceholder": {
+    "message": "Collez un titre ou un extrait pour prévisualiser les correspondances..."
+  },
+  "alerts_form_invalidRegexBadge": {
+    "message": "Regex non valide"
+  },
+  "alerts_form_sampleMatched": {
+    "message": "Correspondance : {{match}}"
+  },
+  "alerts_form_sampleNoMatch": {
+    "message": "Aucune correspondance"
+  },
+  "alerts_form_advancedOptions": {
+    "message": "Options avancées : périmètre, test et cycle de vie"
+  },
   "healthBar_runsOk": {
-    "message": "Healthy"
+    "message": "Aucun problème"
   },
   "sources_columns_url": {
     "message": "URL"
@@ -6082,6 +6457,9 @@
   },
   "templates_columns_actions": {
     "message": "Actions"
+  },
+  "templates_columns_usedBy": {
+    "message": "Utilisé par les moniteurs"
   },
   "templates_fields_description": {
     "message": "Description"
@@ -6185,6 +6563,12 @@
   "containers_updated": {
     "message": "Liste de veille mise à jour"
   },
+  "containers_showingOfTotal": {
+    "message": "Listes de veille affichées : {{shown}} sur {{total}} — saisissez du texte pour filtrer ou changez de page."
+  },
+  "containers_morePagesHint": {
+    "message": "Listes de veille affichées sur cette page : {{shown}} — utilisez la pagination pour en parcourir d’autres."
+  },
   "emptyState_activity_title": {
     "message": "Aucune activité pour l’instant"
   },
@@ -6202,6 +6586,9 @@
   },
   "errors_operation_apply": {
     "message": "application"
+  },
+  "errors_operation_validate": {
+    "message": "validation"
   },
   "filters_addPreset": {
     "message": "Ajouter un préréglage"
@@ -6269,6 +6656,30 @@
   "items_batch_watchlistRequired": {
     "message": "Sélectionnez d’abord une liste de veille."
   },
+  "items_batch_completedUnreadScoped": {
+    "message": "Marquées comme non lues : {{count}} ({{scope}})."
+  },
+  "items_batch_undone": {
+    "message": "Action annulée."
+  },
+  "items_batch_undoError": {
+    "message": "Impossible d’annuler l’opération groupée."
+  },
+  "items_batch_noSelectedUnread": {
+    "message": "Sélectionnez une ou plusieurs mises à jour lues à marquer comme non lues."
+  },
+  "items_batch_confirmSelectedUnreadTitle": {
+    "message": "Marquer les mises à jour sélectionnées comme non lues ?"
+  },
+  "items_batch_queuedSelected": {
+    "message": "Mises à jour sélectionnées ajoutées à la file du briefing : {{count}}."
+  },
+  "items_batch_markSelectedUnread": {
+    "message": "Marquer la sélection comme non lue"
+  },
+  "items_batch_queueSelected": {
+    "message": "Ajouter à la file du rapport"
+  },
   "items_chatAbout": {
     "message": "Discuter de cette mise à jour"
   },
@@ -6304,6 +6715,57 @@
   },
   "items_sourceCapHint": {
     "message": "Affichage des {{limit}} premiers flux. Utilisez les filtres de l’onglet Flux pour réduire la liste."
+  },
+  "items_savedToReadingList": {
+    "message": "Enregistré dans la liste de lecture."
+  },
+  "items_openCollections": {
+    "message": "Ouvrir Collections"
+  },
+  "items_saveToReadingListError": {
+    "message": "Impossible d’enregistrer dans la liste de lecture."
+  },
+  "items_unstarItem": {
+    "message": "Retirer l’étoile / retirer de la file du briefing (s)"
+  },
+  "items_starItem": {
+    "message": "Ajouter à la file du rapport (s)"
+  },
+  "items_starred": {
+    "message": "Étoile ajoutée"
+  },
+  "items_star": {
+    "message": "Ajouter une étoile"
+  },
+  "items_saveToReadingListHint": {
+    "message": "Enregistrer dans la liste de lecture"
+  },
+  "items_savedToReadingListButton": {
+    "message": "Enregistré"
+  },
+  "items_saveToReadingList": {
+    "message": "Enregistrer dans la liste de lecture"
+  },
+  "items_operatorLinks": {
+    "message": "Liens vers le moniteur, l’exécution et le rapport"
+  },
+  "items_groups": {
+    "message": "Groupes"
+  },
+  "items_allGroups": {
+    "message": "Tous les groupes"
+  },
+  "items_showPipelineFilters": {
+    "message": "Afficher les filtres du pipeline"
+  },
+  "items_bulkToolsToggle": {
+    "message": "Actions groupées"
+  },
+  "items_previousUpdate": {
+    "message": "Mise à jour précédente"
+  },
+  "items_nextUpdate": {
+    "message": "Mise à jour suivante"
   },
   "jobs_clone": {
     "message": "Dupliquer"
@@ -6614,6 +7076,39 @@
   "outputs_chatAbout": {
     "message": "Discuter de ceci"
   },
+  "outputs_chatLargeContentTitle": {
+    "message": "Contexte du rapport volumineux"
+  },
+  "outputs_chatLargeContentDescription": {
+    "message": "Ce rapport contient {{characters}} caractères, ce qui peut dépasser la fenêtre de contexte de votre modèle. Continuer vers la discussion ?"
+  },
+  "outputs_chatContinue": {
+    "message": "Continuer vers la discussion"
+  },
+  "outputs_stageRetryQueued": {
+    "message": "Nouvelle tentative lancée : {{stage}}."
+  },
+  "outputs_stageRetryError": {
+    "message": "Impossible de relancer l’étape."
+  },
+  "outputs_diagnosticsLabel": {
+    "message": "Diagnostics"
+  },
+  "outputs_stageRecoveryLabel": {
+    "message": "Récupération des étapes"
+  },
+  "outputs_retryDeliveryAdapter": {
+    "message": "Réessayer la livraison via {{adapter}}"
+  },
+  "outputs_pageIndicator": {
+    "message": "Page {{page}} sur {{total}}"
+  },
+  "outputs_deliveryIssuesShowIssues": {
+    "message": "Afficher les problèmes"
+  },
+  "outputs_deliveryIssuesOpenActivity": {
+    "message": "Ouvrir Activité"
+  },
   "runs_detail_audioRetryError": {
     "message": "Impossible de relancer l’audio"
   },
@@ -6661,6 +7156,54 @@
   },
   "runs_detail_talliesExported": {
     "message": "Décomptes exportés en CSV"
+  },
+  "runs_detail_cancelledTitle": {
+    "message": "Annulée par l’utilisateur"
+  },
+  "runs_detail_cancelledDescription": {
+    "message": "Cette exécution a été arrêtée avant la fin. Les mises à jour déjà collectées restent disponibles."
+  },
+  "runs_detail_briefingPipelineSubtitle": {
+    "message": "Inspectez ou relancez séparément les étapes de rapport, d’audio et de livraison, sans relancer la collecte des flux."
+  },
+  "runs_detail_briefingPipelineTitle": {
+    "message": "Étapes du pipeline du briefing"
+  },
+  "runs_detail_retryStageAction": {
+    "message": "Réessayer : {{stage}}"
+  },
+  "runs_detail_stageRetryError": {
+    "message": "Impossible de relancer l’étape du briefing"
+  },
+  "runs_detail_stageRetrySkipped": {
+    "message": "La nouvelle tentative pour cette étape n’a pas été lancée."
+  },
+  "runs_detail_stageRetryStarted": {
+    "message": "Nouvelle tentative lancée : {{stage}}."
+  },
+  "runs_detail_stages_composeAudioScript": {
+    "message": "Composer le script audio"
+  },
+  "runs_detail_stages_deliverChatbook": {
+    "message": "Livraison vers Chatbook"
+  },
+  "runs_detail_stages_deliverEmail": {
+    "message": "Livraison par e-mail"
+  },
+  "runs_detail_stages_generateAudio": {
+    "message": "Générer l’audio"
+  },
+  "runs_detail_stages_persistAudio": {
+    "message": "Enregistrer l’audio"
+  },
+  "runs_detail_stages_persistAudioScript": {
+    "message": "Enregistrer le script audio"
+  },
+  "runs_detail_stages_persistText": {
+    "message": "Enregistrer le rapport"
+  },
+  "runs_detail_stages_renderText": {
+    "message": "Générer le rapport"
   },
   "runs_exportCsv": {
     "message": "Exporter en CSV"
@@ -6718,6 +7261,15 @@
   },
   "schedule_weekdayA11y": {
     "message": "Jour de la semaine"
+  },
+  "schedule_intervalUnitOption_hours": {
+    "message": "heures"
+  },
+  "schedule_intervalUnitOption_minutes": {
+    "message": "minutes"
+  },
+  "schedule_unappliedWarning": {
+    "message": "Modifications cron non appliquées — cliquez sur Appliquer pour mettre à jour la planification."
   },
   "setupRequired": {
     "message": "Les listes de veille dépendent de votre serveur tldw connecté pour surveiller les flux, exécuter les tâches planifiées et enregistrer les rapports."
@@ -6851,6 +7403,12 @@
   "sources_form_validationDiagnostics": {
     "message": "Diagnostics de validation"
   },
+  "sources_form_autoDetectedRss": {
+    "message": "Flux RSS/Atom détecté automatiquement à partir de l’URL."
+  },
+  "sources_form_autoDetectedSite": {
+    "message": "Site web détecté automatiquement à partir de l’URL."
+  },
   "sources_importTooltip": {
     "message": "Importer des flux depuis un fichier OPML (format d’exportation standard des lecteurs RSS)"
   },
@@ -6932,6 +7490,9 @@
   "tabs_sourcesTooltip": {
     "message": "Flux RSS, sites web ou forums que vous souhaitez surveiller"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "Flux, moniteurs et activité des exécutions de cette liste de veille"
+  },
   "templates_docs_snippets": {
     "message": "Extraits"
   },
@@ -6980,6 +7541,270 @@
   "templates_visual_tab": {
     "message": "Visuel"
   },
+  "templates_visual_generateFailed": {
+    "message": "Échec de la création du brouillon de section"
+  },
+  "templates_visual_title": {
+    "message": "Éditeur visuel de blocs"
+  },
+  "templates_visual_addBlock": {
+    "message": "Ajouter : {{label}}"
+  },
+  "templates_visual_addRawCode": {
+    "message": "Ajouter du code brut"
+  },
+  "templates_visual_sectionGeneration": {
+    "message": "Brouillon de section basé sur une exécution (déterministe)"
+  },
+  "templates_visual_selectRunPlaceholder": {
+    "message": "Sélectionnez une exécution pour le brouillon de section"
+  },
+  "templates_visual_emptyTitle": {
+    "message": "Aucun bloc visuel pour l’instant"
+  },
+  "templates_visual_emptyDescription": {
+    "message": "Ajoutez des blocs ci-dessus pour commencer à créer ce modèle."
+  },
+  "templates_visual_generateSection": {
+    "message": "Créer un brouillon à partir de l’exécution"
+  },
+  "templates_visual_disabled": {
+    "message": "Désactivé"
+  },
+  "templates_visual_toggleBlock": {
+    "message": "Activer le bloc « {{label}} »"
+  },
+  "templates_visual_moveUp": {
+    "message": "Monter le bloc « {{label}} »"
+  },
+  "templates_visual_moveDown": {
+    "message": "Descendre le bloc « {{label}} »"
+  },
+  "templates_visual_removeBlockAria": {
+    "message": "Retirer le bloc « {{label}} »"
+  },
+  "templates_visual_promptPlaceholder": {
+    "message": "Prompt intégré pour cette section"
+  },
+  "templates_visual_stylePlaceholder": {
+    "message": "Indication de style"
+  },
+  "templates_visual_length_short": {
+    "message": "Courte"
+  },
+  "templates_visual_length_medium": {
+    "message": "Moyenne"
+  },
+  "templates_visual_length_long": {
+    "message": "Longue"
+  },
+  "templates_visual_sourcePlaceholder": {
+    "message": "Contenu du bloc / code Jinja"
+  },
+  "templates_visual_generateDisabledHint": {
+    "message": "Sélectionnez ci-dessus une exécution terminée pour créer un brouillon de cette section à partir des éléments de l’exécution."
+  },
+  "templates_visual_blocks_CtaFooterBlock": {
+    "message": "Pied de page avec appel à l’action"
+  },
+  "templates_visual_blocks_FinalFlowCheckBlock": {
+    "message": "Contrôle de fluidité final"
+  },
+  "templates_visual_blocks_GroupSectionBlock": {
+    "message": "Section de groupe"
+  },
+  "templates_visual_blocks_HeaderBlock": {
+    "message": "En-tête"
+  },
+  "templates_visual_blocks_IntroSummaryBlock": {
+    "message": "Résumé d’introduction"
+  },
+  "templates_visual_blocks_ItemLoopBlock": {
+    "message": "Boucle sur les éléments"
+  },
+  "templates_visual_blocks_RawCodeBlock": {
+    "message": "Code brut"
+  },
+  "templates_visual_lengthAria": {
+    "message": "Longueur : {{label}}"
+  },
+  "templates_visual_promptAria": {
+    "message": "Prompt : {{label}}"
+  },
+  "templates_visual_sourceAria": {
+    "message": "Code source du contenu : {{label}}"
+  },
+  "templates_visual_styleAria": {
+    "message": "Indication de style : {{label}}"
+  },
+  "templates_flowCheck_title": {
+    "message": "Contrôle de fluidité final"
+  },
+  "templates_flowCheck_suggestOnly": {
+    "message": "Suggérer uniquement"
+  },
+  "templates_flowCheck_autoApply": {
+    "message": "Appliquer automatiquement"
+  },
+  "templates_flowCheck_issuesTitle": {
+    "message": "Problèmes de fluidité"
+  },
+  "templates_flowCheck_diffAria": {
+    "message": "Différences du contrôle de fluidité du modèle"
+  },
+  "templates_flowCheck_noDiffTitle": {
+    "message": "Aucune différence disponible pour l’instant"
+  },
+  "templates_flowCheck_noDiffDescription": {
+    "message": "Lancez le contrôle de fluidité pour générer des suggestions."
+  },
+  "templates_flowCheck_accept": {
+    "message": "Accepter"
+  },
+  "templates_flowCheck_reject": {
+    "message": "Rejeter"
+  },
+  "templates_flowCheck_revert": {
+    "message": "Restaurer l’original"
+  },
+  "templates_flowCheck_sampleEmptySections": {
+    "message": "Ajoutez au moins une section pour lancer le contrôle de fluidité sur des données d’exemple."
+  },
+  "templates_flowCheck_run": {
+    "message": "Lancer le contrôle de fluidité"
+  },
+  "templates_flowCheck_selectCompletedRunTooltip": {
+    "message": "Sélectionnez une exécution terminée pour lancer la vérification de la structure"
+  },
+  "templates_hideReferencePanel": {
+    "message": "Masquer les variables et les extraits"
+  },
+  "templates_showReferencePanel": {
+    "message": "Afficher les variables et les extraits"
+  },
+  "templates_formatLockedHint": {
+    "message": "Le format est verrouillé après la création pour préserver la cohérence des clés de modèle."
+  },
+  "templates_snippets_searchPlaceholder": {
+    "message": "Rechercher des extraits…"
+  },
+  "templates_snippets_empty": {
+    "message": "Aucun extrait correspondant."
+  },
+  "templates_snippets_categories_basic": {
+    "message": "Simple"
+  },
+  "templates_snippets_categories_conditional": {
+    "message": "Conditions"
+  },
+  "templates_snippets_categories_groups": {
+    "message": "Groupes"
+  },
+  "templates_snippets_categories_summary": {
+    "message": "Résumé"
+  },
+  "templates_insert": {
+    "message": "Insérer"
+  },
+  "templates_variables_searchPlaceholder": {
+    "message": "Rechercher des variables…"
+  },
+  "templates_variables_empty": {
+    "message": "Aucune variable correspondante."
+  },
+  "templates_variables_categories_conditional": {
+    "message": "Conditions / Résumé"
+  },
+  "templates_variables_categories_groups": {
+    "message": "Groupes"
+  },
+  "templates_variables_categories_item": {
+    "message": "Élément (dans la boucle)"
+  },
+  "templates_variables_categories_job": {
+    "message": "Moniteur"
+  },
+  "templates_variables_categories_run": {
+    "message": "Exécution"
+  },
+  "templates_variables_categories_top_level": {
+    "message": "Niveau supérieur"
+  },
+  "templates_assignedSuccess": {
+    "message": "Modèle {{template}} attribué à {{monitor}}."
+  },
+  "templates_assignError": {
+    "message": "Impossible d’attribuer le modèle au moniteur."
+  },
+  "templates_unused": {
+    "message": "Inutilisé"
+  },
+  "templates_usedByMore": {
+    "message": "+{{count}} de plus"
+  },
+  "templates_assignToMonitor": {
+    "message": "Attribuer à un moniteur"
+  },
+  "templates_assignModalTitle": {
+    "message": "Attribuer le modèle à un moniteur"
+  },
+  "templates_assignAction": {
+    "message": "Attribuer"
+  },
+  "templates_assignModalDescription": {
+    "message": "Choisissez un moniteur qui utilisera « {{name}} » pour ses briefings écrits."
+  },
+  "templates_assignMonitorPlaceholder": {
+    "message": "Sélectionnez un moniteur"
+  },
+  "templates_context": {
+    "message": "modèle"
+  },
+  "templates_readOnlyCannotDelete": {
+    "message": "Les modèles par défaut publiés sont en lecture seule"
+  },
+  "templates_readOnlyDefaultBadge": {
+    "message": "Modèle par défaut en lecture seule — Enregistrer comme copie"
+  },
+  "templates_readOnlyDefaultDescription": {
+    "message": "Les modèles par défaut publiés ne peuvent pas être remplacés directement. Enregistrez une copie pour personnaliser ce modèle."
+  },
+  "templates_readOnlySaveError": {
+    "message": "Les modèles par défaut publiés sont en lecture seule. Cliquez sur « Enregistrer comme copie » pour enregistrer vos modifications sous un nouveau nom."
+  },
+  "templates_saveAsCopy": {
+    "message": "Enregistrer comme copie"
+  },
+  "templates_saveAsCopyNotice": {
+    "message": "Enregistrement comme nouvelle copie modifiable ({{name}}). Vous pouvez personnaliser le nom avant d’enregistrer."
+  },
+  "templates_saveCopyAction": {
+    "message": "Enregistrer la copie"
+  },
+  "templates_validationContext": {
+    "message": "syntaxe du modèle"
+  },
+  "templates_validationUnavailable": {
+    "message": "La vérification de la syntaxe du modèle n’a pas pu joindre le serveur."
+  },
+  "templates_validationUnavailableWarning": {
+    "message": "La vérification de la syntaxe par le serveur était indisponible ; l’enregistrement se poursuit."
+  },
+  "templates_validationWarningTitle": {
+    "message": "Vérification de la syntaxe indisponible"
+  },
+  "templates_viewOrCopy": {
+    "message": "Voir / Enregistrer comme copie"
+  },
+  "templates_sharedWithCollectionsNotice": {
+    "message": "Les modèles sont communs aux sorties de vos listes de veille et de Collections."
+  },
+  "templates_assignCurrentTemplate": {
+    "message": "Modèle actuel : {{current}}. L’attribution définit le format du moniteur sur {{format}} et annule l’épinglage éventuel d’une version."
+  },
+  "templates_assignNoCurrentTemplate": {
+    "message": "Modèle actuel : modèle de briefing par défaut. L’attribution définit le format sur {{format}}."
+  },
   "jobs_outputLinkage_audioRequested": {
     "message": "Audio ({{format}}), durée cible de {{minutes}} minutes"
   },
@@ -6991,6 +7816,9 @@
   },
   "runs_exported": {
     "message": "Activité exportée en CSV"
+  },
+  "runs_cancelConfirm": {
+    "message": "Annuler cette exécution ?"
   },
   "sources_emptyTableDescription": {
     "message": "Aucun flux pour l’instant. Ajoutez un flux ou importez un fichier OPML pour commencer"
@@ -7022,11 +7850,56 @@
   "sources_checkNowSelectedTooltip_other": {
     "message": "Vérifier maintenant {{count}} flux sélectionnés"
   },
+  "sources_addFeed": {
+    "message": "Ajouter un flux"
+  },
+  "sources_feedTools": {
+    "message": "Outils des flux"
+  },
+  "sources_importFailedTableAria": {
+    "message": "Tableau des importations OPML en échec"
+  },
+  "sources_importPreviewTableAria": {
+    "message": "Tableau des flux de la pré-vérification OPML"
+  },
+  "sources_importPreviewTruncated": {
+    "message": "Flux affichés dans l’aperçu : {{shown}} sur {{total}}. Tous les flux prêts ({{ready}}) seront quand même importés."
+  },
+  "sources_detachedTitle": {
+    "message": "Flux retiré de cette liste de veille : {{name}}"
+  },
+  "sources_detachedDescription": {
+    "message": "Le flux reste actif dans ses autres listes de veille. « Annuler » le rattache à celle-ci."
+  },
+  "sources_detachError": {
+    "message": "Impossible de retirer le flux de cette liste de veille"
+  },
+  "sources_deleteOrDetachTitle": {
+    "message": "Retirer ou supprimer le flux partagé ?"
+  },
+  "sources_sharedAcrossWatchlistsNotice": {
+    "message": "Ce flux appartient à {{count}} listes de veille. Vous pouvez le retirer de cette liste de veille uniquement ou le supprimer partout."
+  },
+  "sources_detachFromWatchlist": {
+    "message": "Retirer de cette liste de veille"
+  },
+  "sources_deleteEverywhere": {
+    "message": "Supprimer partout"
+  },
   "sources_seen_resetSuccess_one": {
     "message": "{{count}} élément vu effacé"
   },
   "sources_seen_resetSuccess_other": {
     "message": "{{count}} éléments vus effacés"
+  },
+  "sources_seen_pausedBackoff": {
+    "message": "En pause après des erreurs"
+  },
+  "sources_seen_errorBackoff": {
+    "message": "Nouvel essai différé (erreurs : {{n}})"
+  },
+  "sources_seen_deferredBackoff": {
+    "message": "Différé"
   },
   "catalog_pageOf": {
     "message": "Page {{page}} sur {{pages}}"
@@ -7037,8 +7910,17 @@
   "catalog_rulePages": {
     "message": "Pages des règles"
   },
+  "starterLists_emptyCardDescription": {
+    "message": "Commencez immédiatement avec des packs de flux sélectionnés sur l’IA, la cybersécurité, la science et l’actualité."
+  },
   "jobs_preview_loadError": {
     "message": "Impossible de charger l’aperçu du moniteur."
+  },
+  "jobs_preview_tableAria": {
+    "message": "Tableau des éléments de l’aperçu du moniteur"
+  },
+  "jobs_preview_showingSample": {
+    "message": "Éléments affichés dans l’aperçu : {{shown}} sur {{total}}."
   },
   "setupWizard_startModes_custom": {
     "message": "Liste de veille personnalisée"
@@ -7109,6 +7991,48 @@
   "overview_dismissReceipt": {
     "message": "Fermer"
   },
+  "overview_operation_repeatStage": {
+    "message": "Demander à nouveau cette étape ?"
+  },
+  "overview_operation_checkStage": {
+    "message": "Consultez l’exécution n°{{id}} dans Activité avant de répéter cette étape."
+  },
+  "overview_operation_retryAgain": {
+    "message": "Demander à nouveau"
+  },
+  "overview_operation_repeatRun": {
+    "message": "Démarrer une autre exécution ?"
+  },
+  "overview_operation_repeatWarning": {
+    "message": "Une demande précédente a peut-être déjà été exécutée. Une nouvelle exécution peut produire des rapports ou des envois en double."
+  },
+  "overview_operation_runAgain": {
+    "message": "Exécuter à nouveau"
+  },
+  "overview_operation_unknown": {
+    "message": "Demande d’exécution non confirmée. Consultez Activité avant de réessayer."
+  },
+  "overview_operation_regenerate": {
+    "message": "Régénération de l’audio demandée · Exécution n°{{id}}"
+  },
+  "overview_operation_retry": {
+    "message": "Nouvelle tentative demandée · {{stage}} · Exécution n°{{id}}"
+  },
+  "overview_operation_run": {
+    "message": "Exécution n°{{id}} · {{status}}"
+  },
+  "overview_operation_accepted": {
+    "message": "Acceptée"
+  },
+  "overview_noMonitorBanner_cta": {
+    "message": "Créer un moniteur quotidien pour ces flux"
+  },
+  "overview_noMonitorBanner_description": {
+    "message": "Définissez une planification quotidienne et le format du rapport en une seule étape guidée."
+  },
+  "overview_noMonitorBanner_title": {
+    "message": "Flux prêts : {{count}} — créez un moniteur pour commencer à collecter des mises à jour"
+  },
   "alerts_trial_action": {
     "message": "Tester sur les éléments récents"
   },
@@ -7172,11 +8096,50 @@
   "jobs_form_templateResolution": {
     "message": "Les rapports planifiés chargent le modèle par son nom. Toute modification du modèle s’applique aux futurs rapports, même si une version a déjà été enregistrée."
   },
+  "jobs_form_retentionDefaultUnit": {
+    "message": "Unité de conservation par défaut"
+  },
+  "jobs_form_retentionTemporaryUnit": {
+    "message": "Unité de conservation temporaire"
+  },
+  "jobs_form_basicFiltersTitle": {
+    "message": "Filtres de contenu facultatifs"
+  },
+  "jobs_form_basicFiltersHint": {
+    "message": "Incluez, excluez ou signalez les éléments correspondants sans quitter le mode simple."
+  },
+  "jobs_form_basicFiltersHide": {
+    "message": "Masquer les filtres"
+  },
+  "jobs_form_basicFiltersShow": {
+    "message": "Configurer les filtres"
+  },
   "jobs_scope_incomplete": {
     "message": "Certains flux n’ont pas pu être chargés. La liste peut être incomplète."
   },
+  "jobs_scope_showingGroupsOfTotal": {
+    "message": "Groupes affichés : {{shown}} sur {{total}}."
+  },
+  "jobs_scope_showingTagsOfTotal": {
+    "message": "Étiquettes affichées : {{shown}} sur {{total}}."
+  },
+  "jobs_scope_unionHelp": {
+    "message": "Les sélections dans Flux, Groupes et Étiquettes sont combinées (OU) — un flux est inclus s’il correspond à au moins une sélection."
+  },
+  "jobs_scope_resolvedFeedCount": {
+    "message": "Flux uniques correspondants : {{count}}"
+  },
+  "jobs_scope_pausedSelectionWarning": {
+    "message": "Flux correspondants en pause, ignorés jusqu’à leur reprise : {{count}}."
+  },
   "jobs_cloneReview": {
     "message": "Copie créée en pause avec le même périmètre, les mêmes filtres, la même planification et la même sortie. Les destinataires ont été retirés et les envois par e-mail et Chatbook désactivés. Vérifiez la copie avant de l’activer."
+  },
+  "jobs_scopeCatalogTruncated": {
+    "message": "Noms de flux affichés : {{shown}} sur {{total}}."
+  },
+  "jobs_groupCatalogTruncated": {
+    "message": "Noms de groupes affichés : {{shown}} sur {{total}}."
   },
   "filters_conditionalSummary": {
     "message": "{{ingestable}} à collecter, {{filtered}} filtrés, {{count}} dépendent de la politique d’inclusion héritée."
@@ -7241,6 +8204,9 @@
   "reports_builder_excludedCount": {
     "message": "{{count}} nouveautés hors file"
   },
+  "reports_builder_showingRunsOfTotal": {
+    "message": "Exécutions récentes affichées : {{shown}} sur {{total}}."
+  },
   "reports_only": {
     "message": "Enregistrer dans Rapports uniquement. E-mail, Chatbook et audio désactivés."
   },
@@ -7301,6 +8267,87 @@
   "outputs_latest": {
     "message": "dernière/par défaut"
   },
+  "outputs_untitledReplacement": {
+    "message": "Rapport sans titre"
+  },
+  "outputs_replacementHelp": {
+    "message": "Les données initiales de « {{title}} » sont indisponibles. Choisissez des mises à jour pour un nouveau rapport."
+  },
+  "outputs_cancelReplacement": {
+    "message": "Annuler le remplacement"
+  },
+  "outputs_createReplacement": {
+    "message": "Nouveau rapport ({{count}})"
+  },
+  "outputs_audioSkipBack": {
+    "message": "Reculer de 15 secondes"
+  },
+  "outputs_audioSkipForward": {
+    "message": "Avancer de 15 secondes"
+  },
+  "outputs_audioSpeedAria": {
+    "message": "Vitesse de lecture"
+  },
+  "outputs_audioSpeedLabel": {
+    "message": "Vitesse"
+  },
+  "outputs_inlineAudioError": {
+    "message": "Impossible de lire l’audio ici. Ouvrez l’aperçu pour plus de détails."
+  },
+  "outputs_searchAria": {
+    "message": "Rechercher des rapports"
+  },
+  "outputs_searchPlaceholder": {
+    "message": "Rechercher des rapports..."
+  },
+  "outputs_stageRecoveryAvailable": {
+    "message": "Récupération des étapes disponible"
+  },
+  "outputs_tabs_aria": {
+    "message": "Sections du rapport"
+  },
+  "outputs_tabs_audio": {
+    "message": "Audio"
+  },
+  "outputs_tabs_deliveryStages": {
+    "message": "Livraison et étapes"
+  },
+  "outputs_tabs_evidence": {
+    "message": "Preuves"
+  },
+  "outputs_tabs_report": {
+    "message": "Rapport"
+  },
+  "outputs_typeFilter_all": {
+    "message": "Tous"
+  },
+  "outputs_typeFilter_audio": {
+    "message": "Audio"
+  },
+  "outputs_typeFilter_written": {
+    "message": "Écrits"
+  },
+  "outputs_typeFilterAria": {
+    "message": "Filtrer par type de rapport"
+  },
+  "outputs_deletedTitle": {
+    "message": "Rapport supprimé : {{title}}"
+  },
+  "outputs_deletedUndoDescription": {
+    "message": "« Annuler » restaure ce rapport dans Rapports."
+  },
+  "outputs_deleteError": {
+    "message": "Impossible de supprimer le rapport"
+  },
+  "outputs_deleteConfirmTitle": {
+    "message": "Supprimer le rapport ?"
+  },
+  "outputs_deleteConfirmDescription": {
+    "message": "« {{title}} » sera retiré de Rapports. Vous pouvez annuler juste après la suppression."
+  },
+  "outputs_delete": {
+    "message": "Supprimer"
+  },
   "setup_scheduledSuccess": {
     "message": "Bulletin planifié. Modifiez les flux, les filtres ou les envois dans Moniteurs."
   },
@@ -7309,6 +8356,45 @@
   },
   "items_descriptionRows": {
     "message": "Lignes de description"
+  },
+  "items_openNotes": {
+    "message": "Ouvrir les notes"
+  },
+  "items_openReadingList": {
+    "message": "Ouvrir la liste de lecture"
+  },
+  "items_queueForReport": {
+    "message": "Ajouter à la file du rapport"
+  },
+  "items_queueForReportHint": {
+    "message": "Ajouter à la file du rapport (s)"
+  },
+  "items_removeFromReportQueueHint": {
+    "message": "Retirer de la file du rapport (s)"
+  },
+  "items_saveToNotes": {
+    "message": "Enregistrer dans les notes"
+  },
+  "items_saveToNotesError": {
+    "message": "Impossible d’enregistrer dans les notes."
+  },
+  "items_saveToNotesHint": {
+    "message": "Enregistrer l’article dans les notes"
+  },
+  "items_savedToNotes": {
+    "message": "Enregistré dans les notes."
+  },
+  "items_savedToNotesButton": {
+    "message": "Enregistré dans les notes"
+  },
+  "items_showHidden": {
+    "message": "Afficher les éléments masqués"
+  },
+  "items_showHiddenTooltip": {
+    "message": "Inclure les éléments filtrés et les doublons, exclus de la liste par défaut"
+  },
+  "items_articleImageAlt": {
+    "message": "Image de l’article"
   },
   "alerts_ruleSaved": {
     "message": "Règle enregistrée · {{name}}"
@@ -7445,6 +8531,9 @@
   "draft_briefingFields": {
     "message": "Enregistre les flux existants sélectionnés, la planification et les paramètres de rédaction. Vérifiez les flux après restauration. Les URL, les options d’envoi, les voix, les fournisseurs et les résultats des tests sont exclus. Consultez les brouillons déjà testés dans Moniteurs avant d’en créer un autre."
   },
+  "allWatchlists_noResults": {
+    "message": "Aucune liste de veille correspondante"
+  },
   "reports_combined_one": {
     "message": "{{count}} exécution ({{runs}}). Enregistré sous l’exécution n° {{primary}}. Seuls les articles cochés sont inclus."
   },
@@ -7457,11 +8546,86 @@
   "alerts_caseHint": {
     "message": "Ignore la casse par défaut."
   },
+  "alerts_showAllAlerts": {
+    "message": "Afficher toutes les alertes"
+  },
+  "alerts_noRecordedAlerts": {
+    "message": "Aucune alerte enregistrée pour cette liste de veille."
+  },
+  "alerts_finishDraft": {
+    "message": "Terminez ou annulez la règle en cours avant d’en créer une à partir d’une mise à jour."
+  },
+  "alerts_historyUnavailable": {
+    "message": "Historique d’évaluation indisponible. Consultez les exécutions récentes dans Activité ou vérifiez vos règles et vos filtres."
+  },
+  "alerts_allWatchlistsInboxTitle": {
+    "message": "Boîte de réception des alertes de toutes les listes de veille"
+  },
+  "alerts_editRuleTitle": {
+    "message": "Modifier la règle d’alerte"
+  },
+  "alerts_exactHintWord": {
+    "message": "Mot entier / terme exact (ignore la casse)"
+  },
+  "alerts_inboxZeroCalm": {
+    "message": "Rien à signaler — les règles vérifient automatiquement les nouvelles mises à jour à chaque exécution de vos moniteurs."
+  },
+  "alerts_invalidExpiryLocal": {
+    "message": "Choisissez une date et une heure locales futures ou effacez la date de fin."
+  },
+  "alerts_matchHelpHonest": {
+    "message": "La recherche porte sur le titre, le résumé, le contenu, l’URL et les étiquettes de l’élément. « Mot-clé » et « Expression » recherchent du texte (mots entiers en mode « Exact »), « CVE » et « IOC » exigent des termes entiers, et « Regex » applique des expressions régulières sans tenir compte de la casse."
+  },
   "reports_fixedCount_one": {
     "message": "{{count}} actualité sélectionnée"
   },
   "filters_policyUnknown": {
-    "message": "Depends on inherited policy"
+    "message": "Dépend de la politique héritée"
+  },
+  "filters_includeGatingLabel": {
+    "message": "Limiter aux inclusions"
+  },
+  "filters_includeGatingOn": {
+    "message": "Exiger une correspondance (réglage du moniteur)"
+  },
+  "filters_includeGatingOff": {
+    "message": "Facultatif (réglage du moniteur)"
+  },
+  "filters_includeGatingInheritOn": {
+    "message": "Hériter (actuellement : activé)"
+  },
+  "filters_includeGatingInheritOff": {
+    "message": "Hériter (actuellement : désactivé)"
+  },
+  "filters_includeGatingInherit": {
+    "message": "Hériter de la valeur par défaut"
+  },
+  "filters_includeGatingOptionOn": {
+    "message": "Exiger une correspondance"
+  },
+  "filters_includeGatingOptionOff": {
+    "message": "Facultatif"
+  },
+  "filters_sampleTitlePlaceholder": {
+    "message": "Exemple de titre d’article..."
+  },
+  "filters_sampleTitleAria": {
+    "message": "Tester les filtres sur un exemple de titre"
+  },
+  "filters_sampleSummaryPlaceholder": {
+    "message": "Exemple de résumé ou de corps de texte (facultatif)..."
+  },
+  "filters_sampleSummaryAria": {
+    "message": "Tester les filtres sur un exemple de texte"
+  },
+  "filters_sampleAuthorPlaceholder": {
+    "message": "Exemple d’auteur (facultatif)..."
+  },
+  "filters_sampleAuthorAria": {
+    "message": "Tester les filtres sur un exemple d’auteur"
+  },
+  "filters_sampleDateAria": {
+    "message": "Tester les filtres sur un exemple de date de publication"
   },
   "overview_latest_actions_runDeliverHint": {
     "message": "Exécute ce moniteur maintenant et envoie les diffusions configurées."
@@ -7482,306 +8646,582 @@
     "message": "Activez la diffusion par e-mail ou Chatbook à l'étape 4 pour envoyer un test."
   },
   "jobs_runNowAria": {
-    "message": "Run {{name}} now"
+    "message": "Exécuter {{name}} maintenant"
   },
   "jobs_runNowDisabledAria": {
-    "message": "Activate {{name}} to run it manually"
+    "message": "Activez {{name}} pour l’exécuter manuellement"
   },
   "jobs_previewMonitorAria": {
-    "message": "Preview {{name}}"
+    "message": "Aperçu de {{name}}"
   },
   "runs_viewDetailsAria": {
-    "message": "View details for run #{{id}}"
+    "message": "Voir les détails de l’exécution n°{{id}}"
   },
   "runs_openReportsAria": {
-    "message": "Open reports for run #{{id}}"
+    "message": "Ouvrir les rapports de l’exécution n°{{id}}"
   },
   "runs_cancellingAria": {
-    "message": "Cancelling run #{{id}}"
+    "message": "Annulation de l’exécution n°{{id}}"
   },
   "runs_cancelFailedRetryAria": {
-    "message": "Cancel failed for run #{{id}}. Retry."
+    "message": "Échec de l’annulation de l’exécution n°{{id}}. Réessayez."
   },
   "runs_cancelRunAria": {
-    "message": "Cancel run #{{id}}"
+    "message": "Annuler l’exécution n°{{id}}"
   },
   "outputs_previewAria": {
-    "message": "Preview {{title}}"
+    "message": "Aperçu de {{title}}"
   },
   "outputs_regenerateAria": {
-    "message": "Regenerate {{title}}"
+    "message": "Régénérer {{title}}"
   },
   "templates_assignToMonitorAria": {
-    "message": "Assign {{name}} to monitor"
+    "message": "Attribuer {{name}} à un moniteur"
   },
   "templates_viewOrCopyAria": {
-    "message": "View or copy {{name}}"
+    "message": "Voir ou copier {{name}}"
   },
   "templates_editAria": {
-    "message": "Edit {{name}}"
+    "message": "Modifier {{name}}"
   },
   "templates_deleteAria": {
-    "message": "Delete {{name}}"
+    "message": "Supprimer {{name}}"
   },
   "runs_cancelRunConfirm": {
-    "message": "Stop this active run now?"
+    "message": "Arrêter maintenant cette exécution active ?"
   },
   "header_moreActionsAria": {
-    "message": "Watchlist actions"
+    "message": "Actions de la liste de veille"
   },
   "jobs_allScheduledTasks": {
-    "message": "All scheduled tasks"
+    "message": "Toutes les tâches planifiées"
   },
   "jobs_viewActivity": {
-    "message": "View Activity"
+    "message": "Consulter Activité"
   },
   "jobs_scope_inactiveFeedsHint": {
-    "message": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
+    "message": "Les flux inactifs ou en pause sont désactivés. Activez-les dans Flux pour les inclure ici."
   },
   "jobs_form_topicSubscriptionError": {
-    "message": "Failed to update tracked topic subscription"
+    "message": "Impossible de mettre à jour l’abonnement au sujet suivi"
   },
   "reports_builder_open": {
-    "message": "Create report"
+    "message": "Créer un rapport"
   },
   "jobs_searchPlaceholder": {
-    "message": "Search monitors..."
+    "message": "Rechercher des moniteurs..."
   },
   "jobs_searchAria": {
-    "message": "Search monitors"
+    "message": "Rechercher des moniteurs"
   },
   "jobs_statusFilterAria": {
-    "message": "Filter monitors by status"
+    "message": "Filtrer les moniteurs par statut"
   },
   "jobs_statusFilterAll": {
-    "message": "All statuses"
+    "message": "Tous les statuts"
   },
   "jobs_statusActive": {
-    "message": "Active"
+    "message": "Actif"
   },
   "jobs_statusInactive": {
-    "message": "Inactive"
+    "message": "Inactif"
   },
   "jobs_clearFilters": {
-    "message": "Clear filters"
+    "message": "Effacer les filtres"
   },
   "jobs_emptyNoFeeds": {
-    "message": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule."
+    "message": "Ajoutez d’abord des flux à cette liste de veille, puis créez un moniteur pour les vérifier selon une planification."
   },
   "jobs_emptyFiltered": {
-    "message": "No monitors match your current filter."
+    "message": "Aucun moniteur ne correspond au filtre actuel."
   },
   "jobs_empty": {
-    "message": "No monitors yet. Create one to check feeds on a schedule."
+    "message": "Aucun moniteur pour l’instant. Créez-en un pour vérifier les flux selon une planification."
   },
   "jobs_emptyGoToFeeds": {
-    "message": "Add feeds"
+    "message": "Ajouter des flux"
   },
   "jobs_form_savedPresetsCount": {
-    "message": "{{count}} saved"
+    "message": "Enregistrés : {{count}}"
   },
   "jobs_form_savedPresetsOptional": {
-    "message": "Optional"
+    "message": "Facultatif"
   },
   "runs_empty": {
-    "message": "No monitor activity yet. Run a monitor to see results here."
+    "message": "Aucune activité de moniteur pour l’instant. Exécutez un moniteur pour voir les résultats ici."
   },
   "runs_emptyFiltered": {
-    "message": "No activity runs match your current filters."
+    "message": "Aucune exécution ne correspond aux filtres actuels."
   },
   "runs_statusFailedPartial": {
-    "message": "Failed & partial"
+    "message": "Échecs et exécutions partielles"
   },
   "runs_monitorFallback": {
-    "message": "Monitor #{{id}}"
+    "message": "Moniteur n°{{id}}"
   },
   "runs_attention_partial": {
-    "message": "{{count}} partly completed."
+    "message": "Terminées partiellement : {{count}}."
   },
   "runs_attention_viewNewestProblemRun": {
-    "message": "View newest problem run"
+    "message": "Voir la dernière exécution avec problème"
   },
   "runs_hideAdvancedColumns": {
-    "message": "Hide advanced columns"
+    "message": "Masquer les colonnes avancées"
   },
   "runs_showAdvancedColumns": {
-    "message": "Show advanced columns"
+    "message": "Afficher les colonnes avancées"
   },
   "runs_detail_audioStatusContext": {
-    "message": "audio status"
+    "message": "état de l’audio"
   },
   "runs_detail_filterLogsPlaceholder": {
-    "message": "Filter logs..."
+    "message": "Filtrer les journaux..."
   },
   "runs_detail_filterLogsAria": {
-    "message": "Filter logs"
+    "message": "Filtrer les journaux"
   },
   "runs_detail_logMatchCount": {
-    "message": "{{matched}} / {{total}} lines"
+    "message": "Lignes : {{matched}} / {{total}}"
   },
   "runs_detail_copyLogs": {
-    "message": "Copy logs"
+    "message": "Copier les journaux"
   },
   "runs_detail_noMatchingLogLines": {
-    "message": "No matching log lines."
+    "message": "Aucune ligne de journal correspondante."
   },
   "outputs_previewContext": {
-    "message": "report preview"
+    "message": "aperçu du rapport"
   },
   "outputs_previewError": {
-    "message": "Failed to load report content"
+    "message": "Impossible de charger le contenu du rapport"
   },
   "outputs_emptyFiltered": {
-    "message": "No reports match your current filters."
+    "message": "Aucun rapport ne correspond aux filtres actuels."
   },
   "outputs_empty": {
-    "message": "No reports yet. Run a monitor or build a report from your Updates."
+    "message": "Aucun rapport pour l’instant. Exécutez un moniteur ou créez un rapport à partir de vos mises à jour."
   },
   "templates_preview_context": {
-    "message": "template preview"
+    "message": "aperçu du modèle"
   },
   "templates_preview_error": {
-    "message": "Preview failed"
+    "message": "Échec de l’aperçu"
   },
   "templates_preview_flowCheckContext": {
-    "message": "template flow check"
+    "message": "contrôle de fluidité du modèle"
   },
   "templates_preview_flowCheckError": {
-    "message": "Flow-check failed"
+    "message": "Échec du contrôle de fluidité"
   },
   "items_moreViews": {
-    "message": "More views"
+    "message": "Plus de vues"
   },
   "items_moreActions": {
-    "message": "More actions"
+    "message": "Plus d’actions"
   },
   "items_filtersAndDisplay": {
-    "message": "Filters"
+    "message": "Filtres"
   },
   "items_markReadHint": {
-    "message": "Mark as read (m)"
+    "message": "Marquer comme lue (m)"
   },
   "items_markUnreadHint": {
-    "message": "Mark as unread (m)"
+    "message": "Marquer comme non lue (m)"
   },
   "items_openOriginalHint": {
-    "message": "Open original article (o)"
+    "message": "Ouvrir l’article original (o)"
   },
   "alerts_filters_moreFilters": {
-    "message": "More filters"
+    "message": "Plus de filtres"
   },
   "alerts_topics_context": {
-    "message": "tracked topics"
+    "message": "sujets suivis"
   },
   "overview_stats_allCaughtUp": {
-    "message": "All caught up"
+    "message": "Tout est lu"
   },
   "overview_stats_noOpenAlerts": {
-    "message": "None open"
+    "message": "Aucune non lue"
   },
   "healthBar_runsAttention": {
-    "message": "{{count}} need review"
+    "message": "{{count}} à vérifier"
   },
   "healthBar_runsAttention_one": {
-    "message": "{{count}} needs review"
+    "message": "{{count}} à vérifier"
   },
   "healthBar_runsAttention_other": {
-    "message": "{{count}} need review"
+    "message": "{{count}} à vérifier"
   },
   "healthBar_reportsCount": {
-    "message": "{{count}} saved"
+    "message": "Enregistrés : {{count}}"
   },
   "forms_discardTitle": {
-    "message": "Discard unsaved changes?"
+    "message": "Abandonner les modifications non enregistrées ?"
   },
   "forms_discardBody": {
-    "message": "You have unsaved edits in this form. Closing now will discard them."
+    "message": "Ce formulaire contient des modifications non enregistrées. Si vous le fermez maintenant, elles seront perdues."
   },
   "forms_discardAction": {
-    "message": "Discard changes"
+    "message": "Abandonner les modifications"
   },
   "forms_keepEditing": {
-    "message": "Keep editing"
+    "message": "Continuer la modification"
   },
   "sources_filterByStatus": {
-    "message": "Filter by status"
+    "message": "Filtrer par statut"
   },
   "sources_allStatuses": {
-    "message": "All statuses"
+    "message": "Tous les statuts"
   },
   "sources_healthOptions_healthy": {
-    "message": "Healthy"
+    "message": "En bon état"
   },
   "sources_healthOptions_paused": {
-    "message": "Paused"
+    "message": "En pause"
   },
   "sources_healthOptions_error": {
-    "message": "Error / Backoff"
+    "message": "Erreur / Nouvel essai différé"
   },
   "sources_healthOptions_inactive": {
-    "message": "Inactive"
+    "message": "Inactif"
   },
   "sources_resumePausedCount": {
-    "message": "Resume paused ({{count}})"
+    "message": "Reprendre les flux en pause ({{count}})"
   },
   "sources_resumedPausedSuccess": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "{{count}} flux en pause repris"
   },
   "sources_resumedPausedSuccess_one": {
-    "message": "Resumed {{count}} paused feed"
+    "message": "{{count}} flux en pause repris"
   },
   "sources_resumedPausedSuccess_other": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "{{count}} flux en pause repris"
   },
   "sources_resumedPausedPartial": {
-    "message": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "message": "Flux en pause repris : {{succeeded}}, échecs : {{failed}}"
   },
   "sources_form_skipArticleFetch": {
-    "message": "Use feed summary only (skip full article fetch)"
+    "message": "Utiliser uniquement le résumé du flux (sans récupérer l’article complet)"
   },
   "sources_form_skipArticleFetchHelp": {
-    "message": "Keep RSS/Atom entry summaries without downloading each linked article page."
+    "message": "Conserve les résumés des entrées RSS/Atom sans télécharger la page de chaque article lié."
   },
   "sources_form_groupsHelp": {
-    "message": "Assign this feed to one or more groups."
+    "message": "Attribuez ce flux à un ou plusieurs groupes."
   },
   "sources_seen_context": {
-    "message": "seen stats"
+    "message": "statistiques des éléments vus"
   },
   "sources_seen_loadError": {
-    "message": "Failed to load seen stats"
+    "message": "Impossible de charger les statistiques des éléments vus"
   },
   "containers_emptyPresets_newsTitle": {
-    "message": "Daily News Digest"
+    "message": "Synthèse quotidienne de l’actualité"
   },
   "containers_emptyPresets_newsDescription": {
-    "message": "Track developing news with a scheduled written briefing and optional spoken audio."
+    "message": "Suivez l’actualité en cours avec un briefing écrit planifié et une version audio facultative."
   },
   "containers_emptyPresets_ctiTitle": {
-    "message": "CTI / Advisory Watch"
+    "message": "Veille CTI et avis de sécurité"
   },
   "containers_emptyPresets_ctiDescription": {
-    "message": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules."
+    "message": "Surveillez les avis de sécurité, les CVE et les flux de menaces avec des briefings et des règles d’alerte de contenu."
   },
   "containers_emptyPresets_researchTitle": {
-    "message": "Research & Release Tracker"
+    "message": "Suivi de la recherche et des nouvelles versions"
   },
   "containers_emptyPresets_researchDescription": {
-    "message": "Follow releases, papers, or blogs and turn new updates into a clean written digest."
+    "message": "Suivez des versions logicielles, des articles scientifiques ou des blogs et transformez les nouvelles mises à jour en une synthèse écrite claire."
   },
   "containers_emptyPresets_opmlDescription": {
-    "message": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    "message": "Créez une liste de veille et passez directement à l’importation de vos abonnements RSS existants."
   },
   "help_startTour": {
-    "message": "Start guided tour"
+    "message": "Démarrer la visite guidée"
   },
   "keyboardShortcuts_readerTitle": {
-    "message": "Updates reader shortcuts"
+    "message": "Raccourcis du lecteur de mises à jour"
   },
   "commandPalette_commands_switchWatchlist": {
-    "message": "Switch Watchlist: {{name}}"
+    "message": "Changer de liste de veille : {{name}}"
   },
   "outputs_deleteAria": {
-    "message": "Delete {{title}}"
+    "message": "Supprimer {{title}}"
+  },
+  "overview_latest_actions_generateNow": {
+    "message": "Générer le briefing maintenant"
+  },
+  "overview_latest_actions_updateNow": {
+    "message": "Mettre à jour le briefing maintenant"
+  },
+  "overview_latest_actions_updateNowAria": {
+    "message": "Mettre à jour le briefing maintenant : {{name}}"
+  },
+  "overview_latest_actions_updateDeliverNow": {
+    "message": "Mettre à jour et diffuser maintenant"
+  },
+  "overview_latest_actions_editBriefing": {
+    "message": "Modifier le briefing"
+  },
+  "overview_latest_actions_checkFeedsOnly": {
+    "message": "Vérifier uniquement les flux"
+  },
+  "overview_latest_checkFeeds_noActiveFeeds": {
+    "message": "Aucun flux actif à vérifier"
+  },
+  "alerts_itemDeleted": {
+    "message": "Cette mise à jour a été supprimée"
+  },
+  "sources_checkAllFeeds": {
+    "message": "Vérifier tous les flux"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "Vérifier les {{count}} flux maintenant ?"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "Vérifier maintenant tous les flux actifs de cette liste de veille ?"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "Tous les flux actifs de cette liste de veille seront vérifiés pour trouver de nouvelles mises à jour."
+  },
+  "sources_checkAllError": {
+    "message": "Impossible de vérifier les flux"
+  },
+  "sources_viewInUpdates": {
+    "message": "Voir dans Mises à jour"
+  },
+  "sources_reloadList": {
+    "message": "Recharger la liste"
+  },
+  "sources_notScheduled": {
+    "message": "Non planifié"
+  },
+  "sources_includeInMonitor": {
+    "message": "Inclure dans un moniteur"
+  },
+  "sources_includedInMonitor": {
+    "message": "{{source}} a été ajouté à {{monitor}}"
+  },
+  "sources_includeInMonitorError": {
+    "message": "Impossible d’ajouter le flux au moniteur"
+  },
+  "sources_setUpSchedule": {
+    "message": "Configurer la planification"
+  },
+  "sources_createdNotScheduled": {
+    "message": "Ajouté · Pas encore planifié"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "Flux actifs de cette liste de veille qui ne sont pas inclus dans ce moniteur : {{count}}."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "Passer à tous les flux de cette liste de veille"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "Tous les flux de cette liste de veille"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "Inclut automatiquement tous les flux actifs présents dans cette liste de veille et ceux que vous ajouterez plus tard."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "Le moniteur suit dynamiquement tous les flux actifs de cette liste de veille."
+  },
+  "items_batch_deleteSelected": {
+    "message": "Supprimer la sélection"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "Supprimer la mise à jour sélectionnée (annulation possible)."
+  },
+  "items_deleteUpdate": {
+    "message": "Supprimer la mise à jour"
+  },
+  "items_quickActions_markRead": {
+    "message": "Marquer comme lue : {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "Marquer comme non lue : {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "Supprimer la mise à jour : {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "Vérifier le flux"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "Vérifier les flux"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "Rechercher de nouvelles mises à jour dans ce flux"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "Rechercher de nouvelles mises à jour dans les flux"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "Marquer la page comme lue"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "Marquer tous les résultats filtrés comme lus"
+  },
+  "items_actionBar_markRead": {
+    "message": "Marquer comme lu"
+  },
+  "items_actionBar_markUnread": {
+    "message": "Marquer comme non lu"
+  },
+  "items_actionBar_chatShort": {
+    "message": "Discuter"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "Flux vérifiés : {{count}} · Nouvelles mises à jour : {{ingested}} · Échecs : {{failed}}"
+  },
+  "items_checkFeeds_partial": {
+    "message": "Flux vérifiés : {{count}} · Échecs : {{failed}}"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "Flux vérifiés : {{count}} · Nouvelles mises à jour : {{ingested}}"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "Flux vérifiés : {{count}} · Tout est à jour"
+  },
+  "items_checkFeeds_error": {
+    "message": "Impossible de vérifier les flux. Réessayez plus tard."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "Aucun flux actif dans cette liste de veille. Activez ou ajoutez des flux dans l’onglet Flux."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "Aucun flux actif à vérifier. Activez ou ajoutez des flux dans l’onglet Flux."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "Vérifier {{count}} flux actifs ?"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "La vérification de nombreux flux à la fois peut prendre une minute."
+  },
+  "items_cleanup_button": {
+    "message": "Nettoyer"
+  },
+  "items_cleanup_menuAria": {
+    "message": "Actions de nettoyage"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "Sélectionnez d’abord une liste de veille"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "Marquer comme lues celles de plus de 7 jours"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "Marquer comme lues celles de plus de 30 jours"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "Supprimer les éléments lus"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "Supprimer celles de plus de 7 jours"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "Supprimer celles de plus de 30 jours"
+  },
+  "items_cleanup_custom": {
+    "message": "Nettoyage personnalisé…"
+  },
+  "items_cleanup_title": {
+    "message": "Nettoyer les mises à jour"
+  },
+  "items_cleanup_confirm": {
+    "message": "Supprimer les mises à jour"
+  },
+  "items_cleanup_scope": {
+    "message": "Portée"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "correspondant à « {{query}} »"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "Ancienneté"
+  },
+  "items_cleanup_ageAny": {
+    "message": "Toute ancienneté"
+  },
+  "items_cleanup_age7": {
+    "message": "Plus de 7 jours"
+  },
+  "items_cleanup_age14": {
+    "message": "Plus de 14 jours"
+  },
+  "items_cleanup_age30": {
+    "message": "Plus de 30 jours"
+  },
+  "items_cleanup_age90": {
+    "message": "Plus de 90 jours"
+  },
+  "items_cleanup_readOnly": {
+    "message": "Éléments lus uniquement"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "Conserver les éléments en file d’attente pour un briefing"
+  },
+  "items_cleanup_loading": {
+    "message": "Calcul des mises à jour correspondantes…"
+  },
+  "items_cleanup_previewError": {
+    "message": "Impossible de prévisualiser le nombre de suppressions. Modifiez les options ou réessayez."
+  },
+  "items_cleanup_willDelete": {
+    "message": "Mises à jour à supprimer : {{count}}"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "Éléments en file d’attente pour un briefing qui seront conservés : {{skipped}}."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "L’aperçu est limité à {{limit}} mises à jour par nettoyage. Relancez le nettoyage pour traiter les résultats restants."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "Aucune mise à jour non lue de plus de {{days}} jours."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "Mises à jour de plus de {{days}} jours marquées comme lues : {{count}}."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "Mises à jour de plus de {{days}} jours marquées comme lues : {{count}}. Il peut en rester d’autres."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "Mises à jour de plus de {{days}} jours marquées comme lues : {{count}}. Échecs : {{failed}}."
+  },
+  "items_cleanup_error": {
+    "message": "Impossible de nettoyer les mises à jour."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "1 mise à jour supprimée"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "{{count}} mises à jour supprimées"
+  },
+  "items_delete_undoDescription": {
+    "message": "« Annuler » restaure les mises à jour supprimées."
+  },
+  "items_delete_undoExpired": {
+    "message": "Le délai d’annulation a expiré"
+  },
+  "items_delete_undoPartial": {
+    "message": "Mises à jour restaurées : {{restored}}. Délai expiré : {{expired}}."
+  },
+  "items_delete_error": {
+    "message": "Impossible de supprimer les mises à jour."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "Supprimer les mises à jour sélectionnées ({{count}}) ?"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "La sélection comprend des mises à jour en file d’attente pour un briefing. Vous pouvez annuler juste après la suppression."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "Vous pouvez annuler juste après la suppression."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "Créer un moniteur quotidien"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "Les nouveaux flux seront mis à jour automatiquement par votre moniteur planifié existant."
   }
 }

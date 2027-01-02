@@ -609,7 +609,13 @@
     "message": "Sua lista de monitoramento"
   },
   "watchlists_basics_setupContent": {
-    "message": "Escolha uma lista de monitoramento aqui. Criar lista de monitoramento guia você por fontes, agendamento, formato e entrega."
+    "message": "Escolha uma lista de monitoramento aqui. Criar lista de monitoramento guia você por feeds, agendamento, formato e entrega."
+  },
+  "watchlists_basics_setupHealthTitle": {
+    "message": "Configuração e status"
+  },
+  "watchlists_basics_setupHealthContent": {
+    "message": "Gerencie aqui os feeds, os monitores e a atividade das execuções para que sua lista de monitoramento continue coletando atualizações sem problemas."
   },
   "watchlists_basics_feedsTitle": {
     "message": "Adicionar feeds"
@@ -628,6 +634,12 @@
   },
   "watchlists_basics_articlesContent": {
     "message": "Atualizações são o que seus monitores coletaram. Abra Atualizações para lê-las e triá-las."
+  },
+  "watchlists_basics_reportsTitle": {
+    "message": "Ler relatórios"
+  },
+  "watchlists_basics_reportsContent": {
+    "message": "Abra Relatórios para ler os briefings gerados, ouvir resumos em áudio e personalizar os modelos."
   },
   "monitoring_basics_label": {
     "message": "Noções básicas de Monitoramento"

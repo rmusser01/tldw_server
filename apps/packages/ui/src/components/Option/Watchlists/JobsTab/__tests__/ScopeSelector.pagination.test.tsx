@@ -108,6 +108,7 @@ describe("ScopeSelector source pagination", () => {
       .mockResolvedValueOnce({ items: makeSources(200, 201), total: 501 })
       .mockResolvedValueOnce({ items: makeSources(101, 401), total: 501 })
     const view = render(<ScopeSelector watchlistId={9} value={{}} onChange={vi.fn()} />)
+    fireEvent.click(view.getByTestId("tab-btn-sources"))
     await waitFor(() => expect(view.getByTestId("select")).toHaveTextContent("Source 501"))
     expect(servicesMock.fetchWatchlistSources).toHaveBeenLastCalledWith(
       { page: 3, size: 200, watchlist_id: 9 }, expect.any(AbortSignal)

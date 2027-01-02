@@ -294,7 +294,8 @@ describe("ItemsTab scale and responsive behavior", () => {
     const initialFetchCallCount = (serviceMocks.fetchScrapedItems as Mock).mock.calls.length
     const initialCountCalls = serviceMocks.fetchScrapedItemSmartCounts.mock.calls.length
 
-    fireEvent.click(await screen.findByRole("button", { name: "Refresh" }))
+    // Keyboard shortcut `r` performs cache-only refresh (header button now runs Check feeds).
+    fireEvent.keyDown(document, { key: "r" })
 
     await waitFor(() => {
       expect((serviceMocks.fetchScrapedItems as Mock).mock.calls.length).toBeGreaterThan(

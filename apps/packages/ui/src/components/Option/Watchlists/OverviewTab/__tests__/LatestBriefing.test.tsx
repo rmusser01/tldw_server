@@ -150,7 +150,9 @@ const actions = () => ({
   onRegenerate: vi.fn(),
   onTestNow: vi.fn(),
   onViewReports: vi.fn(),
-  onReviewDeliverySettings: vi.fn()
+  onReviewDeliverySettings: vi.fn(),
+  onEditBriefing: vi.fn(),
+  onCheckFeedsOnly: vi.fn()
 })
 
 describe("LatestBriefing", () => {
@@ -478,17 +480,33 @@ describe("LatestBriefing", () => {
     expect(section).not.toHaveAttribute("style")
   })
 
-  it("offers one Run now action for the earliest active monitor and its exact schedule when no occurrence exists", async () => {
+  it("offers Generate briefing now, Edit briefing, and New briefing monitor for the earliest active monitor when no occurrence exists", async () => {
     const user = userEvent.setup()
     const callbacks = actions()
-    render(<LatestBriefing projection={null} emptyJobId={7} nextRunAt="2026-07-12T18:00:00-07:00" timezone="America/Los_Angeles" {...callbacks} />)
+    const onSetupBriefing = vi.fn()
+    render(
+      <LatestBriefing
+        projection={null}
+        emptyJobId={7}
+        nextRunAt="2026-07-12T18:00:00-07:00"
+        timezone="America/Los_Angeles"
+        onSetupBriefing={onSetupBriefing}
+        {...callbacks}
+      />
+    )
 
     expect(screen.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
-    await user.click(screen.getByRole("button", { name: "Run now" }))
+    await user.click(screen.getByRole("button", { name: "Generate briefing now" }))
     expect(screen.queryByRole("button", { name: "View all reports" })).not.toBeInTheDocument()
     expect(screen.getByText(/Sunday, July 12 at 6:00 PM GMT-7/)).toBeVisible()
     expect(callbacks.onTestNow).toHaveBeenCalledWith(7)
-    expect(callbacks.onViewReports).not.toHaveBeenCalled()
+    expect(callbacks.onViewReports).not.toBeCalled()
+
+    await user.click(screen.getByTestId("watchlists-overview-edit-briefing"))
+    expect(callbacks.onEditBriefing).toHaveBeenCalledWith(7)
+
+    await user.click(screen.getByTestId("watchlists-overview-setup-briefing"))
+    expect(onSetupBriefing).toHaveBeenCalledTimes(1)
   })
 
   it("leads to setup, not a run, when no monitor exists yet", async () => {
@@ -496,7 +514,8 @@ describe("LatestBriefing", () => {
     const callbacks = actions()
     render(<LatestBriefing projection={null} {...callbacks} />)
 
-    expect(screen.queryByRole("button", { name: "Run now" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Generate briefing now" })).not.toBeInTheDocument()
+    expect(screen.queryByTestId("watchlists-overview-edit-briefing")).not.toBeInTheDocument()
     expect(screen.getByText(/Choose feeds, a schedule and a format/)).toBeVisible()
     await user.click(screen.getByRole("button", { name: "Set up briefing" }))
     expect(callbacks.onTestNow).toHaveBeenCalledWith(undefined)
@@ -537,13 +556,155 @@ describe("LatestBriefing", () => {
     expect(callbacks.onRetryStage).toHaveBeenCalledWith(123, "persist_text" satisfies WatchlistBriefingRetryStage)
   })
 
-  it("starts a new run for the same monitor", async () => {
+  it("starts a new run for the same monitor with Update labels and direct Edit briefing", async () => {
     const user = userEvent.setup()
     const callbacks = actions()
-    render(<LatestBriefing projection={readyEpisode()} {...callbacks} />)
+    const { rerender } = render(<LatestBriefing projection={readyEpisode()} {...callbacks} />)
 
-    await user.click(screen.getByRole("button", { name: "Run now: Purple and Gold Weekly" }))
+    const updateDeliverButton = screen.getByRole("button", { name: "Update & deliver now: Purple and Gold Weekly" })
+    expect(updateDeliverButton).toHaveTextContent("Update & deliver now")
+    await user.click(updateDeliverButton)
     expect(callbacks.onTestNow).toHaveBeenCalledWith(7)
+
+    await user.click(screen.getByTestId("watchlists-overview-edit-briefing"))
+    expect(callbacks.onEditBriefing).toHaveBeenCalledWith(7)
+
+    rerender(
+      <LatestBriefing
+        projection={readyEpisode({
+          stages: {
+            collect: { status: "ready" },
+            select: { status: "ready" },
+            render_text: { status: "ready" },
+            persist_text: { status: "ready" }
+          }
+        })}
+        {...callbacks}
+      />
+    )
+    expect(screen.getByRole("button", { name: "Update briefing now: Purple and Gold Weekly" }))
+      .toHaveTextContent("Update briefing now")
+  })
+
+  it("puts Check feeds only and New briefing monitor in the overflow menu when a projection exists", async () => {
+    const user = userEvent.setup()
+    const callbacks = actions()
+    const onSetupBriefing = vi.fn()
+    render(
+      <LatestBriefing
+        projection={readyEpisode()}
+        onSetupBriefing={onSetupBriefing}
+        {...callbacks}
+      />
+    )
+
+    expect(screen.queryByTestId("watchlists-overview-setup-briefing")).not.toBeInTheDocument()
+    await user.click(screen.getByTestId("latest-briefing-more-actions"))
+    const menu = screen.getByTestId("latest-briefing-more-menu")
+    await user.click(within(menu).getByTestId("watchlists-overview-check-feeds"))
+    expect(callbacks.onCheckFeedsOnly).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByTestId("latest-briefing-more-actions"))
+    const reopenedMenu = screen.getByTestId("latest-briefing-more-menu")
+    await user.click(within(reopenedMenu).getByTestId("watchlists-overview-setup-briefing"))
+    expect(onSetupBriefing).toHaveBeenCalledTimes(1)
+  })
+
+  it("disables briefing update and feed check controls while checkingFeeds is true", async () => {
+    const user = userEvent.setup()
+    const callbacks = actions()
+    const { rerender } = render(
+      <LatestBriefing
+        projection={readyEpisode()}
+        checkingFeeds
+        {...callbacks}
+      />
+    )
+
+    expect(screen.getByRole("button", { name: "Update & deliver now: Purple and Gold Weekly" })).toBeDisabled()
+    await user.click(screen.getByTestId("latest-briefing-more-actions"))
+    const checkFeedsButton = screen.getByTestId("watchlists-overview-check-feeds")
+    expect(checkFeedsButton).toBeDisabled()
+    expect(checkFeedsButton).toHaveAttribute("aria-busy", "true")
+    expect(screen.getByRole("button", { name: "Regenerate two-host episode audio for Purple and Gold Weekly" })).toBeDisabled()
+
+    rerender(
+      <LatestBriefing
+        projection={readyEpisode({
+          artifact_status: "failed",
+          stages: {
+            ...readyEpisode().stages,
+            generate_audio: { status: "failed", retryable: true },
+            "deliver:email": { status: "failed", outcome: "failed", retryable: true }
+          },
+          recovery: { can_open_report: true, can_retry_audio: true, can_retry_delivery: true }
+        })}
+        checkingFeeds
+        {...callbacks}
+      />
+    )
+    expect(screen.getByRole("button", { name: "Retry generating audio for Purple and Gold Weekly" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Retry email delivery for Purple and Gold Weekly" })).toBeDisabled()
+
+    rerender(
+      <LatestBriefing
+        projection={readyEpisode({
+          artifact_status: "ready",
+          audio: { ...readyEpisode().audio!, download_url: null },
+          delivery_status: "unknown",
+          stages: {
+            ...readyEpisode().stages,
+            "deliver:email": { status: "failed", outcome: "unknown" }
+          },
+          recovery: {
+            can_open_report: true,
+            can_regenerate_audio: true,
+            can_retry_delivery: true,
+            requires_unknown_delivery_confirmation: true
+          }
+        })}
+        checkingFeeds={false}
+        {...callbacks}
+      />
+    )
+    await user.click(screen.getByRole("button", { name: "Review and retry email delivery for Purple and Gold Weekly" }))
+    await user.click(screen.getByRole("checkbox", { name: /reviewed the destination/i }))
+    expect(screen.getByRole("button", { name: "Retry email delivery" })).toBeEnabled()
+
+    rerender(
+      <LatestBriefing
+        projection={readyEpisode({
+          artifact_status: "ready",
+          audio: { ...readyEpisode().audio!, download_url: null },
+          delivery_status: "unknown",
+          stages: {
+            ...readyEpisode().stages,
+            "deliver:email": { status: "failed", outcome: "unknown" }
+          },
+          recovery: {
+            can_open_report: true,
+            can_regenerate_audio: true,
+            can_retry_delivery: true,
+            requires_unknown_delivery_confirmation: true
+          }
+        })}
+        checkingFeeds
+        {...callbacks}
+      />
+    )
+    expect(screen.getByRole("button", { name: "Retry email delivery" })).toBeDisabled()
+    await user.click(screen.getByRole("button", { name: "Cancel" }))
+    await finishLeavingDialog()
+
+    rerender(
+      <LatestBriefing
+        projection={null}
+        emptyJobId={7}
+        checkingFeeds
+        {...callbacks}
+      />
+    )
+    expect(screen.getByRole("button", { name: "Generate briefing now" })).toBeDisabled()
   })
 
   it("uses authenticated Blob URLs and resets the player when artifact identity changes", async () => {

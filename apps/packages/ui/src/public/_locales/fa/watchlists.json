@@ -1217,6 +1217,9 @@
   "overview_allClear_manual": {
     "message": "مشکلی یافت نشد. هیچ پایشگری برای اجرا زمان‌بندی نشده است."
   },
+  "overview_allClear_healthy": {
+    "message": "همهٔ خوراک‌ها و پایشگرها سالم‌اند."
+  },
   "overview_stats_feedProblems": {
     "message": "{{count}} دارای مشکل"
   },
@@ -1331,6 +1334,27 @@
   "alerts_filters_allFeeds": {
     "message": "همهٔ خوراک‌ها"
   },
+  "alerts_filters_searchRules": {
+    "message": "جست‌وجوی قواعد"
+  },
+  "alerts_filters_ruleSeverity": {
+    "message": "پالایش قواعد بر اساس شدت"
+  },
+  "alerts_filters_ruleKind": {
+    "message": "پالایش قواعد بر اساس نوع"
+  },
+  "alerts_filters_allKinds": {
+    "message": "همهٔ انواع"
+  },
+  "alerts_filters_ruleState": {
+    "message": "پالایش قواعد بر اساس وضعیت"
+  },
+  "alerts_filters_allStates": {
+    "message": "همهٔ وضعیت‌ها"
+  },
+  "alerts_filters_showingFeedsOfTotal": {
+    "message": "نمایش {{shown}} از {{total}} خوراک در فهرست پالایه."
+  },
   "alerts_emptyInboxNoRules": {
     "message": "وقتی به‌روزرسانی‌ای با یکی از قواعد شما مطابقت داشته باشد، هشدارها اینجا نمایش داده می‌شوند."
   },
@@ -1339,6 +1363,171 @@
   },
   "alerts_totalItems_other": {
     "message": "{{total}} هشدار"
+  },
+  "alerts_ruleKinds_keyword": {
+    "message": "کلیدواژه"
+  },
+  "alerts_ruleKinds_descriptor": {
+    "message": "توصیفگر"
+  },
+  "alerts_ruleKinds_classification": {
+    "message": "دسته‌بندی"
+  },
+  "alerts_ruleKinds_entity": {
+    "message": "موجودیت"
+  },
+  "alerts_ruleKinds_regex": {
+    "message": "عبارت باقاعده"
+  },
+  "alerts_ruleKinds_phrase": {
+    "message": "عبارت"
+  },
+  "alerts_ruleGuidance_keywordPlaceholder": {
+    "message": "مثلاً نفوذ به زنجیرهٔ تأمین"
+  },
+  "alerts_ruleGuidance_keywordHelper": {
+    "message": "با واژه‌ها یا عبارت‌های متن ساده در عنوان، خلاصه یا متن به‌روزرسانی مطابقت دارد."
+  },
+  "alerts_ruleGuidance_descriptorPlaceholder": {
+    "message": "مثلاً سوءاستفادهٔ فعال"
+  },
+  "alerts_ruleGuidance_descriptorHelper": {
+    "message": "با عبارت‌های توصیفی دربارهٔ تهدید یا رویداد که از مقاله‌ها استخراج شده‌اند مطابقت دارد."
+  },
+  "alerts_ruleGuidance_classificationPlaceholder": {
+    "message": "مثلاً باج‌افزار، روز صفر"
+  },
+  "alerts_ruleGuidance_classificationHelper": {
+    "message": "با برچسب‌های دسته‌بندی یا ردهٔ مقاله مطابقت دارد."
+  },
+  "alerts_ruleGuidance_entityPlaceholder": {
+    "message": "مثلاً OpenSSL، APT29"
+  },
+  "alerts_ruleGuidance_entityHelper": {
+    "message": "با نام سازمان‌ها، محصولات، عاملان تهدید یا افراد مطابقت دارد."
+  },
+  "alerts_ruleGuidance_iocPlaceholder": {
+    "message": "مثلاً 198.51.100.42 یا evil.example"
+  },
+  "alerts_ruleGuidance_iocHelper": {
+    "message": "با نشانه‌های نفوذ مانند IPها، دامنه‌ها، هش‌ها یا URLها مطابقت دارد."
+  },
+  "alerts_ruleGuidance_cvePlaceholder": {
+    "message": "مثلاً CVE-2026-12345"
+  },
+  "alerts_ruleGuidance_cveHelper": {
+    "message": "با شناسه‌های آسیب‌پذیری CVE مطابقت دارد (تطبیق دقیق یا تطبیق ابتدای شناسه)."
+  },
+  "alerts_ruleGuidance_regexPlaceholder": {
+    "message": "مثلاً CVE-202[56]-\\d{4,}"
+  },
+  "alerts_ruleGuidance_regexHelper": {
+    "message": "تطبیق با یک عبارت باقاعده انجام می‌شود (همیشه در حالت تطبیق «عبارت باقاعده»)."
+  },
+  "alerts_ruleGuidance_phrasePlaceholder": {
+    "message": "مثلاً نفوذ به زنجیرهٔ تأمین"
+  },
+  "alerts_matchModes_contains": {
+    "message": "شامل"
+  },
+  "alerts_matchModes_exact": {
+    "message": "دقیق"
+  },
+  "alerts_matchModes_regex": {
+    "message": "عبارت باقاعده"
+  },
+  "alerts_severities_info": {
+    "message": "اطلاعات"
+  },
+  "alerts_severities_low": {
+    "message": "کم"
+  },
+  "alerts_severities_medium": {
+    "message": "متوسط"
+  },
+  "alerts_severities_high": {
+    "message": "زیاد"
+  },
+  "alerts_severities_critical": {
+    "message": "بحرانی"
+  },
+  "alerts_statuses_unread": {
+    "message": "خوانده‌نشده"
+  },
+  "alerts_statuses_read": {
+    "message": "خوانده‌شده"
+  },
+  "alerts_statuses_dismissed": {
+    "message": "کنار گذاشته‌شده"
+  },
+  "alerts_statuses_all": {
+    "message": "همه"
+  },
+  "alerts_bulkEnableSuccess": {
+    "message": "{{count}} قاعده فعال شد."
+  },
+  "alerts_bulkDisableSuccess": {
+    "message": "{{count}} قاعده غیرفعال شد."
+  },
+  "alerts_bulkDismissSuccess": {
+    "message": "{{count}} هشدار کنار گذاشته شد."
+  },
+  "alerts_bulkMarkReadSuccess": {
+    "message": "{{count}} هشدار خوانده‌شده علامت خورد."
+  },
+  "alerts_subViewAria": {
+    "message": "نماهای هشدارها"
+  },
+  "alerts_subViews_inbox": {
+    "message": "صندوق هشدارها"
+  },
+  "alerts_subViews_rules": {
+    "message": "قواعد هشدار ({{count}})"
+  },
+  "alerts_subViews_topics": {
+    "message": "موضوع‌های پیگیری‌شده"
+  },
+  "alerts_filteredByItem": {
+    "message": "پالایش‌شده بر اساس مورد #{{id}}"
+  },
+  "alerts_clearItemFilter": {
+    "message": "پاک کردن پالایهٔ مورد"
+  },
+  "alerts_filteredByRule": {
+    "message": "پالایش‌شده بر اساس قاعدهٔ #{{id}}"
+  },
+  "alerts_clearRuleFilter": {
+    "message": "پاک کردن پالایهٔ قاعده"
+  },
+  "alerts_bulkSelectedCount": {
+    "message": "{{count}} انتخاب‌شده"
+  },
+  "alerts_selectPage": {
+    "message": "انتخاب صفحه"
+  },
+  "alerts_selectAlertAria": {
+    "message": "انتخاب هشدار: {{title}}"
+  },
+  "alerts_enabled": {
+    "message": "فعال"
+  },
+  "alerts_selectAllRules": {
+    "message": "انتخاب قواعد"
+  },
+  "alerts_emptyFilteredRules": {
+    "message": "هیچ قاعده‌ای با این پالایه‌ها منطبق نیست."
+  },
+  "alerts_selectRuleAria": {
+    "message": "انتخاب قاعدهٔ {{name}}"
+  },
+  "alerts_toggleRuleAria": {
+    "message": "تغییر وضعیت قاعدهٔ {{name}}"
+  },
+  "alerts_editRuleAria": {
+    "message": "ویرایش قاعدهٔ {{name}}"
+  },
+  "alerts_deleteRuleAria": {
+    "message": "حذف قاعدهٔ {{name}}"
   },
   "healthBar_showAllViewsTooltip": {
     "message": "نمایش هر نما در زبانهٔ خودش"
@@ -1610,6 +1799,12 @@
   "runs_attention_stalled": {
     "message": "{{count}} گیرکرده."
   },
+  "runs_attention_showFailedPartial": {
+    "message": "نمایش اجراهای ناموفق و جزئی"
+  },
+  "runs_attention_showActive": {
+    "message": "نمایش اجراهای فعال"
+  },
   "runs_statusLabels_partial": {
     "message": "تا حدی کامل شد"
   },
@@ -1727,6 +1922,9 @@
   "runs_sources_editAria": {
     "message": "ویرایش خوراک: {{name}}"
   },
+  "runs_sources_resumed": {
+    "message": "از سر گرفته شد"
+  },
   "runs_totalItems_one": {
     "message": "{{total}} اجرا"
   },
@@ -1765,6 +1963,15 @@
   },
   "items_filters_summary": {
     "message": "خلاصه"
+  },
+  "items_filters_duplicate": {
+    "message": "تکراری"
+  },
+  "items_filters_ignored": {
+    "message": "نادیده گرفته‌شده"
+  },
+  "items_filters_duplicates": {
+    "message": "تکراری‌ها"
   },
   "items_unknownSource": {
     "message": "خوراک نامشخص"
@@ -1900,6 +2107,12 @@
   },
   "items_stories_heading": {
     "message": "همین خبر در {{count}} خوراک"
+  },
+  "items_stories_articleCount": {
+    "message": "{{count}} مقاله"
+  },
+  "items_stories_markStoryRead": {
+    "message": "علامت‌گذاری خبر به‌عنوان خوانده‌شده"
   },
   "reports_builder_includeExcluded": {
     "message": "فهرست کردن موارد کنارگذاشته‌شده"
@@ -2081,11 +2294,29 @@
   "settings_clusters_columns_subscribed": {
     "message": "گنجانده‌شده"
   },
+  "settings_clusters_columns_topic": {
+    "message": "موضوع پیگیری‌شده"
+  },
+  "settings_clusters_trackedTopicsTitle": {
+    "message": "موضوع‌های پیگیری‌شده"
+  },
+  "settings_clusters_movedHint": {
+    "message": "اشتراک موضوع‌های پیگیری‌شدهٔ هر پایشگر را در هشدارها ← موضوع‌های پیگیری‌شده مدیریت کنید."
+  },
+  "settings_clusters_openInAlerts": {
+    "message": "باز کردن موضوع‌های پیگیری‌شده در هشدارها"
+  },
+  "settings_clusters_showingMonitorsOfTotal": {
+    "message": "نمایش {{shown}} از {{total}} پایشگر."
+  },
+  "settings_notificationsLink": {
+    "message": "ترجیحات اعلان"
+  },
   "documentTitle": {
     "message": "{{name}} | فهرست‌های پایش"
   },
   "subViews_collect": {
-    "message": "خوراک‌ها و پایشگرها"
+    "message": "راه‌اندازی و وضعیت"
   },
   "subViews_review": {
     "message": "به‌روزرسانی‌ها و فعالیت"
@@ -2143,6 +2374,18 @@
   },
   "audioProvider_description": {
     "message": "تا وقتی این سرور ارائه‌دهندهٔ گفتار فعالی نداشته باشد، تولید صدا ناموفق خواهد بود. خلاصه‌های متنی تحت تأثیر قرار نمی‌گیرند."
+  },
+  "audioProvider_noVoicesDescription": {
+    "message": "سرویس گفتار در دسترس است، اما هیچ صدایی برای گزارش‌های صوتی پیکربندی نشده است. گزارش‌های متنی تحت تأثیر قرار نمی‌گیرند."
+  },
+  "audioProvider_noVoicesTitle": {
+    "message": "هیچ صدای گفتاری در دسترس نیست"
+  },
+  "audioProvider_unknownDescription": {
+    "message": "اگر ارائه‌دهندهٔ گفتار روی این سرور پیکربندی نشده باشد، ممکن است گزارش‌های صوتی ناموفق شوند. گزارش‌های متنی تحت تأثیر قرار نمی‌گیرند."
+  },
+  "audioProvider_unknownTitle": {
+    "message": "وضعیت ارائه‌دهندهٔ گفتار تأیید نشد"
   },
   "items_batch_scope_selected": {
     "message": "به‌روزرسانی‌های انتخاب‌شده"
@@ -2322,7 +2565,7 @@
     "message": "نمای کلی"
   },
   "mobileNav_collectGroup": {
-    "message": "گردآوری"
+    "message": "راه‌اندازی و وضعیت"
   },
   "mobileNav_reviewGroup": {
     "message": "بررسی"
@@ -3074,6 +3317,9 @@
   "errors_next_generic": {
     "message": "درخواست را دوباره بفرستید. اگر مشکل ادامه داشت، عیب‌یابی سرور را بررسی کنید."
   },
+  "errors_next_publishedTemplateReadOnly": {
+    "message": "الگوهای پیش‌فرض منتشرشده فقط خواندنی‌اند. برای ایجاد الگوی قابل ویرایش از «ذخیره به‌عنوان رونوشت» استفاده کنید."
+  },
   "commandPalette_open": {
     "message": "پالت فرمان"
   },
@@ -3245,6 +3491,9 @@
   "alerts_validation_saveFailed": {
     "message": "ذخیرهٔ قاعدهٔ هشدار محتوا ناموفق بود"
   },
+  "alerts_validation_invalidRegex": {
+    "message": "عبارت باقاعدهٔ نامعتبر: {{reason}}"
+  },
   "alerts_form_name": {
     "message": "نام قاعده"
   },
@@ -3262,6 +3511,27 @@
   },
   "alerts_form_sourceTagsPlaceholder": {
     "message": "مثلاً advisory, cti"
+  },
+  "alerts_form_namePlaceholder": {
+    "message": "مثلاً دیده‌بان CVEهای بحرانی"
+  },
+  "alerts_form_testSampleLabel": {
+    "message": "آزمایش الگوی تطبیق روی متن نمونه"
+  },
+  "alerts_form_testSamplePlaceholder": {
+    "message": "یک تیتر یا بخشی از متن نمونه را بچسبانید تا موارد مطابق را ببینید..."
+  },
+  "alerts_form_invalidRegexBadge": {
+    "message": "عبارت باقاعدهٔ نامعتبر"
+  },
+  "alerts_form_sampleMatched": {
+    "message": "مطابق: {{match}}"
+  },
+  "alerts_form_sampleNoMatch": {
+    "message": "بدون تطابق"
+  },
+  "alerts_form_advancedOptions": {
+    "message": "دامنهٔ پیشرفته، آزمایش و چرخهٔ عمر"
   },
   "alerts_filters_status": {
     "message": "وضعیت هشدار"
@@ -3289,6 +3559,21 @@
   },
   "alerts_actions_dismiss": {
     "message": "کنار گذاشتن"
+  },
+  "alerts_actions_markAllRead": {
+    "message": "علامت‌گذاری همه به‌عنوان خوانده‌شده"
+  },
+  "alerts_actions_markSelectedRead": {
+    "message": "علامت‌گذاری انتخاب‌شده‌ها به‌عنوان خوانده‌شده"
+  },
+  "alerts_actions_dismissSelected": {
+    "message": "کنار گذاشتن انتخاب‌شده‌ها"
+  },
+  "alerts_actions_enableSelected": {
+    "message": "فعال‌سازی انتخاب‌شده‌ها"
+  },
+  "alerts_actions_disableSelected": {
+    "message": "غیرفعال‌سازی انتخاب‌شده‌ها"
   },
   "alerts_ids_item": {
     "message": "مورد #{{id}}"
@@ -3445,6 +3730,12 @@
   },
   "help_topics_claimClusters_description": {
     "message": "در خوشه‌های ادعا مشترک شوید تا بدون برچسب‌گذاری دستی ببینید یک ادعا چگونه در خوراک‌های مختلف تحول می‌یابد."
+  },
+  "help_topics_clusters_description": {
+    "message": "در خوشه‌های ادعا مشترک شوید تا بدون برچسب‌گذاری دستی ببینید یک ادعا چگونه در خوراک‌های مختلف تحول می‌یابد."
+  },
+  "help_shortLabel": {
+    "message": "راهنما"
   },
   "sources_title": {
     "message": "خوراک‌ها"
@@ -4967,6 +5258,9 @@
   "items_sort_unreadFirst": {
     "message": "خوانده‌نشده‌ها در ابتدا"
   },
+  "items_sort_alertSeverity": {
+    "message": "شدت هشدار"
+  },
   "items_empty": {
     "message": "به‌روزرسانی‌ای یافت نشد"
   },
@@ -5147,11 +5441,44 @@
   "items_shortcuts_help": {
     "message": "باز کردن همین پنل راهنمای میان‌برها."
   },
+  "items_shortcuts_toggleQueue": {
+    "message": "ستاره‌دار کردن به‌روزرسانی انتخاب‌شده یا افزودن آن به صف گزارش یا حذف از آن."
+  },
+  "items_shortcuts_chat": {
+    "message": "باز کردن گفت‌وگو دربارهٔ به‌روزرسانی انتخاب‌شده."
+  },
+  "items_shortcuts_focusSearch": {
+    "message": "تمرکز روی کادر جست‌وجوی به‌روزرسانی‌ها."
+  },
+  "items_shortcuts_toggleSelect": {
+    "message": "تغییر وضعیت کادر انتخاب به‌روزرسانی انتخاب‌شده."
+  },
+  "items_shortcuts_markPageRead": {
+    "message": "علامت‌گذاری همهٔ به‌روزرسانی‌های نمایان این صفحه به‌عنوان خوانده‌شده."
+  },
+  "items_shortcuts_readerHelpHint": {
+    "message": "میان‌برهای صفحه‌کلید خواننده"
+  },
+  "items_shortcuts_readerHintStrip": {
+    "message": "میان‌برها: j/k پیمایش، m خوانده‌شده یا خوانده‌نشده، s ستاره/صف، c گفت‌وگو، / جست‌وجو، o باز کردن اصل، Delete حذف به‌روزرسانی."
+  },
   "items_live_selectionChanged": {
     "message": "{{title}} از {{source}} انتخاب شد ({{state}})."
   },
   "items_live_selectionCleared": {
     "message": "هیچ به‌روزرسانی‌ای انتخاب نشده است."
+  },
+  "items_live_markedReviewed": {
+    "message": "{{title}} به‌عنوان خوانده‌شده علامت خورد."
+  },
+  "items_live_markedUnreviewed": {
+    "message": "{{title}} به‌عنوان خوانده‌نشده علامت خورد."
+  },
+  "items_live_queuedForReport": {
+    "message": "{{title}} به صف گزارش افزوده شد."
+  },
+  "items_live_removedFromReport": {
+    "message": "{{title}} از صف گزارش حذف شد."
   },
   "items_alertSummary_openAlerts": {
     "message": "باز کردن هشدارها"
@@ -5294,6 +5621,12 @@
   "reports_evidence_columns_link": {
     "message": "پیوند"
   },
+  "reports_evidence_errorFallback": {
+    "message": "تصویر لحظه‌ای شواهد بارگیری نشد."
+  },
+  "reports_evidence_openInUpdates": {
+    "message": "باز کردن در به‌روزرسانی‌ها"
+  },
   "outputs_title": {
     "message": "گزارش‌ها"
   },
@@ -5375,6 +5708,9 @@
   "outputs_live_deliveryChangedMultiple": {
     "message": "وضعیت تحویل {{count}} گزارش به‌روز شد."
   },
+  "outputs_live_deleted": {
+    "message": "{{title}} حذف شد."
+  },
   "outputs_deliveryOverflowTitle": {
     "message": "وضعیت‌های تحویل دیگر"
   },
@@ -5398,6 +5734,9 @@
   },
   "outputs_deliveryStatus_stored": {
     "message": "ذخیره‌شده"
+  },
+  "outputs_deliveryStatus_issues": {
+    "message": "دارای مشکل"
   },
   "outputs_audioStatus_completed": {
     "message": "کامل‌شده"
@@ -5759,6 +6098,9 @@
   "templates_columns_actions": {
     "message": "کنش‌ها"
   },
+  "templates_columns_usedBy": {
+    "message": "استفاده‌شده در پایشگرها"
+  },
   "templates_fields_name": {
     "message": "نام الگو"
   },
@@ -5834,6 +6176,21 @@
   "templates_preview_liveEmpty": {
     "message": "هنوز محتوای پیش‌نمایشی نیست. الگو پس از اندکی تأخیر نمایش داده می‌شود."
   },
+  "templates_preview_sampleDataOption": {
+    "message": "دادهٔ گزارش نمونه (داخلی)"
+  },
+  "templates_preview_sampleNote": {
+    "message": "پیش‌نمایش زنده به‌صورت محلی و با دادهٔ گزارش نمونهٔ داخلی نمایش داده می‌شود."
+  },
+  "templates_preview_useSampleData": {
+    "message": "پیش‌نمایش با دادهٔ نمونه"
+  },
+  "templates_preview_runAria": {
+    "message": "اجرا یا دادهٔ نمونه برای پیش‌نمایش"
+  },
+  "templates_preview_runLabel": {
+    "message": "پایشگر"
+  },
   "templates_docs_tab": {
     "message": "متغیرها"
   },
@@ -5902,6 +6259,9 @@
   },
   "items_savedViews_importPartialError_other": {
     "message": "{{count}} نمای ذخیره‌شده درون‌ریزی نشد و می‌توان دوباره تلاش کرد."
+  },
+  "items_savedViews_nameAria": {
+    "message": "نام نمای ذخیره‌شده"
   },
   "items_alertSummary_total_one": {
     "message": "{{count}} مورد مطابق"
@@ -6053,6 +6413,24 @@
   "reports_builder_excludedCount_other": {
     "message": "{{count}} به‌روزرسانی خارج از صف"
   },
+  "reports_builder_queueLoadError": {
+    "message": "به‌روزرسانی‌های در صف این اجرا بارگیری نشدند."
+  },
+  "reports_builder_requireReviewed": {
+    "message": "الزام به‌روزرسانی‌های خوانده‌شده"
+  },
+  "reports_builder_allowWeakEvidence": {
+    "message": "پذیرش شواهد ضعیف"
+  },
+  "reports_builder_queueErrorTitle": {
+    "message": "بارگیری به‌روزرسانی‌های در صف ناموفق بود"
+  },
+  "reports_builder_selectedOfTotal": {
+    "message": "{{selected}} از {{total}} انتخاب شده"
+  },
+  "reports_builder_queueUnavailable": {
+    "message": "به‌روزرسانی‌های در صف در دسترس نیستند"
+  },
   "jobs_scope_summary_feedCount_one": {
     "message": "{{count}} خوراک"
   },
@@ -6176,6 +6554,12 @@
   "containers_updated": {
     "message": "فهرست پایش به‌روز شد"
   },
+  "containers_showingOfTotal": {
+    "message": "نمایش {{shown}} از {{total}} فهرست پایش — برای پالایش تایپ کنید یا صفحه را عوض کنید."
+  },
+  "containers_morePagesHint": {
+    "message": "نمایش {{shown}} فهرست پایش در این صفحه — برای دیدن موارد بیشتر از دکمه‌های صفحه‌بندی استفاده کنید."
+  },
   "emptyState_activity_title": {
     "message": "هنوز فعالیتی نیست"
   },
@@ -6193,6 +6577,9 @@
   },
   "errors_operation_apply": {
     "message": "اعمال"
+  },
+  "errors_operation_validate": {
+    "message": "اعتبارسنجی"
   },
   "filters_addPreset": {
     "message": "افزودن پیش‌تنظیم"
@@ -6260,6 +6647,30 @@
   "items_batch_watchlistRequired": {
     "message": "ابتدا یک فهرست پایش انتخاب کنید."
   },
+  "items_batch_completedUnreadScoped": {
+    "message": "{{count}} مورد خوانده‌نشده علامت خورد ({{scope}})."
+  },
+  "items_batch_undone": {
+    "message": "کنش واگرد شد."
+  },
+  "items_batch_undoError": {
+    "message": "واگرد تغییر گروهی ناموفق بود."
+  },
+  "items_batch_noSelectedUnread": {
+    "message": "برای علامت‌گذاری به‌عنوان خوانده‌نشده، یک یا چند مورد خوانده‌شده انتخاب کنید."
+  },
+  "items_batch_confirmSelectedUnreadTitle": {
+    "message": "به‌روزرسانی‌های انتخاب‌شده خوانده‌نشده علامت بخورند؟"
+  },
+  "items_batch_queuedSelected": {
+    "message": "{{count}} به‌روزرسانی انتخاب‌شده به صف گزارش افزوده شد."
+  },
+  "items_batch_markSelectedUnread": {
+    "message": "علامت‌گذاری انتخاب‌شده‌ها به‌عنوان خوانده‌نشده"
+  },
+  "items_batch_queueSelected": {
+    "message": "افزودن به صف گزارش"
+  },
   "items_chatAbout": {
     "message": "گفت‌وگو دربارهٔ این به‌روزرسانی"
   },
@@ -6295,6 +6706,57 @@
   },
   "items_sourceCapHint": {
     "message": "فقط {{limit}} خوراک نخست نمایش داده می‌شود. برای محدود کردن فهرست، از پالایه‌های زبانهٔ خوراک‌ها استفاده کنید."
+  },
+  "items_savedToReadingList": {
+    "message": "در فهرست مطالعه ذخیره شد."
+  },
+  "items_openCollections": {
+    "message": "باز کردن مجموعه‌ها"
+  },
+  "items_saveToReadingListError": {
+    "message": "ذخیره در فهرست مطالعه ناموفق بود."
+  },
+  "items_unstarItem": {
+    "message": "برداشتن ستاره / حذف از صف گزارش (s)"
+  },
+  "items_starItem": {
+    "message": "افزودن به صف گزارش (s)"
+  },
+  "items_starred": {
+    "message": "ستاره‌دار"
+  },
+  "items_star": {
+    "message": "ستاره‌دار کردن"
+  },
+  "items_saveToReadingListHint": {
+    "message": "ذخیره در فهرست مطالعه"
+  },
+  "items_savedToReadingListButton": {
+    "message": "ذخیره‌شده"
+  },
+  "items_saveToReadingList": {
+    "message": "ذخیره در فهرست مطالعه"
+  },
+  "items_operatorLinks": {
+    "message": "پیوندهای پایشگر، اجرا و گزارش"
+  },
+  "items_groups": {
+    "message": "گروه‌ها"
+  },
+  "items_allGroups": {
+    "message": "همهٔ گروه‌ها"
+  },
+  "items_showPipelineFilters": {
+    "message": "نمایش پالایه‌های پردازش"
+  },
+  "items_bulkToolsToggle": {
+    "message": "کنش‌های گروهی"
+  },
+  "items_previousUpdate": {
+    "message": "به‌روزرسانی قبلی"
+  },
+  "items_nextUpdate": {
+    "message": "به‌روزرسانی بعدی"
   },
   "jobs_clone": {
     "message": "رونوشت"
@@ -6605,6 +7067,39 @@
   "outputs_chatAbout": {
     "message": "گفت‌وگو دربارهٔ این"
   },
+  "outputs_chatLargeContentTitle": {
+    "message": "زمینهٔ گزارش بزرگ"
+  },
+  "outputs_chatLargeContentDescription": {
+    "message": "این گزارش {{characters}} نویسه دارد و ممکن است از پنجرهٔ زمینهٔ مدل شما بیشتر باشد. به گفت‌وگو ادامه می‌دهید؟"
+  },
+  "outputs_chatContinue": {
+    "message": "ادامه به گفت‌وگو"
+  },
+  "outputs_stageRetryQueued": {
+    "message": "تلاش دوباره آغاز شد: {{stage}}."
+  },
+  "outputs_stageRetryError": {
+    "message": "تلاش دوباره برای مرحله ناموفق بود."
+  },
+  "outputs_diagnosticsLabel": {
+    "message": "عیب‌یابی"
+  },
+  "outputs_stageRecoveryLabel": {
+    "message": "بازیابی مراحل"
+  },
+  "outputs_retryDeliveryAdapter": {
+    "message": "تلاش دوباره برای تحویل: {{adapter}}"
+  },
+  "outputs_pageIndicator": {
+    "message": "صفحهٔ {{page}} از {{total}}"
+  },
+  "outputs_deliveryIssuesShowIssues": {
+    "message": "نمایش مشکلات"
+  },
+  "outputs_deliveryIssuesOpenActivity": {
+    "message": "باز کردن فعالیت"
+  },
   "runs_detail_audioRetryError": {
     "message": "تلاش دوباره برای صدا ناموفق بود"
   },
@@ -6652,6 +7147,54 @@
   },
   "runs_detail_talliesExported": {
     "message": "شمارش‌ها به CSV برون‌بری شد"
+  },
+  "runs_detail_cancelledTitle": {
+    "message": "لغوشده توسط کاربر"
+  },
+  "runs_detail_cancelledDescription": {
+    "message": "این اجرا پیش از پایان متوقف شد. مواردی که تا آن زمان گردآوری شده‌اند همچنان در دسترس‌اند."
+  },
+  "runs_detail_briefingPipelineSubtitle": {
+    "message": "هر یک از مراحل گزارش، صدا و تحویل را بدون گردآوری دوباره از خوراک‌ها بررسی یا دوباره امتحان کنید."
+  },
+  "runs_detail_briefingPipelineTitle": {
+    "message": "مراحل پردازش گزارش"
+  },
+  "runs_detail_retryStageAction": {
+    "message": "تلاش دوباره: {{stage}}"
+  },
+  "runs_detail_stageRetryError": {
+    "message": "تلاش دوباره برای مرحلهٔ گزارش ناموفق بود"
+  },
+  "runs_detail_stageRetrySkipped": {
+    "message": "تلاش دوباره برای مرحله آغاز نشد."
+  },
+  "runs_detail_stageRetryStarted": {
+    "message": "تلاش دوباره آغاز شد: {{stage}}."
+  },
+  "runs_detail_stages_composeAudioScript": {
+    "message": "نوشتن متن صوتی"
+  },
+  "runs_detail_stages_deliverChatbook": {
+    "message": "تحویل به Chatbook"
+  },
+  "runs_detail_stages_deliverEmail": {
+    "message": "تحویل با ایمیل"
+  },
+  "runs_detail_stages_generateAudio": {
+    "message": "تولید صدا"
+  },
+  "runs_detail_stages_persistAudio": {
+    "message": "ذخیرهٔ صدا"
+  },
+  "runs_detail_stages_persistAudioScript": {
+    "message": "ذخیرهٔ متن صوتی"
+  },
+  "runs_detail_stages_persistText": {
+    "message": "ذخیرهٔ گزارش"
+  },
+  "runs_detail_stages_renderText": {
+    "message": "تولید گزارش"
   },
   "runs_exportCsv": {
     "message": "برون‌بری CSV"
@@ -6709,6 +7252,15 @@
   },
   "schedule_weekdayA11y": {
     "message": "روز هفته"
+  },
+  "schedule_intervalUnitOption_hours": {
+    "message": "ساعت"
+  },
+  "schedule_intervalUnitOption_minutes": {
+    "message": "دقیقه"
+  },
+  "schedule_unappliedWarning": {
+    "message": "تغییرات cron هنوز اعمال نشده‌اند — برای به‌روزرسانی زمان‌بندی روی «اعمال» کلیک کنید."
   },
   "setupRequired": {
     "message": "فهرست‌های پایش برای پایش خوراک‌ها، اجرای کارهای زمان‌بندی‌شده و ذخیرهٔ خروجی‌ها به سرور tldw متصل شما وابسته‌اند."
@@ -6842,6 +7394,12 @@
   "sources_form_validationDiagnostics": {
     "message": "عیب‌یابی اعتبارسنجی"
   },
+  "sources_form_autoDetectedRss": {
+    "message": "خوراک RSS/Atom به‌طور خودکار از روی URL شناسایی شد."
+  },
+  "sources_form_autoDetectedSite": {
+    "message": "وب‌سایت به‌طور خودکار از روی URL شناسایی شد."
+  },
   "sources_importTooltip": {
     "message": "درون‌ریزی خوراک‌ها از فایل OPML (قالب استاندارد برون‌بری خوراک‌خوان‌های RSS)"
   },
@@ -6923,6 +7481,9 @@
   "tabs_sourcesTooltip": {
     "message": "خوراک‌های RSS، وب‌سایت‌ها یا انجمن‌هایی که می‌خواهید پایش کنید"
   },
+  "tabs_setupHealthTooltip": {
+    "message": "خوراک‌ها، پایشگرها و فعالیت اجراهای این فهرست پایش"
+  },
   "templates_docs_snippets": {
     "message": "قطعه‌کدها"
   },
@@ -6971,6 +7532,270 @@
   "templates_visual_tab": {
     "message": "دیداری"
   },
+  "templates_visual_generateFailed": {
+    "message": "تهیهٔ پیش‌نویس بخش ناموفق بود"
+  },
+  "templates_visual_title": {
+    "message": "سازندهٔ دیداری بلوک‌ها"
+  },
+  "templates_visual_addBlock": {
+    "message": "افزودن {{label}}"
+  },
+  "templates_visual_addRawCode": {
+    "message": "افزودن کد خام"
+  },
+  "templates_visual_sectionGeneration": {
+    "message": "پیش‌نویس بخش از دادهٔ اجرا (با نتیجهٔ ثابت)"
+  },
+  "templates_visual_selectRunPlaceholder": {
+    "message": "برای پیش‌نویس بخش یک اجرا انتخاب کنید"
+  },
+  "templates_visual_emptyTitle": {
+    "message": "هنوز بلوک دیداری‌ای نیست"
+  },
+  "templates_visual_emptyDescription": {
+    "message": "برای شروع ساخت این الگو، از بالا بلوک اضافه کنید."
+  },
+  "templates_visual_generateSection": {
+    "message": "تهیهٔ پیش‌نویس بخش از اجرا"
+  },
+  "templates_visual_disabled": {
+    "message": "غیرفعال"
+  },
+  "templates_visual_toggleBlock": {
+    "message": "فعال‌سازی بلوک «{{label}}»"
+  },
+  "templates_visual_moveUp": {
+    "message": "انتقال {{label}} به بالا"
+  },
+  "templates_visual_moveDown": {
+    "message": "انتقال {{label}} به پایین"
+  },
+  "templates_visual_removeBlockAria": {
+    "message": "حذف بلوک «{{label}}»"
+  },
+  "templates_visual_promptPlaceholder": {
+    "message": "پرامپت درون‌خطی برای این بخش"
+  },
+  "templates_visual_stylePlaceholder": {
+    "message": "راهنمای سبک"
+  },
+  "templates_visual_length_short": {
+    "message": "کوتاه"
+  },
+  "templates_visual_length_medium": {
+    "message": "متوسط"
+  },
+  "templates_visual_length_long": {
+    "message": "بلند"
+  },
+  "templates_visual_sourcePlaceholder": {
+    "message": "محتوای بلوک / کد Jinja"
+  },
+  "templates_visual_generateDisabledHint": {
+    "message": "برای تهیهٔ پیش‌نویس این بخش بر اساس موارد اجرا، یک اجرای کامل‌شده از بالا انتخاب کنید."
+  },
+  "templates_visual_blocks_CtaFooterBlock": {
+    "message": "پابرگ دعوت به اقدام"
+  },
+  "templates_visual_blocks_FinalFlowCheckBlock": {
+    "message": "بررسی نهایی انسجام"
+  },
+  "templates_visual_blocks_GroupSectionBlock": {
+    "message": "بخش گروه"
+  },
+  "templates_visual_blocks_HeaderBlock": {
+    "message": "سربرگ"
+  },
+  "templates_visual_blocks_IntroSummaryBlock": {
+    "message": "خلاصهٔ مقدماتی"
+  },
+  "templates_visual_blocks_ItemLoopBlock": {
+    "message": "حلقهٔ موارد"
+  },
+  "templates_visual_blocks_RawCodeBlock": {
+    "message": "کد خام"
+  },
+  "templates_visual_lengthAria": {
+    "message": "طول: {{label}}"
+  },
+  "templates_visual_promptAria": {
+    "message": "پرامپت: {{label}}"
+  },
+  "templates_visual_sourceAria": {
+    "message": "کد محتوا: {{label}}"
+  },
+  "templates_visual_styleAria": {
+    "message": "راهنمای سبک: {{label}}"
+  },
+  "templates_flowCheck_title": {
+    "message": "بررسی نهایی انسجام"
+  },
+  "templates_flowCheck_suggestOnly": {
+    "message": "فقط پیشنهاد"
+  },
+  "templates_flowCheck_autoApply": {
+    "message": "اعمال خودکار"
+  },
+  "templates_flowCheck_issuesTitle": {
+    "message": "مشکلات انسجام"
+  },
+  "templates_flowCheck_diffAria": {
+    "message": "تفاوت‌های بررسی انسجام الگو"
+  },
+  "templates_flowCheck_noDiffTitle": {
+    "message": "هنوز تفاوتی در دسترس نیست"
+  },
+  "templates_flowCheck_noDiffDescription": {
+    "message": "برای دریافت پیشنهاد، بررسی انسجام را اجرا کنید."
+  },
+  "templates_flowCheck_accept": {
+    "message": "پذیرفتن"
+  },
+  "templates_flowCheck_reject": {
+    "message": "رد کردن"
+  },
+  "templates_flowCheck_revert": {
+    "message": "بازگشت به نسخهٔ اصلی"
+  },
+  "templates_flowCheck_sampleEmptySections": {
+    "message": "برای اجرای بررسی انسجام روی دادهٔ نمونه، دست‌کم یک بخش اضافه کنید."
+  },
+  "templates_flowCheck_run": {
+    "message": "اجرای بررسی انسجام"
+  },
+  "templates_flowCheck_selectCompletedRunTooltip": {
+    "message": "برای بررسی ساختار، یک اجرای کامل‌شده انتخاب کنید"
+  },
+  "templates_hideReferencePanel": {
+    "message": "پنهان کردن متغیرها و قطعه‌کدها"
+  },
+  "templates_showReferencePanel": {
+    "message": "نمایش متغیرها و قطعه‌کدها"
+  },
+  "templates_formatLockedHint": {
+    "message": "پس از ایجاد الگو، قالب قفل می‌شود تا کلیدهای الگو یکدست بمانند."
+  },
+  "templates_snippets_searchPlaceholder": {
+    "message": "جست‌وجوی قطعه‌کدها…"
+  },
+  "templates_snippets_empty": {
+    "message": "قطعه‌کد مطابقی یافت نشد."
+  },
+  "templates_snippets_categories_basic": {
+    "message": "ساده"
+  },
+  "templates_snippets_categories_conditional": {
+    "message": "شرطی"
+  },
+  "templates_snippets_categories_groups": {
+    "message": "گروه‌ها"
+  },
+  "templates_snippets_categories_summary": {
+    "message": "خلاصه"
+  },
+  "templates_insert": {
+    "message": "درج"
+  },
+  "templates_variables_searchPlaceholder": {
+    "message": "جست‌وجوی متغیرها…"
+  },
+  "templates_variables_empty": {
+    "message": "متغیر مطابقی یافت نشد."
+  },
+  "templates_variables_categories_conditional": {
+    "message": "شرطی / خلاصه"
+  },
+  "templates_variables_categories_groups": {
+    "message": "گروه‌ها"
+  },
+  "templates_variables_categories_item": {
+    "message": "مورد (درون حلقه)"
+  },
+  "templates_variables_categories_job": {
+    "message": "پایشگر"
+  },
+  "templates_variables_categories_run": {
+    "message": "اجرا"
+  },
+  "templates_variables_categories_top_level": {
+    "message": "بالاترین سطح"
+  },
+  "templates_assignedSuccess": {
+    "message": "الگوی «{{template}}» به پایشگر «{{monitor}}» اختصاص یافت."
+  },
+  "templates_assignError": {
+    "message": "اختصاص الگو به پایشگر ناموفق بود."
+  },
+  "templates_unused": {
+    "message": "بدون استفاده"
+  },
+  "templates_usedByMore": {
+    "message": "+{{count}} دیگر"
+  },
+  "templates_assignToMonitor": {
+    "message": "اختصاص به پایشگر"
+  },
+  "templates_assignModalTitle": {
+    "message": "اختصاص الگو به پایشگر"
+  },
+  "templates_assignAction": {
+    "message": "اختصاص"
+  },
+  "templates_assignModalDescription": {
+    "message": "پایشگری را انتخاب کنید که برای گزارش‌های متنی خود از «{{name}}» استفاده کند."
+  },
+  "templates_assignMonitorPlaceholder": {
+    "message": "یک پایشگر انتخاب کنید"
+  },
+  "templates_context": {
+    "message": "الگو"
+  },
+  "templates_readOnlyCannotDelete": {
+    "message": "الگوهای پیش‌فرض منتشرشده فقط خواندنی‌اند"
+  },
+  "templates_readOnlyDefaultBadge": {
+    "message": "پیش‌فرض فقط خواندنی — ذخیره به‌عنوان رونوشت"
+  },
+  "templates_readOnlyDefaultDescription": {
+    "message": "الگوهای پیش‌فرض منتشرشده را نمی‌توان بازنویسی کرد. برای سفارشی‌سازی این الگو، رونوشتی از آن ذخیره کنید."
+  },
+  "templates_readOnlySaveError": {
+    "message": "الگوهای پیش‌فرض منتشرشده فقط خواندنی‌اند. برای ذخیرهٔ تغییرات با نامی تازه، روی «ذخیره به‌عنوان رونوشت» کلیک کنید."
+  },
+  "templates_saveAsCopy": {
+    "message": "ذخیره به‌عنوان رونوشت"
+  },
+  "templates_saveAsCopyNotice": {
+    "message": "به‌عنوان رونوشت تازهٔ قابل ویرایش ذخیره می‌شود ({{name}}). پیش از ذخیره می‌توانید نام را تغییر دهید."
+  },
+  "templates_saveCopyAction": {
+    "message": "ذخیرهٔ رونوشت"
+  },
+  "templates_validationContext": {
+    "message": "نحو الگو"
+  },
+  "templates_validationUnavailable": {
+    "message": "برای بررسی نحو الگو، اتصال به سرور برقرار نشد."
+  },
+  "templates_validationUnavailableWarning": {
+    "message": "بررسی نحو در سرور در دسترس نبود؛ ذخیره ادامه می‌یابد."
+  },
+  "templates_validationWarningTitle": {
+    "message": "بررسی نحو در دسترس نیست"
+  },
+  "templates_viewOrCopy": {
+    "message": "مشاهده / ذخیره به‌عنوان رونوشت"
+  },
+  "templates_sharedWithCollectionsNotice": {
+    "message": "الگوها میان خروجی‌های فهرست‌های پایش و مجموعه‌های شما مشترک‌اند."
+  },
+  "templates_assignCurrentTemplate": {
+    "message": "در حال استفاده: {{current}}. با اختصاص الگو، قالب پایشگر به {{format}} تغییر می‌کند و اگر نسخه‌ای سنجاق شده باشد، سنجاق آن برداشته می‌شود."
+  },
+  "templates_assignNoCurrentTemplate": {
+    "message": "اکنون از الگوی پیش‌فرض گزارش استفاده می‌شود. با اختصاص الگو، قالب روی {{format}} تنظیم می‌شود."
+  },
   "jobs_outputLinkage_audioRequested": {
     "message": "صدای {{format}} با هدف {{minutes}} دقیقه"
   },
@@ -6982,6 +7807,9 @@
   },
   "runs_exported": {
     "message": "فعالیت به CSV برون‌بری شد"
+  },
+  "runs_cancelConfirm": {
+    "message": "این اجرا لغو شود؟"
   },
   "sources_emptyTableDescription": {
     "message": "هنوز خوراکی نیست. برای شروع، خوراکی اضافه کنید یا OPML درون‌ریزی کنید"
@@ -7013,11 +7841,56 @@
   "sources_checkNowSelectedTooltip_other": {
     "message": "بررسی اکنون برای {{count}} خوراک انتخاب‌شده"
   },
+  "sources_addFeed": {
+    "message": "افزودن خوراک"
+  },
+  "sources_feedTools": {
+    "message": "ابزارهای خوراک"
+  },
+  "sources_importFailedTableAria": {
+    "message": "جدول درون‌ریزی‌های ناموفق OPML"
+  },
+  "sources_importPreviewTableAria": {
+    "message": "جدول پیش‌بررسی خوراک‌های OPML"
+  },
+  "sources_importPreviewTruncated": {
+    "message": "نمایش {{shown}} از {{total}} خوراک در پیش‌نمایش. با این حال، هر {{ready}} خوراک آماده درون‌ریزی می‌شود."
+  },
+  "sources_detachedTitle": {
+    "message": "{{name}} از این فهرست پایش برداشته شد"
+  },
+  "sources_detachedDescription": {
+    "message": "خوراک در فهرست‌های پایش دیگر خود فعال می‌ماند. «واگرد» آن را به اینجا بازمی‌گرداند."
+  },
+  "sources_detachError": {
+    "message": "برداشتن خوراک از این فهرست پایش ناموفق بود"
+  },
+  "sources_deleteOrDetachTitle": {
+    "message": "خوراک مشترک برداشته شود یا حذف شود؟"
+  },
+  "sources_sharedAcrossWatchlistsNotice": {
+    "message": "این خوراک به {{count}} فهرست پایش تعلق دارد. می‌توانید آن را فقط از این فهرست پایش جدا کنید یا از همه‌جا حذف کنید."
+  },
+  "sources_detachFromWatchlist": {
+    "message": "جدا کردن از این فهرست پایش"
+  },
+  "sources_deleteEverywhere": {
+    "message": "حذف از همه‌جا"
+  },
   "sources_seen_resetSuccess_one": {
     "message": "{{count}} مورد دیده‌شده پاک شد"
   },
   "sources_seen_resetSuccess_other": {
     "message": "{{count}} مورد دیده‌شده پاک شد"
+  },
+  "sources_seen_pausedBackoff": {
+    "message": "متوقف‌شده پس از خطا"
+  },
+  "sources_seen_errorBackoff": {
+    "message": "وقفه به‌دلیل خطا ({{n}})"
+  },
+  "sources_seen_deferredBackoff": {
+    "message": "به‌تعویق‌افتاده"
   },
   "catalog_pageOf": {
     "message": "صفحهٔ {{page}} از {{pages}}"
@@ -7028,8 +7901,17 @@
   "catalog_rulePages": {
     "message": "صفحه‌های قاعده‌ها"
   },
+  "starterLists_emptyCardDescription": {
+    "message": "با بسته‌های خوراک برگزیده دربارهٔ هوش مصنوعی، امنیت سایبری، علم و اخبار فوراً شروع کنید."
+  },
   "jobs_preview_loadError": {
     "message": "پیش‌نمایش پایشگر بارگیری نشد."
+  },
+  "jobs_preview_tableAria": {
+    "message": "جدول موارد پیش‌نمایش پایشگر"
+  },
+  "jobs_preview_showingSample": {
+    "message": "نمایش {{shown}} از {{total}} مورد نامزد در پیش‌نمایش."
   },
   "setupWizard_startModes_custom": {
     "message": "فهرست پایش سفارشی"
@@ -7100,6 +7982,48 @@
   "overview_dismissReceipt": {
     "message": "بستن"
   },
+  "overview_operation_repeatStage": {
+    "message": "این مرحله دوباره درخواست شود؟"
+  },
+  "overview_operation_checkStage": {
+    "message": "پیش از تکرار این مرحله، اجرای #{{id}} را در فعالیت بررسی کنید."
+  },
+  "overview_operation_retryAgain": {
+    "message": "درخواست دوباره"
+  },
+  "overview_operation_repeatRun": {
+    "message": "اجرای دیگری آغاز شود؟"
+  },
+  "overview_operation_repeatWarning": {
+    "message": "شاید درخواست قبلی پیش‌تر اجرا شده باشد. اجرای دیگر می‌تواند گزارش‌ها یا تحویل‌های تکراری ایجاد کند."
+  },
+  "overview_operation_runAgain": {
+    "message": "اجرای دوباره"
+  },
+  "overview_operation_unknown": {
+    "message": "درخواست اجرا تأیید نشده است. پیش از تلاش دوباره، فعالیت را بررسی کنید."
+  },
+  "overview_operation_regenerate": {
+    "message": "تولید دوبارهٔ صدا درخواست شد · اجرای #{{id}}"
+  },
+  "overview_operation_retry": {
+    "message": "تلاش دوباره درخواست شد · {{stage}} · اجرای #{{id}}"
+  },
+  "overview_operation_run": {
+    "message": "اجرای #{{id}} · {{status}}"
+  },
+  "overview_operation_accepted": {
+    "message": "پذیرفته شد"
+  },
+  "overview_noMonitorBanner_cta": {
+    "message": "ایجاد پایشگر روزانه برای این خوراک‌ها"
+  },
+  "overview_noMonitorBanner_description": {
+    "message": "زمان‌بندی روزانه و قالب گزارش را در یک گام راهنمایی‌شده تنظیم کنید."
+  },
+  "overview_noMonitorBanner_title": {
+    "message": "{{count}} خوراک آماده دارید — برای شروع گردآوری به‌روزرسانی‌ها یک پایشگر بسازید"
+  },
   "alerts_trial_action": {
     "message": "آزمون روی موارد اخیر"
   },
@@ -7163,11 +8087,50 @@
   "jobs_form_templateResolution": {
     "message": "گزارش‌های زمان‌بندی‌شده قالب را با نام می‌خوانند. تغییرات آن حتی در صورت ذخیره نسخه قبلی بر گزارش‌های بعدی اثر دارند."
   },
+  "jobs_form_retentionDefaultUnit": {
+    "message": "واحد نگهداری پیش‌فرض"
+  },
+  "jobs_form_retentionTemporaryUnit": {
+    "message": "واحد نگهداری موقت"
+  },
+  "jobs_form_basicFiltersTitle": {
+    "message": "پالایه‌های محتوای اختیاری"
+  },
+  "jobs_form_basicFiltersHint": {
+    "message": "موارد مطابق را بدون خروج از راه‌اندازی ساده بگنجانید، کنار بگذارید یا نشانه‌گذاری کنید."
+  },
+  "jobs_form_basicFiltersHide": {
+    "message": "پنهان کردن پالایه‌ها"
+  },
+  "jobs_form_basicFiltersShow": {
+    "message": "پیکربندی پالایه‌ها"
+  },
   "jobs_scope_incomplete": {
     "message": "برخی خوراک‌ها بارگیری نشدند. ممکن است فهرست ناقص باشد."
   },
+  "jobs_scope_showingGroupsOfTotal": {
+    "message": "نمایش {{shown}} از {{total}} گروه."
+  },
+  "jobs_scope_showingTagsOfTotal": {
+    "message": "نمایش {{shown}} از {{total}} برچسب."
+  },
+  "jobs_scope_unionHelp": {
+    "message": "انتخاب‌های خوراک‌ها، گروه‌ها و برچسب‌ها با «یا» (OR) ترکیب می‌شوند — هر خوراکی که با یکی از انتخاب‌ها مطابق باشد گنجانده می‌شود."
+  },
+  "jobs_scope_resolvedFeedCount": {
+    "message": "{{count}} خوراک یکتای مطابق"
+  },
+  "jobs_scope_pausedSelectionWarning": {
+    "message": "{{count}} خوراک مطابق متوقف است و تا زمان ازسرگیری رد می‌شود."
+  },
   "jobs_cloneReview": {
     "message": "رونوشت متوقف با همان محدوده، فیلترها، زمان‌بندی و خروجی ساخته شد. گیرندگان ایمیل حذف و تحویل با ایمیل و Chatbook غیرفعال شد. پیش از فعال‌سازی بررسی کنید."
+  },
+  "jobs_scopeCatalogTruncated": {
+    "message": "نمایش {{shown}} از {{total}} نام خوراک."
+  },
+  "jobs_groupCatalogTruncated": {
+    "message": "نمایش {{shown}} از {{total}} نام گروه."
   },
   "filters_conditionalSummary": {
     "message": "برای گردآوری {{ingestable}}، فیلترشده {{filtered}}، وابسته به سیاست شمول ارثی {{count}}."
@@ -7232,6 +8195,9 @@
   "reports_builder_excludedCount": {
     "message": "{{count}} به‌روزرسانی خارج از صف"
   },
+  "reports_builder_showingRunsOfTotal": {
+    "message": "نمایش {{shown}} از {{total}} اجرای اخیر."
+  },
   "reports_only": {
     "message": "فقط در گزارش‌ها ذخیره شود. ایمیل، Chatbook و صدا خاموش‌اند."
   },
@@ -7292,6 +8258,87 @@
   "outputs_latest": {
     "message": "آخرین/پیش‌فرض"
   },
+  "outputs_untitledReplacement": {
+    "message": "گزارش بدون عنوان"
+  },
+  "outputs_replacementHelp": {
+    "message": "ورودی‌های اصلی «{{title}}» در دسترس نیستند. برای گزارش تازه به‌روزرسانی‌ها را انتخاب کنید."
+  },
+  "outputs_cancelReplacement": {
+    "message": "لغو گزارش جایگزین"
+  },
+  "outputs_createReplacement": {
+    "message": "گزارش تازه از {{count}} مورد"
+  },
+  "outputs_audioSkipBack": {
+    "message": "۱۵ ثانیه به عقب"
+  },
+  "outputs_audioSkipForward": {
+    "message": "۱۵ ثانیه به جلو"
+  },
+  "outputs_audioSpeedAria": {
+    "message": "سرعت پخش"
+  },
+  "outputs_audioSpeedLabel": {
+    "message": "سرعت"
+  },
+  "outputs_inlineAudioError": {
+    "message": "پخش صدا در همین‌جا ممکن نشد. برای جزئیات، پیش‌نمایش را باز کنید."
+  },
+  "outputs_searchAria": {
+    "message": "جست‌وجوی گزارش‌ها"
+  },
+  "outputs_searchPlaceholder": {
+    "message": "جست‌وجوی گزارش‌ها..."
+  },
+  "outputs_stageRecoveryAvailable": {
+    "message": "بازیابی مراحل در دسترس است"
+  },
+  "outputs_tabs_aria": {
+    "message": "بخش‌های گزارش"
+  },
+  "outputs_tabs_audio": {
+    "message": "صدا"
+  },
+  "outputs_tabs_deliveryStages": {
+    "message": "تحویل و مراحل"
+  },
+  "outputs_tabs_evidence": {
+    "message": "شواهد"
+  },
+  "outputs_tabs_report": {
+    "message": "گزارش"
+  },
+  "outputs_typeFilter_all": {
+    "message": "همه"
+  },
+  "outputs_typeFilter_audio": {
+    "message": "صوتی"
+  },
+  "outputs_typeFilter_written": {
+    "message": "متنی"
+  },
+  "outputs_typeFilterAria": {
+    "message": "پالایش بر اساس نوع گزارش"
+  },
+  "outputs_deletedTitle": {
+    "message": "{{title}} حذف شد"
+  },
+  "outputs_deletedUndoDescription": {
+    "message": "«واگرد» این گزارش را به گزارش‌ها بازمی‌گرداند."
+  },
+  "outputs_deleteError": {
+    "message": "حذف گزارش ناموفق بود"
+  },
+  "outputs_deleteConfirmTitle": {
+    "message": "گزارش حذف شود؟"
+  },
+  "outputs_deleteConfirmDescription": {
+    "message": "«{{title}}» از گزارش‌ها حذف می‌شود. می‌توانید بلافاصله پس از حذف، آن را واگرد کنید."
+  },
+  "outputs_delete": {
+    "message": "حذف"
+  },
   "setup_scheduledSuccess": {
     "message": "خلاصه زمان‌بندی شد. خوراک‌ها، فیلترها یا تحویل را در پایشگرها ویرایش کنید."
   },
@@ -7300,6 +8347,45 @@
   },
   "items_descriptionRows": {
     "message": "ردیف‌های توضیح"
+  },
+  "items_openNotes": {
+    "message": "باز کردن یادداشت‌ها"
+  },
+  "items_openReadingList": {
+    "message": "باز کردن فهرست مطالعه"
+  },
+  "items_queueForReport": {
+    "message": "افزودن به صف گزارش"
+  },
+  "items_queueForReportHint": {
+    "message": "افزودن به صف گزارش (s)"
+  },
+  "items_removeFromReportQueueHint": {
+    "message": "حذف از صف گزارش (s)"
+  },
+  "items_saveToNotes": {
+    "message": "ذخیره در یادداشت‌ها"
+  },
+  "items_saveToNotesError": {
+    "message": "ذخیره در یادداشت‌ها ناموفق بود."
+  },
+  "items_saveToNotesHint": {
+    "message": "ذخیرهٔ مقاله در یادداشت‌ها"
+  },
+  "items_savedToNotes": {
+    "message": "در یادداشت‌ها ذخیره شد."
+  },
+  "items_savedToNotesButton": {
+    "message": "در یادداشت‌ها ذخیره شد"
+  },
+  "items_showHidden": {
+    "message": "نمایش موارد پنهان"
+  },
+  "items_showHiddenTooltip": {
+    "message": "گنجاندن موارد پالایش‌شده و تکراری که در فهرست پیش‌فرض نیستند"
+  },
+  "items_articleImageAlt": {
+    "message": "تصویر مقاله"
   },
   "alerts_ruleSaved": {
     "message": "قانون ذخیره شد · {{name}}"
@@ -7436,6 +8522,9 @@
   "draft_briefingFields": {
     "message": "انتخاب خوراک‌های موجود، زمان‌بندی و تنظیمات نگارش ذخیره می‌شوند. پس از بازیابی خوراک‌ها را بررسی کنید. نشانی‌ها، تحویل، صداها، ارائه‌دهندگان و نتایج آزمون ذخیره نمی‌شوند. پیش از ایجاد پیش‌نویس دیگر، موارد آزمایش‌شده را در پایشگرها ببینید."
   },
+  "allWatchlists_noResults": {
+    "message": "هیچ فهرست پایش مطابقی نیست"
+  },
   "reports_combined_one": {
     "message": "{{count}} اجرا ({{runs}}). زیر اجرای شماره {{primary}} ذخیره می‌شود. فقط مقاله‌های انتخابی در گزارش می‌آیند."
   },
@@ -7448,11 +8537,86 @@
   "alerts_caseHint": {
     "message": "به‌طور پیش‌فرض بزرگی و کوچکی حروف نادیده گرفته می‌شود."
   },
+  "alerts_showAllAlerts": {
+    "message": "نمایش همهٔ هشدارها"
+  },
+  "alerts_noRecordedAlerts": {
+    "message": "هیچ هشداری برای این فهرست پایش ثبت نشده است."
+  },
+  "alerts_finishDraft": {
+    "message": "پیش از ساختن قاعده از یک به‌روزرسانی، قاعدهٔ فعلی را تمام یا لغو کنید."
+  },
+  "alerts_historyUnavailable": {
+    "message": "تاریخچهٔ ارزیابی در دسترس نیست. اجراهای اخیر خوراک‌ها را در فعالیت ببینید یا قواعد و پالایه‌های خود را بررسی کنید."
+  },
+  "alerts_allWatchlistsInboxTitle": {
+    "message": "صندوق هشدارهای همهٔ فهرست‌های پایش"
+  },
+  "alerts_editRuleTitle": {
+    "message": "ویرایش قاعدهٔ هشدار"
+  },
+  "alerts_exactHintWord": {
+    "message": "واژهٔ کامل / توکن دقیق (بدون حساسیت به بزرگی و کوچکی حروف)"
+  },
+  "alerts_inboxZeroCalm": {
+    "message": "همه‌چیز مرتب است — با اجرای پایشگرهای شما، قواعد به‌روزرسانی‌های تازه را خودکار بررسی می‌کنند."
+  },
+  "alerts_invalidExpiryLocal": {
+    "message": "تاریخ و ساعتی محلی در آینده انتخاب کنید یا تاریخ پایان را پاک کنید."
+  },
+  "alerts_matchHelpHonest": {
+    "message": "تطبیق با عنوان، خلاصه، محتوا، URL و برچسب‌های مورد انجام می‌شود. «کلیدواژه» و «عبارت» متن را تطبیق می‌دهند (در حالت «دقیق»، واژهٔ کامل)، CVE و IOC مرز توکن‌ها را رعایت می‌کنند و «عبارت باقاعده» عبارت‌های باقاعده را بدون حساسیت به بزرگی و کوچکی حروف اجرا می‌کند."
+  },
   "reports_fixedCount_one": {
     "message": "{{count}} به‌روزرسانی انتخاب‌شده"
   },
   "filters_policyUnknown": {
-    "message": "Depends on inherited policy"
+    "message": "وابسته به سیاست ارثی"
+  },
+  "filters_includeGatingLabel": {
+    "message": "فقط موارد مطابق با قانون شمول"
+  },
+  "filters_includeGatingOn": {
+    "message": "الزام تطبیق (ویژهٔ این پایشگر)"
+  },
+  "filters_includeGatingOff": {
+    "message": "اختیاری (ویژهٔ این پایشگر)"
+  },
+  "filters_includeGatingInheritOn": {
+    "message": "ارثی (اکنون: روشن)"
+  },
+  "filters_includeGatingInheritOff": {
+    "message": "ارثی (اکنون: خاموش)"
+  },
+  "filters_includeGatingInherit": {
+    "message": "پیروی از پیش‌فرض"
+  },
+  "filters_includeGatingOptionOn": {
+    "message": "الزام تطبیق"
+  },
+  "filters_includeGatingOptionOff": {
+    "message": "اختیاری"
+  },
+  "filters_sampleTitlePlaceholder": {
+    "message": "عنوان مقالهٔ نمونه..."
+  },
+  "filters_sampleTitleAria": {
+    "message": "آزمایش پالایه‌ها روی عنوان نمونه"
+  },
+  "filters_sampleSummaryPlaceholder": {
+    "message": "خلاصه یا متن نمونه (اختیاری)..."
+  },
+  "filters_sampleSummaryAria": {
+    "message": "آزمایش پالایه‌ها روی متن نمونه"
+  },
+  "filters_sampleAuthorPlaceholder": {
+    "message": "نویسندهٔ نمونه (اختیاری)..."
+  },
+  "filters_sampleAuthorAria": {
+    "message": "آزمایش پالایه‌ها روی نویسندهٔ نمونه"
+  },
+  "filters_sampleDateAria": {
+    "message": "آزمایش پالایه‌ها روی تاریخ انتشار نمونه"
   },
   "overview_latest_actions_runDeliverHint": {
     "message": "این پایشگر را اکنون اجرا می‌کند و ارسال‌های پیکربندی‌شده را می‌فرستد."
@@ -7473,306 +8637,582 @@
     "message": "برای ارسال آزمایشی، ارسال از طریق ایمیل یا Chatbook را در مرحله ۴ فعال کنید."
   },
   "jobs_runNowAria": {
-    "message": "Run {{name}} now"
+    "message": "اجرای {{name}} هم‌اکنون"
   },
   "jobs_runNowDisabledAria": {
-    "message": "Activate {{name}} to run it manually"
+    "message": "برای اجرای دستی، {{name}} را فعال کنید"
   },
   "jobs_previewMonitorAria": {
-    "message": "Preview {{name}}"
+    "message": "پیش‌نمایش {{name}}"
   },
   "runs_viewDetailsAria": {
-    "message": "View details for run #{{id}}"
+    "message": "مشاهدهٔ جزئیات اجرای #{{id}}"
   },
   "runs_openReportsAria": {
-    "message": "Open reports for run #{{id}}"
+    "message": "باز کردن گزارش‌های اجرای #{{id}}"
   },
   "runs_cancellingAria": {
-    "message": "Cancelling run #{{id}}"
+    "message": "در حال لغو اجرای #{{id}}"
   },
   "runs_cancelFailedRetryAria": {
-    "message": "Cancel failed for run #{{id}}. Retry."
+    "message": "لغو اجرای #{{id}} ناموفق بود. دوباره تلاش کنید."
   },
   "runs_cancelRunAria": {
-    "message": "Cancel run #{{id}}"
+    "message": "لغو اجرای #{{id}}"
   },
   "outputs_previewAria": {
-    "message": "Preview {{title}}"
+    "message": "پیش‌نمایش {{title}}"
   },
   "outputs_regenerateAria": {
-    "message": "Regenerate {{title}}"
+    "message": "تولید دوبارهٔ {{title}}"
   },
   "templates_assignToMonitorAria": {
-    "message": "Assign {{name}} to monitor"
+    "message": "اختصاص {{name}} به پایشگر"
   },
   "templates_viewOrCopyAria": {
-    "message": "View or copy {{name}}"
+    "message": "مشاهدهٔ {{name}} یا تهیهٔ رونوشت از آن"
   },
   "templates_editAria": {
-    "message": "Edit {{name}}"
+    "message": "ویرایش {{name}}"
   },
   "templates_deleteAria": {
-    "message": "Delete {{name}}"
+    "message": "حذف {{name}}"
   },
   "runs_cancelRunConfirm": {
-    "message": "Stop this active run now?"
+    "message": "این اجرای فعال اکنون متوقف شود؟"
   },
   "header_moreActionsAria": {
-    "message": "Watchlist actions"
+    "message": "کنش‌های فهرست پایش"
   },
   "jobs_allScheduledTasks": {
-    "message": "All scheduled tasks"
+    "message": "همهٔ کارهای زمان‌بندی‌شده"
   },
   "jobs_viewActivity": {
-    "message": "View Activity"
+    "message": "مشاهدهٔ فعالیت"
   },
   "jobs_scope_inactiveFeedsHint": {
-    "message": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
+    "message": "خوراک‌های غیرفعال یا متوقف‌شده قابل انتخاب نیستند. برای گنجاندن در اینجا، آن‌ها را در خوراک‌ها فعال کنید."
   },
   "jobs_form_topicSubscriptionError": {
-    "message": "Failed to update tracked topic subscription"
+    "message": "به‌روزرسانی اشتراک موضوع پیگیری‌شده ناموفق بود"
   },
   "reports_builder_open": {
-    "message": "Create report"
+    "message": "ایجاد گزارش"
   },
   "jobs_searchPlaceholder": {
-    "message": "Search monitors..."
+    "message": "جست‌وجوی پایشگرها..."
   },
   "jobs_searchAria": {
-    "message": "Search monitors"
+    "message": "جست‌وجوی پایشگرها"
   },
   "jobs_statusFilterAria": {
-    "message": "Filter monitors by status"
+    "message": "پالایش پایشگرها بر اساس وضعیت"
   },
   "jobs_statusFilterAll": {
-    "message": "All statuses"
+    "message": "همهٔ وضعیت‌ها"
   },
   "jobs_statusActive": {
-    "message": "Active"
+    "message": "فعال"
   },
   "jobs_statusInactive": {
-    "message": "Inactive"
+    "message": "غیرفعال"
   },
   "jobs_clearFilters": {
-    "message": "Clear filters"
+    "message": "پاک کردن پالایه‌ها"
   },
   "jobs_emptyNoFeeds": {
-    "message": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule."
+    "message": "ابتدا به این فهرست پایش خوراک اضافه کنید، سپس پایشگری بسازید تا آن‌ها را طبق زمان‌بندی بررسی کند."
   },
   "jobs_emptyFiltered": {
-    "message": "No monitors match your current filter."
+    "message": "هیچ پایشگری با پالایهٔ فعلی منطبق نیست."
   },
   "jobs_empty": {
-    "message": "No monitors yet. Create one to check feeds on a schedule."
+    "message": "هنوز پایشگری نیست. یکی بسازید تا خوراک‌ها طبق زمان‌بندی بررسی شوند."
   },
   "jobs_emptyGoToFeeds": {
-    "message": "Add feeds"
+    "message": "افزودن خوراک"
   },
   "jobs_form_savedPresetsCount": {
-    "message": "{{count}} saved"
+    "message": "{{count}} ذخیره‌شده"
   },
   "jobs_form_savedPresetsOptional": {
-    "message": "Optional"
+    "message": "اختیاری"
   },
   "runs_empty": {
-    "message": "No monitor activity yet. Run a monitor to see results here."
+    "message": "هنوز فعالیتی از پایشگرها نیست. برای دیدن نتایج در اینجا یک پایشگر اجرا کنید."
   },
   "runs_emptyFiltered": {
-    "message": "No activity runs match your current filters."
+    "message": "هیچ اجرایی در فعالیت با پالایه‌های فعلی منطبق نیست."
   },
   "runs_statusFailedPartial": {
-    "message": "Failed & partial"
+    "message": "ناموفق و جزئی"
   },
   "runs_monitorFallback": {
-    "message": "Monitor #{{id}}"
+    "message": "پایشگر #{{id}}"
   },
   "runs_attention_partial": {
-    "message": "{{count}} partly completed."
+    "message": "{{count}} تا حدی کامل‌شده."
   },
   "runs_attention_viewNewestProblemRun": {
-    "message": "View newest problem run"
+    "message": "مشاهدهٔ تازه‌ترین اجرای مشکل‌دار"
   },
   "runs_hideAdvancedColumns": {
-    "message": "Hide advanced columns"
+    "message": "پنهان کردن ستون‌های پیشرفته"
   },
   "runs_showAdvancedColumns": {
-    "message": "Show advanced columns"
+    "message": "نمایش ستون‌های پیشرفته"
   },
   "runs_detail_audioStatusContext": {
-    "message": "audio status"
+    "message": "وضعیت صدا"
   },
   "runs_detail_filterLogsPlaceholder": {
-    "message": "Filter logs..."
+    "message": "پالایش گزارش رویدادها..."
   },
   "runs_detail_filterLogsAria": {
-    "message": "Filter logs"
+    "message": "پالایش گزارش رویدادها"
   },
   "runs_detail_logMatchCount": {
-    "message": "{{matched}} / {{total}} lines"
+    "message": "{{matched}} / {{total}} خط"
   },
   "runs_detail_copyLogs": {
-    "message": "Copy logs"
+    "message": "کپی گزارش رویدادها"
   },
   "runs_detail_noMatchingLogLines": {
-    "message": "No matching log lines."
+    "message": "هیچ خط مطابقی در گزارش رویدادها نیست."
   },
   "outputs_previewContext": {
-    "message": "report preview"
+    "message": "پیش‌نمایش گزارش"
   },
   "outputs_previewError": {
-    "message": "Failed to load report content"
+    "message": "بارگیری محتوای گزارش ناموفق بود"
   },
   "outputs_emptyFiltered": {
-    "message": "No reports match your current filters."
+    "message": "هیچ گزارشی با پالایه‌های فعلی منطبق نیست."
   },
   "outputs_empty": {
-    "message": "No reports yet. Run a monitor or build a report from your Updates."
+    "message": "هنوز گزارشی نیست. یک پایشگر اجرا کنید یا از به‌روزرسانی‌های خود گزارشی بسازید."
   },
   "templates_preview_context": {
-    "message": "template preview"
+    "message": "پیش‌نمایش الگو"
   },
   "templates_preview_error": {
-    "message": "Preview failed"
+    "message": "پیش‌نمایش ناموفق بود"
   },
   "templates_preview_flowCheckContext": {
-    "message": "template flow check"
+    "message": "بررسی انسجام الگو"
   },
   "templates_preview_flowCheckError": {
-    "message": "Flow-check failed"
+    "message": "بررسی انسجام ناموفق بود"
   },
   "items_moreViews": {
-    "message": "More views"
+    "message": "نماهای بیشتر"
   },
   "items_moreActions": {
-    "message": "More actions"
+    "message": "کنش‌های بیشتر"
   },
   "items_filtersAndDisplay": {
-    "message": "Filters"
+    "message": "پالایه‌ها"
   },
   "items_markReadHint": {
-    "message": "Mark as read (m)"
+    "message": "علامت‌گذاری به‌عنوان خوانده‌شده (m)"
   },
   "items_markUnreadHint": {
-    "message": "Mark as unread (m)"
+    "message": "علامت‌گذاری به‌عنوان خوانده‌نشده (m)"
   },
   "items_openOriginalHint": {
-    "message": "Open original article (o)"
+    "message": "باز کردن مقالهٔ اصلی (o)"
   },
   "alerts_filters_moreFilters": {
-    "message": "More filters"
+    "message": "پالایه‌های بیشتر"
   },
   "alerts_topics_context": {
-    "message": "tracked topics"
+    "message": "موضوع‌های پیگیری‌شده"
   },
   "overview_stats_allCaughtUp": {
-    "message": "All caught up"
+    "message": "همه خوانده شده‌اند"
   },
   "overview_stats_noOpenAlerts": {
-    "message": "None open"
+    "message": "هیچ هشدار بازی نیست"
   },
   "healthBar_runsAttention": {
-    "message": "{{count}} need review"
+    "message": "{{count}} نیازمند بررسی"
   },
   "healthBar_runsAttention_one": {
-    "message": "{{count}} needs review"
+    "message": "{{count}} نیازمند بررسی"
   },
   "healthBar_runsAttention_other": {
-    "message": "{{count}} need review"
+    "message": "{{count}} نیازمند بررسی"
   },
   "healthBar_reportsCount": {
-    "message": "{{count}} saved"
+    "message": "{{count}} ذخیره‌شده"
   },
   "forms_discardTitle": {
-    "message": "Discard unsaved changes?"
+    "message": "تغییرات ذخیره‌نشده دور ریخته شوند؟"
   },
   "forms_discardBody": {
-    "message": "You have unsaved edits in this form. Closing now will discard them."
+    "message": "در این فرم ویرایش‌های ذخیره‌نشده دارید. اگر اکنون آن را ببندید، دور ریخته می‌شوند."
   },
   "forms_discardAction": {
-    "message": "Discard changes"
+    "message": "دور ریختن تغییرات"
   },
   "forms_keepEditing": {
-    "message": "Keep editing"
+    "message": "ادامهٔ ویرایش"
   },
   "sources_filterByStatus": {
-    "message": "Filter by status"
+    "message": "پالایش بر اساس وضعیت"
   },
   "sources_allStatuses": {
-    "message": "All statuses"
+    "message": "همهٔ وضعیت‌ها"
   },
   "sources_healthOptions_healthy": {
-    "message": "Healthy"
+    "message": "سالم"
   },
   "sources_healthOptions_paused": {
-    "message": "Paused"
+    "message": "متوقف‌شده"
   },
   "sources_healthOptions_error": {
-    "message": "Error / Backoff"
+    "message": "خطا / در انتظار تلاش دوباره"
   },
   "sources_healthOptions_inactive": {
-    "message": "Inactive"
+    "message": "غیرفعال"
   },
   "sources_resumePausedCount": {
-    "message": "Resume paused ({{count}})"
+    "message": "ازسرگیری متوقف‌شده‌ها ({{count}})"
   },
   "sources_resumedPausedSuccess": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "{{count}} خوراک متوقف‌شده از سر گرفته شد"
   },
   "sources_resumedPausedSuccess_one": {
-    "message": "Resumed {{count}} paused feed"
+    "message": "{{count}} خوراک متوقف‌شده از سر گرفته شد"
   },
   "sources_resumedPausedSuccess_other": {
-    "message": "Resumed {{count}} paused feeds"
+    "message": "{{count}} خوراک متوقف‌شده از سر گرفته شد"
   },
   "sources_resumedPausedPartial": {
-    "message": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "message": "{{succeeded}} خوراک متوقف‌شده از سر گرفته شد، {{failed}} مورد ناموفق بود"
   },
   "sources_form_skipArticleFetch": {
-    "message": "Use feed summary only (skip full article fetch)"
+    "message": "استفاده از خلاصهٔ خوراک به‌تنهایی (بدون دریافت متن کامل مقاله)"
   },
   "sources_form_skipArticleFetchHelp": {
-    "message": "Keep RSS/Atom entry summaries without downloading each linked article page."
+    "message": "نگه داشتن خلاصهٔ مدخل‌های RSS/Atom بدون بارگیری صفحهٔ هر مقالهٔ پیوندشده."
   },
   "sources_form_groupsHelp": {
-    "message": "Assign this feed to one or more groups."
+    "message": "این خوراک را به یک یا چند گروه اختصاص دهید."
   },
   "sources_seen_context": {
-    "message": "seen stats"
+    "message": "آمار موارد دیده‌شده"
   },
   "sources_seen_loadError": {
-    "message": "Failed to load seen stats"
+    "message": "بارگیری آمار موارد دیده‌شده ناموفق بود"
   },
   "containers_emptyPresets_newsTitle": {
-    "message": "Daily News Digest"
+    "message": "گزیدهٔ روزانهٔ اخبار"
   },
   "containers_emptyPresets_newsDescription": {
-    "message": "Track developing news with a scheduled written briefing and optional spoken audio."
+    "message": "خبرهای در حال تحول را با گزارش متنی زمان‌بندی‌شده و نسخهٔ گفتاری اختیاری پیگیری کنید."
   },
   "containers_emptyPresets_ctiTitle": {
-    "message": "CTI / Advisory Watch"
+    "message": "CTI / دیده‌بان هشدارهای امنیتی"
   },
   "containers_emptyPresets_ctiDescription": {
-    "message": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules."
+    "message": "هشدارهای امنیتی، CVEها و خوراک‌های تهدید را با گزارش‌ها و قواعد هشدار محتوا پایش کنید."
   },
   "containers_emptyPresets_researchTitle": {
-    "message": "Research & Release Tracker"
+    "message": "پیگیری پژوهش‌ها و انتشارها"
   },
   "containers_emptyPresets_researchDescription": {
-    "message": "Follow releases, papers, or blogs and turn new updates into a clean written digest."
+    "message": "انتشارها، مقاله‌های پژوهشی یا وبلاگ‌ها را دنبال کنید و به‌روزرسانی‌های تازه را به گزیده‌ای متنی و مرتب تبدیل کنید."
   },
   "containers_emptyPresets_opmlDescription": {
-    "message": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    "message": "یک فهرست پایش بسازید و مستقیماً به درون‌ریزی اشتراک‌های خوراک RSS فعلی خود بروید."
   },
   "help_startTour": {
-    "message": "Start guided tour"
+    "message": "شروع تور راهنما"
   },
   "keyboardShortcuts_readerTitle": {
-    "message": "Updates reader shortcuts"
+    "message": "میان‌برهای خوانندهٔ به‌روزرسانی"
   },
   "commandPalette_commands_switchWatchlist": {
-    "message": "Switch Watchlist: {{name}}"
+    "message": "تغییر به فهرست پایش: {{name}}"
   },
   "outputs_deleteAria": {
-    "message": "Delete {{title}}"
+    "message": "حذف {{title}}"
+  },
+  "overview_latest_actions_generateNow": {
+    "message": "ایجاد خلاصه اکنون"
+  },
+  "overview_latest_actions_updateNow": {
+    "message": "به‌روزرسانی خلاصه اکنون"
+  },
+  "overview_latest_actions_updateNowAria": {
+    "message": "به‌روزرسانی خلاصه اکنون: {{name}}"
+  },
+  "overview_latest_actions_updateDeliverNow": {
+    "message": "به‌روزرسانی و ارسال اکنون"
+  },
+  "overview_latest_actions_editBriefing": {
+    "message": "ویرایش خلاصه"
+  },
+  "overview_latest_actions_checkFeedsOnly": {
+    "message": "فقط بررسی خوراک‌ها"
+  },
+  "overview_latest_checkFeeds_noActiveFeeds": {
+    "message": "هیچ خوراک فعالی برای بررسی وجود ندارد"
+  },
+  "alerts_itemDeleted": {
+    "message": "این به‌روزرسانی حذف شده است"
+  },
+  "sources_checkAllFeeds": {
+    "message": "بررسی همهٔ خوراک‌ها"
+  },
+  "sources_checkAllConfirmTitle": {
+    "message": "همهٔ {{count}} خوراک اکنون بررسی شوند؟"
+  },
+  "sources_checkAllActiveConfirmTitle": {
+    "message": "همهٔ خوراک‌های فعال این فهرست پایش اکنون بررسی شوند؟"
+  },
+  "sources_checkAllConfirmDescription": {
+    "message": "همهٔ خوراک‌های فعال این فهرست پایش برای یافتن به‌روزرسانی‌های جدید بررسی می‌شوند."
+  },
+  "sources_checkAllError": {
+    "message": "بررسی خوراک‌ها ناموفق بود"
+  },
+  "sources_viewInUpdates": {
+    "message": "مشاهده در به‌روزرسانی‌ها"
+  },
+  "sources_reloadList": {
+    "message": "بارگذاری دوبارهٔ فهرست"
+  },
+  "sources_notScheduled": {
+    "message": "زمان‌بندی نشده"
+  },
+  "sources_includeInMonitor": {
+    "message": "افزودن به پایشگر"
+  },
+  "sources_includedInMonitor": {
+    "message": "{{source}} به {{monitor}} افزوده شد"
+  },
+  "sources_includeInMonitorError": {
+    "message": "افزودن خوراک به پایشگر ناموفق بود"
+  },
+  "sources_setUpSchedule": {
+    "message": "تنظیم زمان‌بندی"
+  },
+  "sources_createdNotScheduled": {
+    "message": "افزوده شد · هنوز زمان‌بندی ندارد"
+  },
+  "jobs_form_unmonitoredFeedsNotice": {
+    "message": "{{count}} خوراک فعال این فهرست پایش در این پایشگر گنجانده نشده است."
+  },
+  "jobs_form_switchToAllWatchlistFeeds": {
+    "message": "تغییر به همهٔ خوراک‌های این فهرست پایش"
+  },
+  "jobs_scope_summary_allWatchlistFeeds": {
+    "message": "همهٔ خوراک‌های این فهرست پایش"
+  },
+  "jobs_scope_allWatchlistFeedsDescription": {
+    "message": "همهٔ خوراک‌های فعال کنونی این فهرست پایش و هر خوراکی که بعداً اضافه کنید به‌طور خودکار گنجانده می‌شوند."
+  },
+  "jobs_scope_allWatchlistFeedsHelp": {
+    "message": "پایشگر همهٔ خوراک‌های فعال این فهرست پایش را به‌صورت پویا دنبال می‌کند."
+  },
+  "items_batch_deleteSelected": {
+    "message": "حذف انتخاب‌شده‌ها"
+  },
+  "items_shortcuts_deleteItem": {
+    "message": "حذف به‌روزرسانی انتخاب‌شده (با امکان واگرد)."
+  },
+  "items_deleteUpdate": {
+    "message": "حذف به‌روزرسانی"
+  },
+  "items_quickActions_markRead": {
+    "message": "علامت‌گذاری به‌عنوان خوانده‌شده: {{title}}"
+  },
+  "items_quickActions_markUnread": {
+    "message": "علامت‌گذاری به‌عنوان خوانده‌نشده: {{title}}"
+  },
+  "items_quickActions_delete": {
+    "message": "حذف به‌روزرسانی: {{title}}"
+  },
+  "items_actionBar_checkFeed": {
+    "message": "بررسی خوراک"
+  },
+  "items_actionBar_checkFeeds": {
+    "message": "بررسی خوراک‌ها"
+  },
+  "items_actionBar_checkFeedTooltip": {
+    "message": "بررسی این خوراک برای به‌روزرسانی‌های جدید"
+  },
+  "items_actionBar_checkFeedsTooltip": {
+    "message": "بررسی خوراک‌ها برای به‌روزرسانی‌های جدید"
+  },
+  "items_actionBar_markPageRead": {
+    "message": "علامت‌گذاری صفحه به‌عنوان خوانده‌شده"
+  },
+  "items_actionBar_markAllFilteredRead": {
+    "message": "علامت‌گذاری همهٔ موارد پالایش‌شده به‌عنوان خوانده‌شده"
+  },
+  "items_actionBar_markRead": {
+    "message": "علامت‌گذاری به‌عنوان خوانده‌شده"
+  },
+  "items_actionBar_markUnread": {
+    "message": "علامت‌گذاری به‌عنوان خوانده‌نشده"
+  },
+  "items_actionBar_chatShort": {
+    "message": "گفت‌وگو"
+  },
+  "items_checkFeeds_partialWithNew": {
+    "message": "{{count}} خوراک بررسی شد · {{ingested}} به‌روزرسانی جدید · {{failed}} مورد ناموفق"
+  },
+  "items_checkFeeds_partial": {
+    "message": "{{count}} خوراک بررسی شد · {{failed}} مورد ناموفق"
+  },
+  "items_checkFeeds_successWithNew": {
+    "message": "{{count}} خوراک بررسی شد · {{ingested}} به‌روزرسانی جدید"
+  },
+  "items_checkFeeds_successUpToDate": {
+    "message": "{{count}} خوراک بررسی شد · همه به‌روز هستند"
+  },
+  "items_checkFeeds_error": {
+    "message": "بررسی خوراک‌ها ممکن نشد. بعداً دوباره تلاش کنید."
+  },
+  "items_checkFeeds_noActiveFeeds": {
+    "message": "این فهرست پایش خوراک فعالی ندارد. در زبانهٔ خوراک‌ها، خوراکی را فعال یا اضافه کنید."
+  },
+  "items_checkFeeds_noActiveFeedsGlobal": {
+    "message": "خوراک فعالی برای بررسی وجود ندارد. در زبانهٔ خوراک‌ها، خوراکی را فعال یا اضافه کنید."
+  },
+  "items_checkFeeds_confirmTitle": {
+    "message": "{{count}} خوراک فعال بررسی شود؟"
+  },
+  "items_checkFeeds_confirmContent": {
+    "message": "بررسی هم‌زمان خوراک‌های زیاد ممکن است یک دقیقه طول بکشد."
+  },
+  "items_cleanup_button": {
+    "message": "پاک‌سازی"
+  },
+  "items_cleanup_menuAria": {
+    "message": "کنش‌های پاک‌سازی"
+  },
+  "items_cleanup_selectWatchlistFirst": {
+    "message": "ابتدا یک فهرست پایش انتخاب کنید"
+  },
+  "items_cleanup_markOlder7": {
+    "message": "علامت‌گذاری موارد قدیمی‌تر از ۷ روز به‌عنوان خوانده‌شده"
+  },
+  "items_cleanup_markOlder30": {
+    "message": "علامت‌گذاری موارد قدیمی‌تر از ۳۰ روز به‌عنوان خوانده‌شده"
+  },
+  "items_cleanup_deleteRead": {
+    "message": "حذف موارد خوانده‌شده"
+  },
+  "items_cleanup_deleteOlder7": {
+    "message": "حذف موارد قدیمی‌تر از ۷ روز"
+  },
+  "items_cleanup_deleteOlder30": {
+    "message": "حذف موارد قدیمی‌تر از ۳۰ روز"
+  },
+  "items_cleanup_custom": {
+    "message": "پاک‌سازی سفارشی…"
+  },
+  "items_cleanup_title": {
+    "message": "پاک‌سازی به‌روزرسانی‌ها"
+  },
+  "items_cleanup_confirm": {
+    "message": "حذف به‌روزرسانی‌ها"
+  },
+  "items_cleanup_scope": {
+    "message": "دامنه"
+  },
+  "items_cleanup_scopeMatching": {
+    "message": "مطابق با «{{query}}»"
+  },
+  "items_cleanup_ageLabel": {
+    "message": "قدمت"
+  },
+  "items_cleanup_ageAny": {
+    "message": "هر قدمتی"
+  },
+  "items_cleanup_age7": {
+    "message": "قدیمی‌تر از ۷ روز"
+  },
+  "items_cleanup_age14": {
+    "message": "قدیمی‌تر از ۱۴ روز"
+  },
+  "items_cleanup_age30": {
+    "message": "قدیمی‌تر از ۳۰ روز"
+  },
+  "items_cleanup_age90": {
+    "message": "قدیمی‌تر از ۹۰ روز"
+  },
+  "items_cleanup_readOnly": {
+    "message": "فقط موارد خوانده‌شده"
+  },
+  "items_cleanup_excludeQueued": {
+    "message": "نگه داشتن مواردی که در صف گزارش هستند"
+  },
+  "items_cleanup_loading": {
+    "message": "در حال محاسبهٔ به‌روزرسانی‌های مطابق…"
+  },
+  "items_cleanup_previewError": {
+    "message": "پیش‌نمایش تعداد موارد پاک‌سازی ممکن نشد. گزینه‌ها را تغییر دهید یا دوباره تلاش کنید."
+  },
+  "items_cleanup_willDelete": {
+    "message": "{{count}} به‌روزرسانی حذف خواهد شد"
+  },
+  "items_cleanup_skippedQueued": {
+    "message": "{{skipped}} مورد که در صف گزارش است حذف نمی‌شود."
+  },
+  "items_cleanup_cappedNotice": {
+    "message": "پیش‌نمایش در هر پاک‌سازی به {{limit}} به‌روزرسانی محدود است. برای موارد مطابق باقی‌مانده، پاک‌سازی را دوباره اجرا کنید."
+  },
+  "items_cleanup_noOlderUnread": {
+    "message": "هیچ به‌روزرسانی خوانده‌نشده‌ای قدیمی‌تر از {{days}} روز وجود ندارد."
+  },
+  "items_cleanup_markedOlderRead": {
+    "message": "{{count}} به‌روزرسانی قدیمی‌تر از {{days}} روز به‌عنوان خوانده‌شده علامت خورد."
+  },
+  "items_cleanup_markedOlderIncomplete": {
+    "message": "{{count}} به‌روزرسانی قدیمی‌تر از {{days}} روز به‌عنوان خوانده‌شده علامت خورد؛ شاید موارد دیگری هم باقی مانده باشد."
+  },
+  "items_cleanup_markedOlderPartial": {
+    "message": "{{count}} به‌روزرسانی قدیمی‌تر از {{days}} روز به‌عنوان خوانده‌شده علامت خورد؛ {{failed}} مورد ناموفق بود."
+  },
+  "items_cleanup_error": {
+    "message": "پاک‌سازی به‌روزرسانی‌ها ناموفق بود."
+  },
+  "items_delete_undoTitleOne": {
+    "message": "۱ به‌روزرسانی حذف شد"
+  },
+  "items_delete_undoTitleMany": {
+    "message": "{{count}} به‌روزرسانی حذف شد"
+  },
+  "items_delete_undoDescription": {
+    "message": "واگرد، به‌روزرسانی‌های حذف‌شده را بازیابی می‌کند."
+  },
+  "items_delete_undoExpired": {
+    "message": "مهلت واگرد به پایان رسیده است"
+  },
+  "items_delete_undoPartial": {
+    "message": "{{restored}} به‌روزرسانی بازیابی شد؛ مهلت {{expired}} مورد به پایان رسیده است."
+  },
+  "items_delete_error": {
+    "message": "حذف به‌روزرسانی‌ها ناموفق بود."
+  },
+  "items_delete_confirmSelectedTitle": {
+    "message": "{{count}} به‌روزرسانی انتخاب‌شده حذف شود؟"
+  },
+  "items_delete_confirmSelectedQueuedContent": {
+    "message": "موارد انتخاب‌شده شامل به‌روزرسانی‌های در صف گزارش است. می‌توانید بلافاصله پس از حذف، آن را واگرد کنید."
+  },
+  "items_delete_confirmSelectedContent": {
+    "message": "می‌توانید بلافاصله پس از حذف، آن را واگرد کنید."
+  },
+  "starterLists_createDailyMonitor": {
+    "message": "ایجاد پایشگر روزانه"
+  },
+  "starterLists_autoUpdateNote": {
+    "message": "خوراک‌های تازه‌افزوده با پایشگر زمان‌بندی‌شدهٔ کنونی شما به‌طور خودکار به‌روز می‌شوند."
   }
 }

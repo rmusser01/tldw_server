@@ -609,7 +609,13 @@
     "message": "قائمة المراقبة الخاصة بك"
   },
   "watchlists_basics_setupContent": {
-    "message": "اختر قائمة مراقبة هنا. يرشدك «إنشاء قائمة مراقبة» خلال المصادر والجدول الزمني والتنسيق والتسليم."
+    "message": "اختر قائمة مراقبة هنا. يرشدك «إنشاء قائمة مراقبة» خلال الخلاصات والجدول الزمني والتنسيق والتسليم."
+  },
+  "watchlists_basics_setupHealthTitle": {
+    "message": "الإعداد والحالة"
+  },
+  "watchlists_basics_setupHealthContent": {
+    "message": "أدر الخلاصات والمراقبين ونشاط التشغيل هنا لتستمر قائمة المراقبة في جمع المحتوى بسلاسة."
   },
   "watchlists_basics_feedsTitle": {
     "message": "إضافة خلاصات"
@@ -628,6 +634,12 @@
   },
   "watchlists_basics_articlesContent": {
     "message": "التحديثات هي ما جمعه المراقبون. افتح «التحديثات» لقراءتها وفرزها."
+  },
+  "watchlists_basics_reportsTitle": {
+    "message": "قراءة التقارير"
+  },
+  "watchlists_basics_reportsContent": {
+    "message": "افتح «التقارير» لقراءة الموجزات المُنشأة والاستماع إلى الملخصات الصوتية وتخصيص القوالب."
   },
   "monitoring_basics_label": {
     "message": "أساسيات المراقبة"

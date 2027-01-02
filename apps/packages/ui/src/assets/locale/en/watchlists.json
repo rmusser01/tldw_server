@@ -83,7 +83,8 @@
     "jobsTooltip": "Scheduled tasks that check your feeds for new content",
     "outputsTooltip": "Generated reports and summaries from your feeds",
     "runsTooltip": "Individual execution records of your monitors",
-    "sourcesTooltip": "RSS feeds, websites, or forums you want to monitor"
+    "sourcesTooltip": "RSS feeds, websites, or forums you want to monitor",
+    "setupHealthTooltip": "Feeds, monitors, and run activity for this Watchlist"
   },
   "quickActions": {
     "label": "Jump to",
@@ -826,7 +827,16 @@
         "reviewScriptAria": "Review script for {{name}}",
         "runDeliverHint": "Runs this monitor now and sends configured deliveries.",
         "runDeliverNow": "Run & deliver now",
-        "runNowHint": "Runs this monitor now to generate a fresh briefing."
+        "runNowHint": "Runs this monitor now to generate a fresh briefing.",
+        "generateNow": "Generate briefing now",
+        "updateNow": "Update briefing now",
+        "updateNowAria": "Update briefing now: {{name}}",
+        "updateDeliverNow": "Update & deliver now",
+        "editBriefing": "Edit briefing",
+        "checkFeedsOnly": "Check feeds only"
+      },
+      "checkFeeds": {
+        "noActiveFeeds": "No active feeds to check"
       },
       "announcements": {
         "blockingFailure": "{{name}} failed. Inspect run {{runId}} to recover it.",
@@ -1237,7 +1247,7 @@
       "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
       "cvePlaceholder": "e.g., CVE-2026-12345",
       "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
-      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\d{4,}",
       "regexHelper": "Matches using a regular expression (always uses regex match mode).",
       "phrasePlaceholder": "e.g., supply chain compromise"
     },
@@ -1331,7 +1341,8 @@
     "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
     "topics": {
       "context": "tracked topics"
-    }
+    },
+    "itemDeleted": "This update was deleted"
   },
   "healthBar": {
     "toggleLabel": "Toggle health bar",
@@ -1767,7 +1778,20 @@
     "resumedPausedSuccess": "Resumed {{count}} paused feeds",
     "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
     "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
-    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+    "checkAllFeeds": "Check all feeds",
+    "checkAllConfirmTitle": "Check all {{count}} feeds now?",
+    "checkAllActiveConfirmTitle": "Check all active feeds in this Watchlist now?",
+    "checkAllConfirmDescription": "This will check every active feed in this Watchlist for new updates.",
+    "checkAllError": "Failed to check feeds",
+    "viewInUpdates": "View in Updates",
+    "reloadList": "Reload list",
+    "notScheduled": "Not scheduled",
+    "includeInMonitor": "Include in monitor",
+    "includedInMonitor": "Added {{source}} to {{monitor}}",
+    "includeInMonitorError": "Failed to add feed to monitor",
+    "setUpSchedule": "Set up schedule",
+    "createdNotScheduled": "Added · Not on a schedule yet"
   },
   "groups": {
     "title": "Groups",
@@ -2029,7 +2053,9 @@
       "basicFiltersShow": "Configure filters",
       "savedPresetsCount": "{{count}} saved",
       "savedPresetsOptional": "Optional",
-      "topicSubscriptionError": "Failed to update tracked topic subscription"
+      "topicSubscriptionError": "Failed to update tracked topic subscription",
+      "unmonitoredFeedsNotice": "{{count}} active feed(s) in this Watchlist are not included in this monitor.",
+      "switchToAllWatchlistFeeds": "Switch to all feeds in this Watchlist"
     },
     "noFeeds": "No feeds selected",
     "scope": {
@@ -2043,6 +2069,7 @@
       "groupsHelp": "Monitor will fetch from all feeds in selected groups",
       "tagsHelp": "Monitor will fetch from all feeds with selected tags",
       "summary": {
+        "allWatchlistFeeds": "All feeds in this Watchlist",
         "feedCount_one": "{{count}} feed",
         "feedCount_other": "{{count}} feeds",
         "groupCount_one": "{{count}} group",
@@ -2050,6 +2077,8 @@
         "tagCount_one": "{{count}} tag",
         "tagCount_other": "{{count}} tags"
       },
+      "allWatchlistFeedsDescription": "Automatically includes every active feed currently in this Watchlist and any feeds you add later.",
+      "allWatchlistFeedsHelp": "Monitor dynamically tracks all active feeds in this Watchlist.",
       "incomplete": "Some feeds could not be loaded. The list may be incomplete.",
       "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
@@ -2690,6 +2719,7 @@
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
       "queueSelected": "Queue for report",
+      "deleteSelected": "Delete selected",
       "report": "Report from {{count}}",
       "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
       "singleRun": "Select updates from a single run to create a report.",
@@ -2748,7 +2778,8 @@
       "toggleSelect": "Toggle checkbox selection for the selected update.",
       "markPageRead": "Mark all visible updates on this page as read.",
       "readerHelpHint": "Reader keyboard shortcuts",
-      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original, Delete removes update.",
+      "deleteItem": "Delete the selected update (with Undo)."
     },
     "live": {
       "selectionChanged": "Selected {{title}} from {{source}} ({{state}}).",
@@ -2838,7 +2869,79 @@
     "markReadHint": "Mark as read (m)",
     "markUnreadHint": "Mark as unread (m)",
     "openOriginalHint": "Open original article (o)",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "deleteUpdate": "Delete update",
+    "quickActions": {
+      "markRead": "Mark as read: {{title}}",
+      "markUnread": "Mark as unread: {{title}}",
+      "delete": "Delete update: {{title}}"
+    },
+    "actionBar": {
+      "checkFeed": "Check feed",
+      "checkFeeds": "Check feeds",
+      "checkFeedTooltip": "Check this feed for new updates",
+      "checkFeedsTooltip": "Check feeds for new updates",
+      "markPageRead": "Mark page read",
+      "markAllFilteredRead": "Mark all filtered read",
+      "markRead": "Mark read",
+      "markUnread": "Mark unread",
+      "chatShort": "Chat"
+    },
+    "checkFeeds": {
+      "partialWithNew": "Checked {{count}} feeds · {{ingested}} new updates · {{failed}} failed",
+      "partial": "Checked {{count}} feeds · {{failed}} failed",
+      "successWithNew": "Checked {{count}} feeds · {{ingested}} new updates",
+      "successUpToDate": "Checked {{count}} feeds · All up to date",
+      "error": "Could not check feeds. Try again later.",
+      "noActiveFeeds": "No active feeds in this watchlist. Enable or add feeds in the Feeds tab.",
+      "noActiveFeedsGlobal": "No active feeds to check. Enable or add feeds in the Feeds tab.",
+      "confirmTitle": "Check {{count}} active feeds?",
+      "confirmContent": "Checking many feeds at once may take a minute."
+    },
+    "cleanup": {
+      "button": "Clean up",
+      "menuAria": "Cleanup actions",
+      "selectWatchlistFirst": "Select a Watchlist first",
+      "markOlder7": "Mark older than 7 days read",
+      "markOlder30": "Mark older than 30 days read",
+      "deleteRead": "Delete read items",
+      "deleteOlder7": "Delete older than 7 days",
+      "deleteOlder30": "Delete older than 30 days",
+      "custom": "Custom cleanup…",
+      "title": "Clean up updates",
+      "confirm": "Delete updates",
+      "scope": "Scope",
+      "scopeMatching": "matching \"{{query}}\"",
+      "ageLabel": "Age",
+      "ageAny": "Any age",
+      "age7": "Older than 7 days",
+      "age14": "Older than 14 days",
+      "age30": "Older than 30 days",
+      "age90": "Older than 90 days",
+      "readOnly": "Read items only",
+      "excludeQueued": "Keep items queued for a briefing",
+      "loading": "Calculating matching updates…",
+      "previewError": "Could not preview cleanup count. Adjust options or try again.",
+      "willDelete": "Will delete {{count}} updates",
+      "skippedQueued": "{{skipped}} items queued for a briefing will be kept.",
+      "cappedNotice": "Preview is capped at {{limit}} updates per cleanup. Run cleanup again for remaining matches.",
+      "noOlderUnread": "No unread updates older than {{days}} days.",
+      "markedOlderRead": "Marked {{count}} updates older than {{days}} days as read.",
+      "markedOlderIncomplete": "Marked {{count}} updates older than {{days}} days as read; more may remain.",
+      "markedOlderPartial": "Marked {{count}} updates older than {{days}} days as read; {{failed}} failed.",
+      "error": "Failed to clean up updates."
+    },
+    "delete": {
+      "undoTitleOne": "Deleted 1 update",
+      "undoTitleMany": "Deleted {{count}} updates",
+      "undoDescription": "Undo restores deleted updates.",
+      "undoExpired": "Undo window expired",
+      "undoPartial": "Restored {{restored}} updates; {{expired}} expired.",
+      "error": "Failed to delete updates.",
+      "confirmSelectedTitle": "Delete {{count}} selected updates?",
+      "confirmSelectedQueuedContent": "This includes updates queued for a briefing. You can undo right after deleting.",
+      "confirmSelectedContent": "You can undo right after deleting."
+    }
   },
   "reports": {
     "builder": {
@@ -3317,15 +3420,15 @@
     "versionTools": "Version tools",
     "visual": {
       "tab": "Visual",
-      "generateFailed": "Section generation failed",
+      "generateFailed": "Section draft failed",
       "title": "Visual block composer",
       "addBlock": "Add {{label}}",
       "addRawCode": "Add Raw Code",
       "sectionGeneration": "Run-backed section draft (deterministic)",
-      "selectRunPlaceholder": "Select run for section generation",
+      "selectRunPlaceholder": "Select run for section draft",
       "emptyTitle": "No visual blocks yet",
       "emptyDescription": "Add blocks above to start building this template.",
-      "generateSection": "Generate section",
+      "generateSection": "Draft section from run",
       "disabled": "Disabled",
       "toggleBlock": "Enable {{label}} block",
       "moveUp": "Move {{label}} up",
@@ -3339,7 +3442,7 @@
         "long": "Long"
       },
       "sourcePlaceholder": "Block content/Jinja source",
-      "generateDisabledHint": "Select a completed run above to generate this section with AI.",
+      "generateDisabledHint": "Select a completed run above to draft this section from run items.",
       "blocks": {
         "CtaFooterBlock": "CTA Footer",
         "FinalFlowCheckBlock": "Final Flow Check",
@@ -3656,7 +3759,9 @@
     "appliedSummaryWithExisting_one": "Added {{count}} new feed ({{existing}} already tracked) to {{name}}.",
     "appliedSummaryWithExisting_other": "Added {{count}} new feeds ({{existing}} already tracked) to {{name}}.",
     "discoverMoreWithAi": "Discover more with AI",
-    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News.",
+    "createDailyMonitor": "Create daily monitor",
+    "autoUpdateNote": "Newly added feeds will auto-update on your existing scheduled monitor."
   },
   "setup": {
     "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",

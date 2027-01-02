@@ -169,6 +169,7 @@ export interface JobScope {
   sources?: number[]
   groups?: number[]
   tags?: string[]
+  all_watchlist_sources?: boolean
 }
 
 export type WatchlistProgramFormat =
@@ -676,6 +677,8 @@ export interface ScrapedItemSmartCounts {
   unread: number
   reviewed: number
   queued: number
+  /** Part of `all` per source id; sources without matching items are left out. Older servers omit it. */
+  by_source?: Record<string, number>
 }
 
 export interface ScrapedItemUpdate {
@@ -703,6 +706,8 @@ export interface ScrapedItemBatchScope extends ScrapedItemAlertFilterParams {
   search?: string
   since?: string
   until?: string
+  older_than_days?: number
+  include_noise?: boolean
 }
 
 export interface ScrapedItemBatchUpdateRequest {
@@ -727,6 +732,43 @@ export interface ScrapedItemBatchUpdateResponse {
   capped: boolean
   exhausted: boolean
   limit: number
+}
+
+export interface ScrapedItemDeleteResponse {
+  success: boolean
+  item_id: number
+  deleted_ids: number[]
+  deleted_count: number
+  restore_window_seconds: number
+  restore_expires_at: string
+}
+
+export interface ScrapedItemBatchDeleteRequest {
+  watchlist_id: number
+  item_ids?: number[]
+  scope?: ScrapedItemBatchScope
+  exclude_queued?: boolean
+  dry_run?: boolean
+  limit?: number
+}
+
+export interface ScrapedItemBatchDeleteResponse {
+  dry_run: boolean
+  matched: number
+  deletable: number
+  deleted_count: number
+  skipped_queued_count: number
+  deleted_ids: number[]
+  capped: boolean
+  limit: number
+  restore_window_seconds?: number | null
+  restore_expires_at?: string | null
+}
+
+export interface ScrapedItemRestoreResponse {
+  restored_count: number
+  restored_ids: number[]
+  expired_ids: number[]
 }
 
 export type WatchlistItemSavedViewSmartFilter =
@@ -1275,6 +1317,8 @@ export interface SourcesCheckNowResponse {
   total: number
   success: number
   failed: number
+  ingested?: number
+  truncated?: boolean
 }
 
 export interface SourcesBulkCreateItem extends WatchlistSourceWriteResult {

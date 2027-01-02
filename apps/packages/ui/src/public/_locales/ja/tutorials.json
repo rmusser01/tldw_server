@@ -609,7 +609,13 @@
     "message": "ウォッチリスト"
   },
   "watchlists_basics_setupContent": {
-    "message": "ここでウォッチリストを選択します。「ウォッチリストを作成」では、ソース、スケジュール、形式、配信を順に設定できます。"
+    "message": "ここでウォッチリストを選択します。「ウォッチリストを作成」では、フィード、スケジュール、形式、配信を順に設定できます。"
+  },
+  "watchlists_basics_setupHealthTitle": {
+    "message": "セットアップと状態"
+  },
+  "watchlists_basics_setupHealthContent": {
+    "message": "ここでフィード、モニター、実行アクティビティを管理すると、ウォッチリストの収集を滞りなく続けられます。"
   },
   "watchlists_basics_feedsTitle": {
     "message": "フィードを追加"
@@ -628,6 +634,12 @@
   },
   "watchlists_basics_articlesContent": {
     "message": "更新とは、モニターが収集した内容です。「更新」を開いて閲覧・仕分けします。"
+  },
+  "watchlists_basics_reportsTitle": {
+    "message": "レポートを読む"
+  },
+  "watchlists_basics_reportsContent": {
+    "message": "「レポート」を開くと、生成されたブリーフィングを読んだり、音声の要約を聴いたり、テンプレートをカスタマイズしたりできます。"
   },
   "monitoring_basics_label": {
     "message": "モニタリングの基本"

@@ -1,4 +1,5 @@
 import type {
+  JobScope,
   WatchlistAudioCast,
   WatchlistJobCreate,
   WatchlistOutputCreate
@@ -40,6 +41,8 @@ export type {
 export interface BriefingPipelineDraft {
   monitorName: string
   sourceIds: number[]
+  allWatchlistSources?: boolean
+  availableSourceIds?: number[]
   active?: boolean
   schedulePreset: QuickSetupSchedulePreset
   scheduleCadence?: WatchlistCadenceDraft
@@ -184,6 +187,33 @@ const formatScheduleCadenceLabel = (
   return copy.weekly ? copy.weekly(weekday, time) : `Weekly on ${weekday} at ${time}`
 }
 
+const normalizeSourceIds = (ids: readonly number[] | undefined): number[] =>
+  Array.from(
+    new Set(
+      (Array.isArray(ids) ? ids : [])
+        .map((id) => Number(id))
+        .filter((id) => Number.isFinite(id) && id > 0)
+    )
+  )
+
+const resolvePipelineScope = (draft: BriefingPipelineDraft): JobScope => {
+  if (draft.allWatchlistSources === true) {
+    return { all_watchlist_sources: true }
+  }
+  if (draft.allWatchlistSources === false) {
+    return { sources: draft.sourceIds }
+  }
+  const availableIds = normalizeSourceIds(draft.availableSourceIds)
+  if (availableIds.length > 0) {
+    const selectedIds = normalizeSourceIds(draft.sourceIds)
+    const selectedSet = new Set(selectedIds)
+    if (selectedSet.size === availableIds.length && availableIds.every((id) => selectedSet.has(id))) {
+      return { all_watchlist_sources: true }
+    }
+  }
+  return { sources: draft.sourceIds }
+}
+
 export const validateBriefingPipelineDraft = (
   draft: BriefingPipelineDraft
 ): PipelineValidationResult => {
@@ -191,7 +221,10 @@ export const validateBriefingPipelineDraft = (
   if (String(draft.monitorName || "").trim().length === 0) {
     errors.push("monitorName")
   }
-  if (!Array.isArray(draft.sourceIds) || draft.sourceIds.length === 0) {
+  if (
+    !draft.allWatchlistSources &&
+    (!Array.isArray(draft.sourceIds) || draft.sourceIds.length === 0)
+  ) {
     errors.push("sourceIds")
   }
   if (String(draft.templateName || "").trim().length === 0) {
@@ -239,7 +272,7 @@ export const toPipelineJobCreatePayload = (
 
   return toCanonicalWatchlistJobPayload({
     monitorName: String(draft.monitorName || "").trim(),
-    scope: { sources: draft.sourceIds },
+    scope: resolvePipelineScope(draft),
     active: draft.active ?? true,
     scheduleExpr: schedule.schedule_expr,
     timezone: schedule.timezone,

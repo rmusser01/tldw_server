@@ -609,7 +609,13 @@
     "message": "Overvåkingslisten din"
   },
   "watchlists_basics_setupContent": {
-    "message": "Velg en overvåkingsliste her. «Opprett overvåkingsliste» leder deg gjennom kilder, tidsplan, format og levering."
+    "message": "Velg en overvåkingsliste her. «Opprett overvåkingsliste» leder deg gjennom feeder, tidsplan, format og levering."
+  },
+  "watchlists_basics_setupHealthTitle": {
+    "message": "Oppsett og status"
+  },
+  "watchlists_basics_setupHealthContent": {
+    "message": "Administrer feeder, monitorer og kjøringsaktivitet her, slik at overvåkingslisten din fortsetter å samle inn oppdateringer uten problemer."
   },
   "watchlists_basics_feedsTitle": {
     "message": "Legg til feeder"
@@ -628,6 +634,12 @@
   },
   "watchlists_basics_articlesContent": {
     "message": "Oppdateringer er det monitorene dine har samlet inn. Åpne Oppdateringer for å lese og sortere dem."
+  },
+  "watchlists_basics_reportsTitle": {
+    "message": "Les rapporter"
+  },
+  "watchlists_basics_reportsContent": {
+    "message": "Åpne Rapporter for å lese genererte orienteringer, lytte til lydsammendrag og tilpasse maler."
   },
   "monitoring_basics_label": {
     "message": "Grunnleggende om overvåking"

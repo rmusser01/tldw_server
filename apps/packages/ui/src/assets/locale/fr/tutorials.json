@@ -270,13 +270,17 @@
       "label": "Bases des listes de veille",
       "description": "Apprenez à ajouter des flux, créer des moniteurs et examiner les mises à jour collectées",
       "setupTitle": "Votre liste de veille",
-      "setupContent": "Choisissez une liste de veille ici. « Créer une liste de veille » vous guide à travers les sources, la planification, le format et la diffusion.",
+      "setupContent": "Choisissez une liste de veille ici. « Créer une liste de veille » vous guide à travers les flux, la planification, le format et la diffusion.",
+      "setupHealthTitle": "Configuration et état",
+      "setupHealthContent": "Gérez ici les flux, les moniteurs et l’activité des exécutions pour que votre liste de veille continue de collecter des mises à jour sans accroc.",
       "feedsTitle": "Ajouter des flux",
       "feedsContent": "Les flux sont des sources, comme des flux RSS ou des sites web, que vos moniteurs vérifient pour trouver du nouveau contenu.",
       "monitorsTitle": "Créer des moniteurs",
       "monitorsContent": "Les moniteurs s’exécutent selon une planification pour récupérer et traiter le contenu de vos flux. Vous les trouverez à côté de vos flux ; choisissez une planification prédéfinie, par exemple quotidienne ou horaire.",
       "articlesTitle": "Examiner les mises à jour",
-      "articlesContent": "Les mises à jour correspondent à ce que vos moniteurs ont collecté. Ouvrez « Mises à jour » pour les lire et les trier."
+      "articlesContent": "Les mises à jour correspondent à ce que vos moniteurs ont collecté. Ouvrez « Mises à jour » pour les lire et les trier.",
+      "reportsTitle": "Lire les rapports",
+      "reportsContent": "Ouvrez « Rapports » pour lire les briefings générés, écouter des résumés audio et personnaliser les modèles."
     }
   },
   "monitoring": {

@@ -15,7 +15,9 @@ import {
 } from "../items-utils"
 
 const serviceMocks = vi.hoisted(() => ({
+  batchDeleteScrapedItems: vi.fn(),
   batchUpdateScrapedItems: vi.fn(),
+  checkWatchlistSourcesNow: vi.fn(),
   createWatchlistItemView: vi.fn(),
   createWatchlistOutput: vi.fn(),
   deleteWatchlistItemView: vi.fn(),
@@ -24,8 +26,14 @@ const serviceMocks = vi.hoisted(() => ({
   fetchWatchlistSources: vi.fn(),
   fetchWatchlistRuns: vi.fn(),
   fetchScrapedItems: vi.fn(),
+  restoreScrapedItems: vi.fn(),
   updateWatchlistItemView: vi.fn(),
   updateScrapedItem: vi.fn()
+}))
+
+const accountBoundaryMock = vi.hoisted(() => ({
+  generation: 1,
+  listeners: new Set<() => void>()
 }))
 
 const uiMocks = vi.hoisted(() => ({
@@ -33,7 +41,8 @@ const uiMocks = vi.hoisted(() => ({
   messageSuccess: vi.fn(),
   messageInfo: vi.fn(),
   messageWarning: vi.fn(),
-  messageError: vi.fn()
+  messageError: vi.fn(),
+  showUndoNotification: vi.fn()
 }))
 
 const interpolate = (template: string, values?: Record<string, unknown>) => {
@@ -96,7 +105,24 @@ vi.mock("antd", async () => {
   }
 })
 
+vi.mock("@/services/watchlists-account-boundary", () => ({
+  getWatchlistsAccountGeneration: () => accountBoundaryMock.generation,
+  watchWatchlistsAccountChanges: (listener: () => void) => {
+    accountBoundaryMock.listeners.add(listener)
+    return () => {
+      accountBoundaryMock.listeners.delete(listener)
+    }
+  }
+}))
+
+vi.mock("@/hooks/useUndoNotification", () => ({
+  useUndoNotification: () => ({
+    showUndoNotification: (...args: unknown[]) => uiMocks.showUndoNotification(...args)
+  })
+}))
+
 vi.mock("@/services/watchlists", () => ({
+  batchDeleteScrapedItems: (...args: unknown[]) => serviceMocks.batchDeleteScrapedItems(...args),
   batchUpdateScrapedItems: async (...args: unknown[]) => {
     const result = await serviceMocks.batchUpdateScrapedItems(...args)
     for (const id of result.changed_ids ?? []) {
@@ -104,6 +130,7 @@ vi.mock("@/services/watchlists", () => ({
     }
     return result
   },
+  checkWatchlistSourcesNow: (...args: unknown[]) => serviceMocks.checkWatchlistSourcesNow(...args),
   createWatchlistItemView: (...args: unknown[]) =>
     serviceMocks.createWatchlistItemView(...args),
   createWatchlistOutput: (...args: unknown[]) => serviceMocks.createWatchlistOutput(...args),
@@ -119,6 +146,7 @@ vi.mock("@/services/watchlists", () => ({
   fetchWatchlistSources: (...args: unknown[]) => serviceMocks.fetchWatchlistSources(...args),
   fetchWatchlistRuns: (...args: unknown[]) => serviceMocks.fetchWatchlistRuns(...args),
   fetchScrapedItems: (...args: unknown[]) => serviceMocks.fetchScrapedItems(...args),
+  restoreScrapedItems: (...args: unknown[]) => serviceMocks.restoreScrapedItems(...args),
   updateWatchlistItemView: (...args: unknown[]) =>
     serviceMocks.updateWatchlistItemView(...args),
   updateScrapedItem: async (id: number, updates: Partial<ScrapedItem>) => {
@@ -269,6 +297,8 @@ const expectAllFilteredBatchPayload = (expectedScope: Record<string, unknown>) =
 describe("ItemsTab batch throughput controls", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    accountBoundaryMock.generation = 1
+    accountBoundaryMock.listeners.clear()
     itemUpdates.clear()
     window.localStorage.clear()
     useWatchlistsStore.getState().resetStore()
@@ -380,6 +410,29 @@ describe("ItemsTab batch throughput controls", () => {
       has_more: false
     })
 
+    serviceMocks.checkWatchlistSourcesNow.mockResolvedValue({
+      items: [],
+      total: 1,
+      success: 1,
+      failed: 0,
+      ingested: 0
+    })
+    serviceMocks.batchDeleteScrapedItems.mockResolvedValue({
+      dry_run: false,
+      matched: 0,
+      deletable: 0,
+      deleted_count: 0,
+      skipped_queued_count: 0,
+      deleted_ids: [],
+      capped: false,
+      limit: 10000
+    })
+    serviceMocks.restoreScrapedItems.mockResolvedValue({
+      restored_count: 1,
+      restored_ids: [101],
+      expired_ids: []
+    })
+
     setupFetchScrapedItemsMock()
     serviceMocks.updateScrapedItem.mockImplementation(async (itemId: number) => ({
       id: itemId,
@@ -396,7 +449,7 @@ describe("ItemsTab batch throughput controls", () => {
     })
   })
 
-  it("enables mark-selected only when selection exists and applies small batches immediately with Undo", async () => {
+  it("shows selection bar automatically when selection exists and applies small batches immediately with Undo", async () => {
     render(<ItemsTab />)
 
     await waitFor(() => {
@@ -404,17 +457,15 @@ describe("ItemsTab batch throughput controls", () => {
     })
 
     expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Unread")
-    expect(screen.getByTestId("watchlists-item-row-review-state-103")).toHaveTextContent("Reviewed")
+    expect(screen.getByTestId("watchlists-item-row-review-state-103")).toHaveTextContent("Read")
 
-    expect(screen.getByTestId("watchlists-items-batch-scope-summary")).toHaveTextContent(
-      "Selected: 0 unread"
-    )
-
-    const markSelectedButton = screen.getByTestId("watchlists-items-mark-selected")
-    expect(markSelectedButton).toBeDisabled()
-    expect(screen.getByTestId("watchlists-items-selected-count")).toHaveTextContent("0 selected")
+    expect(screen.queryByTestId("watchlists-items-selection-bar")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("watchlists-item-select-101"))
+    expect(screen.getByTestId("watchlists-items-batch-scope-summary")).toHaveTextContent(
+      "Selected: 1 unread"
+    )
+    const markSelectedButton = screen.getByTestId("watchlists-items-mark-selected")
     expect(markSelectedButton).not.toBeDisabled()
     expect(screen.getByTestId("watchlists-items-selected-count")).toHaveTextContent("1 selected")
 
@@ -429,7 +480,7 @@ describe("ItemsTab batch throughput controls", () => {
     })
     expect(uiMocks.modalConfirm).not.toHaveBeenCalled()
     expect(serviceMocks.updateScrapedItem).not.toHaveBeenCalled()
-    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Marked 1 selected update as reviewed.")
+    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Marked 1 selected update as read.")
     expect(screen.getByTestId("watchlists-items-undo-bar")).toBeInTheDocument()
   })
 
@@ -458,7 +509,7 @@ describe("ItemsTab batch throughput controls", () => {
     })
     expect(uiMocks.modalConfirm).not.toHaveBeenCalled()
     expect(uiMocks.messageSuccess).toHaveBeenCalledWith(
-      "Marked 2 updates on this page as reviewed."
+      "Marked 2 updates on this page as read."
     )
 
     const pageSizeSelect = screen.getByTestId("watchlists-items-page-size-select")
@@ -494,7 +545,7 @@ describe("ItemsTab batch throughput controls", () => {
     expectAllFilteredBatchPayload({ reviewed: false })
     expect(serviceMocks.updateScrapedItem).not.toHaveBeenCalled()
     expect(uiMocks.messageSuccess).toHaveBeenCalledWith(
-      "Marked 2 all filtered updates as reviewed."
+      "Marked 2 all filtered updates as read."
     )
   })
 
@@ -711,9 +762,9 @@ describe("ItemsTab batch throughput controls", () => {
     await screen.findByTestId("watchlists-item-row-101")
     fireEvent.click(screen.getByTestId("watchlists-items-smart-feed-all"))
     fireEvent.click(screen.getByRole("button", { name: "Open update: Item One" }))
-    fireEvent.click(screen.getByRole("button", { name: "Mark as reviewed" }))
+    fireEvent.click(screen.getByRole("button", { name: "Mark as read" }))
     await waitFor(() =>
-      expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Reviewed")
+      expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Read")
     )
 
     fireEvent.click(screen.getByTestId("watchlists-items-smart-feed-unread"))
@@ -919,12 +970,12 @@ describe("ItemsTab batch throughput controls", () => {
 
     await waitFor(() => {
       expect(uiMocks.messageWarning).toHaveBeenCalledWith(
-        "Marked 1 updates on this page as reviewed; 1 failed."
+        "Marked 1 updates on this page as read; 1 failed."
       )
     })
 
     await waitFor(() =>
-      expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Reviewed")
+      expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Read")
     )
     expect(screen.getByTestId("watchlists-item-row-review-state-102")).toHaveTextContent("Unread")
     expect(screen.getByTestId("watchlists-items-batch-retry-failed")).toHaveTextContent(
@@ -980,7 +1031,7 @@ describe("ItemsTab batch throughput controls", () => {
         item_ids: [102],
         reviewed: true
       })
-      expect(screen.getByTestId("watchlists-item-row-review-state-102")).toHaveTextContent("Reviewed")
+      expect(screen.getByTestId("watchlists-item-row-review-state-102")).toHaveTextContent("Read")
       expect(screen.queryByTestId("watchlists-items-batch-retry-failed")).not.toBeInTheDocument()
     })
   })
@@ -1058,7 +1109,7 @@ describe("ItemsTab batch throughput controls", () => {
     })
     expectAllFilteredBatchPayload({ reviewed: false })
     expect(serviceMocks.updateScrapedItem).not.toHaveBeenCalled()
-    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Marked 1200 all filtered updates as reviewed.")
+    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Marked 1200 all filtered updates as read.")
   })
 
   it("supports item handoff to monitor/run/reports and report queue action", async () => {
@@ -1359,7 +1410,7 @@ describe("ItemsTab batch throughput controls", () => {
       expect(uiMocks.modalConfirm).toHaveBeenCalled()
     })
     const confirmConfig = uiMocks.modalConfirm.mock.calls[0]?.[0] as Record<string, unknown>
-    expect(confirmConfig?.title).toBe("Mark all filtered updates as reviewed?")
+    expect(confirmConfig?.title).toBe("Mark all filtered updates as read?")
     expect(confirmConfig?.content).toBe(
       "Scope: all filtered updates. This will mark 55 updates as read."
     )
@@ -1369,7 +1420,7 @@ describe("ItemsTab batch throughput controls", () => {
     })
     expectAllFilteredBatchPayload({ reviewed: false })
     expect(uiMocks.messageSuccess).toHaveBeenCalledWith(
-      "Marked 55 all filtered updates as reviewed."
+      "Marked 55 all filtered updates as read."
     )
   })
 
@@ -1480,7 +1531,7 @@ describe("ItemsTab batch throughput controls", () => {
 
     await waitFor(() => {
       expect(uiMocks.messageWarning).toHaveBeenCalledWith(
-        "Marked 2 all filtered updates as reviewed; more matching updates may remain."
+        "Marked 2 all filtered updates as read; more matching updates may remain."
       )
     })
     expect(screen.getByTestId("watchlists-items-batch-progress-summary")).toHaveTextContent(
@@ -1522,10 +1573,10 @@ describe("ItemsTab batch throughput controls", () => {
     })
 
     expect(uiMocks.messageWarning).toHaveBeenCalledWith(
-      "Marked 1 selected update as reviewed; 1 failed."
+      "Marked 1 selected update as read; 1 failed."
     )
     await waitFor(() =>
-      expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Reviewed")
+      expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent("Read")
     )
     expect(screen.getByTestId("watchlists-item-row-review-state-102")).toHaveTextContent("Unread")
     expect(screen.getByTestId("watchlists-items-selected-count")).toHaveTextContent("1 selected")
@@ -1586,7 +1637,7 @@ describe("ItemsTab batch throughput controls", () => {
       { timeout: 15000 }
     )
     expect(uiMocks.messageSuccess).toHaveBeenCalledWith(
-      "Marked 240 all filtered updates as reviewed."
+      "Marked 240 all filtered updates as read."
     )
     expect(performance.now() - start).toBeLessThan(15000)
   })
@@ -1742,13 +1793,441 @@ describe("ItemsTab batch throughput controls", () => {
     })
     await waitFor(() => {
       expect(screen.getByTestId("watchlists-item-row-review-state-102")).toHaveTextContent(
-        "Reviewed"
+        "Read"
       )
     })
 
     expect(screen.getByTestId("watchlists-items-selected-count")).toHaveTextContent("0 selected")
+    // The bar stays open to show the result, so Chat must not act on an empty selection.
+    expect(screen.getByTestId("watchlists-items-chat-selected")).toBeDisabled()
     expect(screen.getByTestId("watchlists-items-batch-progress-summary")).toHaveTextContent(
       "Batch review complete: 1 succeeded, 0 failed."
     )
+  })
+
+  it("shows each feed's own count and keeps the All Feeds total when a feed is selected", async () => {
+    const source = (id: number, name: string) => ({
+      id,
+      name,
+      url: `https://example.com/${id}.xml`,
+      source_type: "rss",
+      active: true,
+      tags: [],
+      group_ids: [5],
+      created_at: "2026-02-18T07:00:00Z",
+      updated_at: "2026-02-18T07:00:00Z",
+      status: "healthy"
+    })
+    serviceMocks.fetchWatchlistSources.mockResolvedValue({
+      items: [source(1, "Al-Jazeera RSS"), source(2, "Al-Jazeera"), source(3, "Quiet feed")],
+      total: 3,
+      page: 1,
+      size: 200,
+      has_more: false
+    })
+    const perFeed: Record<string, number> = { "1": 52, "2": 1 }
+    serviceMocks.fetchScrapedItemSmartCounts.mockImplementation(
+      async (params?: Record<string, unknown>) => {
+        const id = params?.source_id as number | undefined
+        const all = id == null ? 53 : (perFeed[id] ?? 0)
+        return {
+          all,
+          today: 0,
+          today_unread: 0,
+          unread: all,
+          reviewed: 0,
+          queued: 0,
+          by_source: id == null ? perFeed : { [id]: all }
+        }
+      }
+    )
+    const expectFeedCounts = () => {
+      expect(screen.getByTestId("watchlists-items-source-row-all")).toHaveTextContent(/53$/)
+      expect(screen.getByTestId("watchlists-items-source-count-1")).toHaveTextContent(/^52$/)
+      expect(screen.getByTestId("watchlists-items-source-count-2")).toHaveTextContent(/^1$/)
+      expect(screen.getByTestId("watchlists-items-source-count-3")).toHaveTextContent(/^0$/)
+    }
+
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-items-source-row-2")
+    await waitFor(expectFeedCounts)
+
+    fireEvent.click(screen.getByTestId("watchlists-items-source-row-2"))
+    // Smart Feeds follow the selected feed; the feed list keeps every feed's number.
+    await waitFor(() =>
+      expect(screen.getByTestId("watchlists-items-smart-feed-all")).toHaveTextContent(/1$/)
+    )
+    expect(screen.getByTestId("watchlists-items-smart-feed-all")).not.toHaveTextContent("53")
+    expectFeedCounts()
+
+    // A new search keeps the numbers in place until its own arrive.
+    const pending = createDeferred<Record<string, unknown>>()
+    serviceMocks.fetchScrapedItemSmartCounts.mockReturnValue(pending.promise)
+    fireEvent.change(screen.getByPlaceholderText("Search updates..."), { target: { value: "gaza" } })
+    await waitFor(() =>
+      expect(serviceMocks.fetchScrapedItemSmartCounts).toHaveBeenCalledWith(
+        expect.objectContaining({ q: "gaza", source_id: undefined }),
+        expect.any(AbortSignal)
+      )
+    )
+    expectFeedCounts()
+    pending.resolve({
+      all: 4, today: 0, today_unread: 0, unread: 4, reviewed: 0, queued: 0, by_source: { "1": 4 }
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId("watchlists-items-source-row-all")).toHaveTextContent(/Feeds4$/)
+    )
+    expect(screen.getByTestId("watchlists-items-source-count-2")).toHaveTextContent(/^0$/)
+  })
+
+  it("shows no All Feeds number when its count cannot be loaded", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    useWatchlistsStore.getState().setItemsSelectedSourceId(1)
+    serviceMocks.fetchScrapedItemSmartCounts.mockImplementation(
+      async (params?: Record<string, unknown>) => {
+        if (params?.source_id == null) throw new Error("offline")
+        return { all: 7, today: 0, today_unread: 0, unread: 7, reviewed: 0, queued: 0 }
+      }
+    )
+    render(<ItemsTab />)
+    await waitFor(() =>
+      expect(logged).toHaveBeenCalledWith("Failed to load feed counts:", expect.any(Error))
+    )
+    expect(screen.getByTestId("watchlists-items-source-row-all")).toHaveTextContent(/^All Feeds$/)
+    logged.mockRestore()
+  })
+
+  it("leaves feed badges out when the server does not report per-feed counts", async () => {
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-items-source-row-1")
+    await waitFor(() =>
+      expect(screen.getByTestId("watchlists-items-source-row-all")).toHaveTextContent(/3$/)
+    )
+    expect(screen.queryByTestId("watchlists-items-source-count-1")).not.toBeInTheDocument()
+  })
+
+  it("checks feeds across watchlist, single feed, >20 confirm, and 0-active info branches", async () => {
+    serviceMocks.checkWatchlistSourcesNow.mockResolvedValueOnce({
+      items: [{ source_id: 1, status: "ok" }],
+      total: 1,
+      success: 1,
+      failed: 0,
+      ingested: 2
+    })
+    const view = render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+
+    fireEvent.click(screen.getByTestId("watchlists-items-check-feeds"))
+    await waitFor(() => {
+      expect(serviceMocks.checkWatchlistSourcesNow).toHaveBeenCalledWith([], {
+        watchlist_id: 42,
+        all_watchlist_sources: true
+      })
+    })
+    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Checked 1 feeds · 2 new updates")
+
+    // Single feed selected
+    fireEvent.click(screen.getByTestId("watchlists-items-source-row-1"))
+    await waitFor(() => {
+      expect(screen.getByTestId("watchlists-items-check-feeds")).toHaveTextContent("Check feed")
+    })
+    fireEvent.click(screen.getByTestId("watchlists-items-check-feeds"))
+    await waitFor(() => {
+      expect(serviceMocks.checkWatchlistSourcesNow).toHaveBeenLastCalledWith([1], {
+        watchlist_id: 42
+      })
+    })
+    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Checked 1 feeds · All up to date")
+    view.unmount()
+
+    // Reset selected source so Check feeds targets the whole watchlist.
+    useWatchlistsStore.getState().setItemsSelectedSourceId(null)
+
+    // >20 active feeds asks confirmation first
+    const manySources = Array.from({ length: 21 }, (_, idx) => ({
+      id: idx + 1,
+      name: `Feed ${idx + 1}`,
+      url: `https://example.com/${idx + 1}.xml`,
+      source_type: "rss",
+      active: true,
+      tags: [],
+      created_at: "2026-02-18T07:00:00Z",
+      updated_at: "2026-02-18T07:00:00Z",
+      status: "healthy"
+    }))
+    serviceMocks.fetchWatchlistSources.mockResolvedValueOnce({
+      items: manySources,
+      total: 21,
+      page: 1,
+      size: 200,
+      has_more: false
+    })
+    const confirmView = render(<ItemsTab />)
+    await screen.findByTestId("watchlists-items-source-row-21")
+    fireEvent.click(screen.getByTestId("watchlists-items-check-feeds"))
+    await waitFor(() => expect(uiMocks.modalConfirm).toHaveBeenCalled())
+    confirmView.unmount()
+
+    // Loaded sources with 0 active shows info pointing to Feeds
+    serviceMocks.fetchWatchlistSources.mockResolvedValueOnce({
+      items: [
+        {
+          id: 9,
+          name: "Paused Feed",
+          url: "https://example.com/paused.xml",
+          source_type: "rss",
+          active: false,
+          tags: [],
+          created_at: "2026-02-18T07:00:00Z",
+          updated_at: "2026-02-18T07:00:00Z",
+          status: "paused"
+        }
+      ],
+      total: 1,
+      page: 1,
+      size: 200,
+      has_more: false
+    })
+    const callsBefore = serviceMocks.checkWatchlistSourcesNow.mock.calls.length
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-items-source-row-9")
+    fireEvent.click(screen.getByTestId("watchlists-items-check-feeds"))
+    expect(uiMocks.messageInfo).toHaveBeenCalledWith(
+      expect.stringContaining("Feeds tab")
+    )
+    expect(serviceMocks.checkWatchlistSourcesNow).toHaveBeenCalledTimes(callsBefore)
+  })
+
+  it("marks older-than-7-days items read and runs cleanup preview/confirm with undo and 410 expiry", async () => {
+    serviceMocks.batchDeleteScrapedItems
+      .mockResolvedValueOnce({
+        dry_run: true,
+        matched: 1,
+        deletable: 1,
+        deleted_count: 0,
+        skipped_queued_count: 0,
+        deleted_ids: [],
+        capped: false,
+        limit: 10000
+      })
+      .mockResolvedValueOnce({
+        dry_run: false,
+        matched: 1,
+        deletable: 1,
+        deleted_count: 1,
+        skipped_queued_count: 0,
+        deleted_ids: [101],
+        capped: false,
+        limit: 10000,
+        restore_window_seconds: 15
+      })
+
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+
+    fireEvent.click(screen.getByTestId("watchlists-items-cleanup-menu"))
+    fireEvent.click(await screen.findByTestId("watchlists-items-mark-older-7"))
+    await waitFor(() => {
+      expect(serviceMocks.batchUpdateScrapedItems).toHaveBeenCalledWith({
+        watchlist_id: 42,
+        scope: expect.objectContaining({
+          older_than_days: 7,
+          reviewed: false,
+          include_noise: false
+        }),
+        reviewed: true
+      })
+    })
+
+    fireEvent.click(screen.getByTestId("watchlists-items-cleanup-menu"))
+    fireEvent.click(await screen.findByTestId("watchlists-items-cleanup-read"))
+
+    await waitFor(() => {
+      expect(serviceMocks.batchDeleteScrapedItems).toHaveBeenCalledWith({
+        watchlist_id: 42,
+        scope: {
+          include_noise: false,
+          reviewed: true
+        },
+        exclude_queued: true,
+        dry_run: true
+      })
+    })
+
+    await screen.findByText("Will delete 1 updates")
+    fireEvent.click(screen.getByTestId("watchlists-items-cleanup-confirm"))
+
+    await waitFor(() => {
+      expect(serviceMocks.batchDeleteScrapedItems).toHaveBeenLastCalledWith({
+        watchlist_id: 42,
+        scope: {
+          include_noise: false,
+          reviewed: true
+        },
+        exclude_queued: true,
+        dry_run: false
+      })
+    })
+
+    // Deleting currently selected item 101 advances reader selection to 102
+    await waitFor(() => {
+      expect(screen.getByTestId("watchlists-item-reader")).toHaveTextContent("Item Two")
+    })
+
+    expect(uiMocks.showUndoNotification).toHaveBeenCalledTimes(1)
+    const undoConfig = uiMocks.showUndoNotification.mock.calls[0]?.[0] as {
+      title: string
+      onUndo: () => Promise<void>
+    }
+    expect(undoConfig.title).toBe("Deleted 1 update")
+
+    // Undo restores deleted IDs
+    await undoConfig.onUndo()
+    expect(serviceMocks.restoreScrapedItems).toHaveBeenCalledWith([101])
+
+    // HTTP 410 translates to "Undo window expired" (including nested response.status)
+    serviceMocks.restoreScrapedItems.mockRejectedValueOnce(
+      Object.assign(new Error("Gone"), { response: { status: 410 } })
+    )
+    await expect(undoConfig.onUndo()).rejects.toThrow("Undo window expired")
+
+    // Changing account rejects with scope-changed AbortError instead of claiming success
+    const restoreCallsBeforeAccountChange = serviceMocks.restoreScrapedItems.mock.calls.length
+    accountBoundaryMock.generation += 1
+    await expect(undoConfig.onUndo()).rejects.toMatchObject({
+      name: "AbortError",
+      details: { detail: { code: "request_config_scope_changed" } }
+    })
+    expect(serviceMocks.restoreScrapedItems).toHaveBeenCalledTimes(restoreCallsBeforeAccountChange)
+  })
+
+  it("deletes small non-queued selection immediately with exclude_queued false and confirms queued selections", async () => {
+    setupFetchScrapedItemsMock([
+      makeItems()[0],
+      { ...makeItems()[1], queued_for_briefing: true },
+      makeItems()[2]
+    ])
+    serviceMocks.batchDeleteScrapedItems.mockResolvedValue({
+      dry_run: false,
+      matched: 1,
+      deletable: 1,
+      deleted_count: 1,
+      skipped_queued_count: 0,
+      deleted_ids: [101],
+      capped: false,
+      limit: 10000,
+      restore_window_seconds: 15
+    })
+
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+
+    fireEvent.click(screen.getByTestId("watchlists-item-select-101"))
+    fireEvent.click(screen.getByTestId("watchlists-items-delete-selected"))
+
+    await waitFor(() => {
+      expect(serviceMocks.batchDeleteScrapedItems).toHaveBeenCalledWith({
+        watchlist_id: 42,
+        item_ids: [101],
+        exclude_queued: false,
+        dry_run: false
+      })
+    })
+    expect(uiMocks.modalConfirm).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId("watchlists-item-select-102"))
+    fireEvent.click(screen.getByTestId("watchlists-items-delete-selected"))
+    await waitFor(() => {
+      expect(uiMocks.modalConfirm).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it("includes active status and search filters in the cleanup modal scope label", async () => {
+    useWatchlistsStore.getState().setItemsStatusFilter("ingested")
+    useWatchlistsStore.getState().setItemsSearchQuery("alpha")
+    serviceMocks.batchDeleteScrapedItems.mockResolvedValue({
+      dry_run: true,
+      matched: 1,
+      deletable: 1,
+      deleted_count: 0,
+      skipped_queued_count: 0,
+      deleted_ids: [],
+      capped: false,
+      limit: 10000
+    })
+
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+
+    fireEvent.click(screen.getByTestId("watchlists-items-cleanup-menu"))
+    fireEvent.click(await screen.findByTestId("watchlists-items-cleanup-read"))
+
+    const modal = await screen.findByTestId("watchlists-items-cleanup-modal")
+    expect(modal).toHaveTextContent('All Feeds · Full text · matching "alpha"')
+  })
+
+  it("omits smart-filter since predicate when marking older than 7 days read under Today Unread", async () => {
+    useWatchlistsStore.getState().setItemsSmartFilter("todayUnread")
+    serviceMocks.batchUpdateScrapedItems.mockResolvedValue({
+      matched: 3,
+      changed: 3,
+      unchanged: 0,
+      failed: 0,
+      matched_ids: [201, 202, 203],
+      changed_ids: [201, 202, 203],
+      unchanged_ids: [],
+      failed_ids: [],
+      capped: false,
+      exhausted: true,
+      limit: 1000
+    })
+
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+
+    fireEvent.click(screen.getByTestId("watchlists-items-cleanup-menu"))
+    fireEvent.click(await screen.findByTestId("watchlists-items-mark-older-7"))
+
+    await waitFor(() => {
+      expect(serviceMocks.batchUpdateScrapedItems).toHaveBeenCalledWith({
+        watchlist_id: 42,
+        scope: {
+          older_than_days: 7,
+          reviewed: false,
+          include_noise: false
+        },
+        reviewed: true
+      })
+    })
+    const sentScope = serviceMocks.batchUpdateScrapedItems.mock.calls[0]?.[0]?.scope
+    expect(sentScope).not.toHaveProperty("since")
+    expect(sentScope).not.toHaveProperty("queued_for_briefing")
+    expect(sentScope).not.toHaveProperty("has_alert")
+  })
+
+  it("shows no-active-feeds info toast instead of posting check-now when a watchlist has zero feeds left", async () => {
+    serviceMocks.fetchWatchlistSources.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      size: 200,
+      has_more: false
+    })
+
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+
+    await waitFor(() => {
+      expect(serviceMocks.fetchWatchlistSources).toHaveBeenCalled()
+    })
+
+    fireEvent.click(screen.getByTestId("watchlists-items-check-feeds"))
+
+    await waitFor(() => {
+      expect(uiMocks.messageInfo).toHaveBeenCalledWith(
+        "No active feeds in this watchlist. Enable or add feeds in the Feeds tab."
+      )
+    })
+    expect(serviceMocks.checkWatchlistSourcesNow).not.toHaveBeenCalled()
   })
 })

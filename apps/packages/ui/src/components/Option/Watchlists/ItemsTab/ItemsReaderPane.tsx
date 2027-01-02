@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react"
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { Button, Empty, Tooltip } from "antd"
 import {
   AlertTriangle,
@@ -11,7 +11,8 @@ import {
   MoreHorizontal,
   NotebookPen,
   RotateCcw,
-  Star
+  Star,
+  Trash2
 } from "lucide-react"
 import type { TFunction } from "i18next"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives"
@@ -48,6 +49,8 @@ export interface ItemsReaderPaneProps {
   onOpenOriginal: () => void
   onChatAboutItem: (item: ScrapedItem) => void
   onToggleReviewed: (item: ScrapedItem) => void
+  onDeleteItem?: (item: ScrapedItem) => void
+  deletingItemId?: number | null
   onRetrySource: (sourceId: number) => void
   onOpenAlertsTab: () => void
   onJumpMonitor: () => void
@@ -87,6 +90,8 @@ export const ItemsReaderPane: React.FC<ItemsReaderPaneProps> = ({
   onOpenOriginal,
   onChatAboutItem,
   onToggleReviewed,
+  onDeleteItem,
+  deletingItemId,
   onRetrySource,
   onOpenAlertsTab,
   onJumpMonitor,
@@ -103,6 +108,14 @@ export const ItemsReaderPane: React.FC<ItemsReaderPaneProps> = ({
       return nextOpen ? articleItem.id : null
     })
   }
+  const articleRef = useRef<HTMLElement | null>(null)
+  // The parent (desktop pane or drawer body) scrolls and outlives each item, so
+  // a new item would otherwise open at the previous item's scroll position.
+  useLayoutEffect(() => {
+    const scroller = articleRef.current?.parentElement
+    if (scroller) scroller.scrollTop = 0
+  }, [articleItem.id])
+
   const moreActionsContainerRef = useRef<HTMLDivElement | null>(null)
   const moreActionsMenuRef = useRef<HTMLDivElement | null>(null)
   const moreActionsTriggerRef = useRef<HTMLButtonElement | null>(null)
@@ -160,6 +173,7 @@ export const ItemsReaderPane: React.FC<ItemsReaderPaneProps> = ({
 
   return (
   <article
+    ref={articleRef}
     className="mx-auto max-w-[68ch] space-y-5"
     data-testid="watchlists-item-reader"
   >
@@ -187,7 +201,7 @@ export const ItemsReaderPane: React.FC<ItemsReaderPaneProps> = ({
         <span>{formattedDate}</span>
         <Badge variant={articleItem.reviewed ? "secondary" : "primary"} size="sm">
           {articleItem.reviewed
-            ? t("watchlists:items.reviewed", "Reviewed")
+            ? t("watchlists:items.reviewed", "Read")
             : t("watchlists:items.rowStatusUnread", "Unread")}
         </Badge>
         {statusBadge && (
@@ -227,8 +241,8 @@ export const ItemsReaderPane: React.FC<ItemsReaderPaneProps> = ({
             onClick={() => onToggleReviewed(articleItem)}
           >
             {articleItem.reviewed
-              ? t("watchlists:items.markUnreviewed", "Mark as unreviewed")
-              : t("watchlists:items.markReviewed", "Mark as reviewed")}
+              ? t("watchlists:items.markUnreviewed", "Mark as unread")
+              : t("watchlists:items.markReviewed", "Mark as read")}
           </Button>
         </Tooltip>
         <Tooltip
@@ -365,6 +379,25 @@ export const ItemsReaderPane: React.FC<ItemsReaderPaneProps> = ({
                 <BellPlus className="h-3.5 w-3.5 shrink-0 text-text-muted" aria-hidden="true" />
                 <span>{t("watchlists:items.seedAlert", "Create alert from article")}</span>
               </button>
+              {onDeleteItem && (
+                <>
+                  <div role="separator" className="my-1 border-t border-border" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={deletingItemId === articleItem.id}
+                    data-testid="watchlists-item-delete"
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm text-danger transition-colors hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/50 disabled:cursor-not-allowed disabled:opacity-50"
+                    onClick={() => {
+                      setMoreActionsOpen(false)
+                      onDeleteItem(articleItem)
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t("watchlists:items.deleteUpdate", "Delete update")}</span>
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

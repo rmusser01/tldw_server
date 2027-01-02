@@ -611,6 +611,12 @@
   "watchlists_basics_setupContent": {
     "message": "Elige aquí una lista de seguimiento. Crear lista de seguimiento te guía por las fuentes, la programación, el formato y la entrega."
   },
+  "watchlists_basics_setupHealthTitle": {
+    "message": "Preparación y estado"
+  },
+  "watchlists_basics_setupHealthContent": {
+    "message": "Gestiona aquí las fuentes, los monitores y la actividad de las ejecuciones para que tu lista de seguimiento siga recopilando actualizaciones sin problemas."
+  },
   "watchlists_basics_feedsTitle": {
     "message": "Añadir fuentes"
   },
@@ -628,6 +634,12 @@
   },
   "watchlists_basics_articlesContent": {
     "message": "Las actualizaciones son lo que han recopilado tus monitores. Abre Actualizaciones para leerlas y clasificarlas."
+  },
+  "watchlists_basics_reportsTitle": {
+    "message": "Leer informes"
+  },
+  "watchlists_basics_reportsContent": {
+    "message": "Abre Informes para leer los informes generados, escuchar resúmenes de audio y personalizar las plantillas."
   },
   "monitoring_basics_label": {
     "message": "Conceptos básicos de Monitorización"

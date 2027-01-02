@@ -1,6 +1,6 @@
 import React from "react"
 import { Button, Checkbox } from "antd"
-import { CheckCircle2, ChevronDown, ChevronUp } from "lucide-react"
+import { Check, CheckCircle2, ChevronDown, ChevronUp, RotateCcw, Trash2 } from "lucide-react"
 import type { TFunction } from "i18next"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives"
 import type {
@@ -30,6 +30,9 @@ export interface ItemsListRowProps {
   onMarkStoryRead: (members: ScrapedItem[]) => void
   onToggleSelected: (itemId: number, checked: boolean) => void
   onOpenItem: (itemId: number) => void
+  onQuickToggleRead?: (item: ScrapedItem) => void
+  onQuickDelete?: (item: ScrapedItem) => void
+  deletingItemId?: number | null
   t: TFunction<["watchlists", "common"]>
 }
 
@@ -54,12 +57,15 @@ const ItemsListRowInner: React.FC<ItemsListRowProps> = ({
   onMarkStoryRead,
   onToggleSelected,
   onOpenItem,
+  onQuickToggleRead,
+  onQuickDelete,
+  deletingItemId,
   t
 }) => {
   const rowTitle = item.title || t("watchlists:items.untitled", "Untitled item")
   const noSummary = t("watchlists:items.noSummary", "No summary available")
   const reviewStateLabel = item.reviewed
-    ? t("watchlists:items.rowStatusReviewed", "Reviewed")
+    ? t("watchlists:items.rowStatusReviewed", "Read")
     : t("watchlists:items.rowStatusUnread", "Unread")
   const rowAriaLabel = t(
     "watchlists:accessibilityHardening.item.open",
@@ -125,7 +131,7 @@ const ItemsListRowInner: React.FC<ItemsListRowProps> = ({
       <div
         id={rowId}
         data-testid={`watchlists-item-row-${item.id}`}
-        className={`flex w-full items-start gap-3 rounded-xl border px-3 py-3 text-left transition-colors ${
+        className={`group flex w-full items-start gap-3 rounded-xl border px-3 py-3 text-left transition-colors ${
           isStoryMember ? "border-s border-s-border ps-4 " : ""
         }${
           selected
@@ -230,6 +236,50 @@ const ItemsListRowInner: React.FC<ItemsListRowProps> = ({
             </div>
           </button>
         </div>
+
+        {(onQuickToggleRead || onQuickDelete) && (
+          <div className="flex shrink-0 items-center gap-1 pt-0.5 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100 transition-opacity">
+            {onQuickToggleRead && (
+              <Button
+                size="small"
+                type="text"
+                icon={
+                  item.reviewed ? (
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  )
+                }
+                aria-label={
+                  item.reviewed
+                    ? t("watchlists:items.quickActions.markUnread", "Mark as unread: {{title}}", {
+                        title: rowTitle
+                      })
+                    : t("watchlists:items.quickActions.markRead", "Mark as read: {{title}}", {
+                        title: rowTitle
+                      })
+                }
+                onClick={() => onQuickToggleRead(item)}
+                data-testid={`watchlists-item-quick-toggle-read-${item.id}`}
+              />
+            )}
+            {onQuickDelete && (
+              <Button
+                size="small"
+                type="text"
+                danger
+                icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                loading={deletingItemId === item.id}
+                disabled={deletingItemId === item.id}
+                aria-label={t("watchlists:items.quickActions.delete", "Delete update: {{title}}", {
+                  title: rowTitle
+                })}
+                onClick={() => onQuickDelete(item)}
+                data-testid={`watchlists-item-quick-delete-${item.id}`}
+              />
+            )}
+          </div>
+        )}
       </div>
     </>
   )

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { Button, Collapse, Drawer, Form, Input, Radio, Switch } from "antd"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useAntdModal } from "@/hooks/useAntdModal"
 import { useTranslation } from "react-i18next"
@@ -81,6 +82,7 @@ import {
   normalizeLegacyBriefingContract,
   toCanonicalWatchlistJobPayload
 } from "../shared/briefing-contract"
+import { findActiveSourceUsage } from "../SourcesTab/source-usage"
 
 interface JobFormModalProps {
   open: boolean
@@ -1243,7 +1245,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
           mode: "basic",
           context: "create"
         })
-        setScope({})
+        setScope(watchlistId != null ? { all_watchlist_sources: true } : {})
         setFilters([])
         setRequireInclude(null)
         setPendingClusterIds([])
@@ -1255,7 +1257,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         applyOutputPrefsState(null, { updateBase: true, scheduled: false })
       }
     }
-  }, [open, initialValues, form, applyOutputPrefsState])
+  }, [open, initialValues, watchlistId, form, applyOutputPrefsState])
 
   useEffect(() => {
     if (!open) {
@@ -1283,6 +1285,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
 
       // Validate scope
       const hasScope =
+        Boolean(scope.all_watchlist_sources) ||
         (scope.sources?.length ?? 0) > 0 ||
         (scope.groups?.length ?? 0) > 0 ||
         (scope.tags?.length ?? 0) > 0
@@ -1600,6 +1603,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     audioBackgroundUri.trim().length > 0 ||
     audioVoiceMapText.trim().length > 0
   const hasScopeSelection =
+    Boolean(scope.all_watchlist_sources) ||
     (scope.sources?.length ?? 0) > 0 ||
     (scope.groups?.length ?? 0) > 0 ||
     (scope.tags?.length ?? 0) > 0
@@ -1789,12 +1793,29 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     4
   )
 
+  const unmonitoredActiveCount = useMemo(() => {
+    if (!isEditing || watchlistId == null || scope.all_watchlist_sources || !scope.sources?.length) {
+      return 0
+    }
+    const draftMonitor = {
+      id: initialValues?.id ?? 0,
+      name: "",
+      active: true,
+      scope,
+      watchlist_id: watchlistId
+    }
+    return scopeSources.filter(
+      (source) => source.active && findActiveSourceUsage([draftMonitor], source).length === 0
+    ).length
+  }, [initialValues?.id, isEditing, watchlistId, scope, scopeSources])
+
   const scopedPreviewCandidates = useMemo(() => {
+    if (scope.all_watchlist_sources) return previewCandidates
     const selectedSourceIds = Array.isArray(scope.sources) ? scope.sources : []
     if (selectedSourceIds.length === 0) return previewCandidates
     const allowedSourceIds = new Set(selectedSourceIds)
     return previewCandidates.filter((item) => allowedSourceIds.has(item.source_id))
-  }, [previewCandidates, scope.sources])
+  }, [previewCandidates, scope.all_watchlist_sources, scope.sources])
 
   const effectiveRequireInclude =
     requireInclude !== null ? requireInclude : inheritedRequireInclude
@@ -1857,7 +1878,31 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
           <span className="text-danger ml-1">*</span>
         </span>
       ),
-      children: <ScopeSelector value={scope} onChange={setScope} watchlistId={watchlistId} />,
+      children: (
+        <div className="space-y-2">
+          {unmonitoredActiveCount > 0 && (
+            <Alert
+              variant="info"
+              data-testid="job-form-unmonitored-feeds-banner"
+              action={{
+                label: t(
+                  "watchlists:jobs.form.switchToAllWatchlistFeeds",
+                  "Switch to all feeds in this Watchlist"
+                ),
+                onClick: () => setScope({ all_watchlist_sources: true }),
+                "data-testid": "job-form-switch-to-all-feeds"
+              }}
+            >
+              {t(
+                "watchlists:jobs.form.unmonitoredFeedsNotice",
+                "{{count}} active feed(s) in this Watchlist are not included in this monitor.",
+                { count: unmonitoredActiveCount }
+              )}
+            </Alert>
+          )}
+          <ScopeSelector value={scope} onChange={setScope} watchlistId={watchlistId} />
+        </div>
+      ),
       forceRender: true
     },
     {
