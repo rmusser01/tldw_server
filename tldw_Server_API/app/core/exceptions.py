@@ -1056,7 +1056,9 @@ class ChatConfigurationError(ChatAPIError):
         error_code: str = "provider_configuration_invalid",
     ) -> None:
         self.error_code = error_code if error_code in self._ERROR_CODES else "provider_configuration_invalid"
-        super().__init__(message, status_code=500, provider=provider)
+        # An unreachable model catalog can recover without a configuration change.
+        status_code = 503 if self.error_code == "provider_model_inventory_unavailable" else 500
+        super().__init__(message, status_code=status_code, provider=provider)
 
 
 class ChatBadRequestError(ChatAPIError):

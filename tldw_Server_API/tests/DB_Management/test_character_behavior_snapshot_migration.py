@@ -1307,12 +1307,16 @@ class _PostgresStoreBackend:
                 (str(values[0]), int(values[1]), bytes(values[2]), str(values[3]))
             )
             return self._result(rowcount=1)
-        if normalized.startswith("select m.content, mm.extra_json from messages m join message_metadata"):
-            message = self.messages.get(str(values[0]))
-            extra_json = self.metadata.get(str(values[0]), {}).get("extra_json")
-            if message is None or message["sender"] != "assistant" or extra_json is None:
+        if normalized == (
+            "select m.content, mm.extra_json from messages m join message_metadata mm "
+            "on mm.message_id = m.id where m.id = %s and m.sender = 'assistant' and mm.extra_json is not null"
+        ):
+            message_id = str(values[0])
+            message = self.messages.get(message_id)
+            extra = self.metadata.get(message_id, {}).get("extra_json")
+            if not message or message["sender"] != "assistant" or extra is None:
                 return self._result()
-            return self._result([{"content": message["content"], "extra_json": extra_json}], rowcount=1)
+            return self._result([{"content": message["content"], "extra_json": extra}], rowcount=1)
         if "left join message_metadata" in normalized:
             message_id = str(values[0])
             message = self.messages.get(message_id)
@@ -1458,6 +1462,7 @@ def test_postgres_settings_upsert_locks_conversation_before_replacing_json() -> 
     assert statements[0] == "savepoint chacha_compound_write"
     assert statements[1].startswith("select id from conversations")
     assert statements[1].endswith("for update")
+    assert statements[2].startswith("insert into conversation_settings")
     assert statements[-1] == "release savepoint chacha_compound_write"
     assert backend.settings_version == 2
 
