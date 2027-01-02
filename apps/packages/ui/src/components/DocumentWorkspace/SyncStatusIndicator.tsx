@@ -24,6 +24,7 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
 }) => {
   const { t } = useTranslation(["option", "common"])
   const syncStatus = useDocumentWorkspaceStore((s) => s.annotationSyncStatus)
+  const syncNotice = useDocumentWorkspaceStore((s) => s.annotationSyncNotice)
   const pendingCount = useDocumentWorkspaceStore((s) => s.pendingAnnotations.length)
 
   // Track previous status to detect recovery from error
@@ -69,11 +70,15 @@ export const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
           icon: <CloudOff className="h-4 w-4" />,
           color: "text-danger",
           bgColor: "bg-danger/10",
-          tooltip: t(
-            "option:documentWorkspace.syncStatus.error",
-            "Failed to save highlights. Click to retry."
-          ),
-          ariaLabel: t("option:documentWorkspace.syncStatus.error", "Save failed")
+          tooltip:
+            syncNotice ||
+            t(
+              "option:documentWorkspace.syncStatus.error",
+              "Failed to save highlights. Click to retry."
+            ),
+          ariaLabel:
+            syncNotice ||
+            t("option:documentWorkspace.syncStatus.error", "Save failed")
         }
     }
   }

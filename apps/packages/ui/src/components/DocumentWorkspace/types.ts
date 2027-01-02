@@ -238,6 +238,7 @@ export interface DocumentWorkspaceState {
   annotations: Annotation[]
   pendingAnnotations: Annotation[]
   annotationSyncStatus: AnnotationSyncStatus
+  annotationSyncNotice: string | null
 
   // Server health (document workspace tables)
   annotationsHealth: WorkspaceHealthStatus
@@ -307,6 +308,7 @@ export interface DocumentWorkspaceActions {
   removeAnnotation: (id: string) => void
   setAnnotations: (annotations: Annotation[], mediaId?: number) => void
   acknowledgeAnnotations: (submitted: Annotation[], saved: Annotation[], idMapping?: Record<string, string>) => void
+  dropPendingAnnotations: (submitted: Annotation[], notice?: string | null) => void
   setAnnotationSyncStatus: (status: AnnotationSyncStatus) => void
   setAnnotationsHealth: (status: WorkspaceHealthStatus) => void
   setProgressHealth: (status: WorkspaceHealthStatus) => void
@@ -364,6 +366,7 @@ export const DEFAULT_DOCUMENT_WORKSPACE_STATE: DocumentWorkspaceState = {
   annotations: [],
   pendingAnnotations: [],
   annotationSyncStatus: "synced",
+  annotationSyncNotice: null,
   annotationsHealth: "unknown",
   progressHealth: "unknown"
 }

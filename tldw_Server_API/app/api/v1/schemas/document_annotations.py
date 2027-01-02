@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Self
+from typing import Annotated, Self
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -146,9 +146,13 @@ class AnnotationSyncRequest(BaseModel):
     annotations: list[AnnotationCreate] = Field(
         ..., description="List of annotations to sync"
     )
-    client_ids: list[str] | None = Field(
+    client_ids: list[Annotated[str, Field(min_length=1, max_length=128)]] | None = Field(
         None,
-        description="Optional client-generated IDs to match with server IDs in response",
+        description=(
+            "Optional client-generated idempotency keys (1-128 chars each, unique per batch "
+            "and sized for the Postgres unique index) that deduplicate retried/replayed "
+            "annotation syncs and map each client ID to its persisted server ID in id_mapping."
+        ),
     )
 
 

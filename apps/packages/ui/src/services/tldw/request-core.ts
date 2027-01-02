@@ -654,6 +654,38 @@ const applyTldwAuthHeaders = (
   return null
 }
 
+export type TldwUnloadRequestPlan = {
+  url: string
+  headers: Record<string, string>
+  authSource?: string
+}
+
+/**
+ * Resolves the target URL and headers (auth, CSRF, content type) a request
+ * would be sent with from one plan, without sending it, or null when
+ * credentials are unavailable. For page-unload senders: beforeunload cannot
+ * await the async runtime config, so they prepare URL + headers ahead of time.
+ */
+export const resolveTldwUnloadPlan = async (
+  payload: TldwRequestPayload,
+  runtime: TldwRequestRuntime,
+): Promise<TldwUnloadRequestPlan | null> => {
+  const planResult = await resolveTldwRequestPlan(payload, runtime)
+  if (planResult.ok !== true) return null
+  const { plan } = planResult
+  const runtimeApiKey =
+    runtime.useRuntimeAuthOverride === false
+      ? ""
+      : String(getRuntimeSingleUserApiKeyOverride() || "").trim()
+  const authFailure = applyTldwAuthHeaders(plan.headers, { ...plan, runtimeApiKey }, runtime)
+  if (authFailure) return null
+  return {
+    url: plan.url,
+    headers: plan.headers,
+    authSource: plan.cfg?.authSource,
+  }
+}
+
 /**
  * Resolves the headers (auth, CSRF, content type) a request would be sent
  * with, without sending it, or null when credentials are unavailable. For
@@ -664,15 +696,8 @@ export const resolveTldwRequestHeaders = async (
   payload: TldwRequestPayload,
   runtime: TldwRequestRuntime,
 ): Promise<Record<string, string> | null> => {
-  const planResult = await resolveTldwRequestPlan(payload, runtime)
-  if (planResult.ok !== true) return null
-  const { plan } = planResult
-  const runtimeApiKey =
-    runtime.useRuntimeAuthOverride === false
-      ? ""
-      : String(getRuntimeSingleUserApiKeyOverride() || "").trim()
-  const authFailure = applyTldwAuthHeaders(plan.headers, { ...plan, runtimeApiKey }, runtime)
-  return authFailure ? null : plan.headers
+  const plan = await resolveTldwUnloadPlan(payload, runtime)
+  return plan ? plan.headers : null
 }
 
 export const tldwRequestRaw = async (

@@ -30,6 +30,8 @@ vi.mock("@/services/splash-events", () => ({
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
+    clearManualSingleUserCredentials: vi.fn(),
+    clearCookieSingleUserSession: vi.fn(),
     initialize: (...args: unknown[]) => mocks.initialize(...args),
     getConfig: (...args: unknown[]) => mocks.getConfig(...args),
     updateConfig: (...args: unknown[]) => mocks.updateConfig(...args),
@@ -99,6 +101,38 @@ describe("TldwAuthService session identity", () => {
       { token: "t" },
       { token: "t" }
     ])
+  })
+
+  it.each([true, false])("limits unmounted annotation cleanup to a verified outgoing scope (%s)", async (verified) => {
+    const { buildMediaNavigationScopeKey } = await import("@/utils/media-navigation-scope")
+    const { pendingAnnotationsStorageKey } = await import("@/services/tldw/pending-document-annotations")
+    const key = (userId: number, media: number, serverUrl = "http://localhost:8000") =>
+      pendingAnnotationsStorageKey(buildMediaNavigationScopeKey({ serverUrl, userId }), media)
+    const mine = [key(1, 42), key(1, 55)]
+    const others = [key(11, 42), key(1, 42, "https://other.example"), key(1, 42) + ":other"]
+    for (const name of [...mine, ...others]) localStorage.setItem(name, "draft")
+    const auth = await makeAuth()
+    const identity = vi.spyOn(auth, "getCurrentUser")
+    if (verified) identity.mockResolvedValue({ id: 1, username: "reader", is_active: true })
+    else identity.mockRejectedValue(new Error("Unavailable"))
+    await auth.logout()
+    for (const name of others) expect(localStorage.getItem(name)).toBe("draft")
+    for (const name of mine) expect(localStorage.getItem(name)).toBe(verified ? null : "draft")
+  })
+
+  it.each(["manual", "cookie-session"])("clears only the verified single-user namespace for %s", async authSource => {
+    const { buildMediaNavigationScopeKey } = await import("@/utils/media-navigation-scope")
+    const { pendingAnnotationsStorageKey } = await import("@/services/tldw/pending-document-annotations")
+    const config = { serverUrl: "http://localhost:8000", authMode: "single-user", authSource }
+    mocks.getConfig.mockResolvedValue(config)
+    const mine = pendingAnnotationsStorageKey(buildMediaNavigationScopeKey(config), 42)
+    const other = pendingAnnotationsStorageKey(buildMediaNavigationScopeKey({ ...config, userId: 1 }), 42)
+    localStorage.setItem(mine, "mine")
+    localStorage.setItem(other, "other")
+    mocks.bgRequest.mockResolvedValueOnce({ id: 1, username: "reader", is_active: true })
+    await (await makeAuth()).logout()
+    expect(localStorage.getItem(mine)).toBeNull()
+    expect(localStorage.getItem(other)).toBe("other")
   })
 
   it("clears the replaced-session notice after a successful login", async () => {
