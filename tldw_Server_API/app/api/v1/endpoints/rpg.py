@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.security import HTTPAuthorizationCredentials
+from starlette.concurrency import run_in_threadpool
 
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
 import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _DB_Deps
@@ -23,7 +24,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_request_user,
     rbac_rate_limit,
 )
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner, get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.rpg_schemas import (
@@ -34,13 +35,18 @@ from tldw_Server_API.app.api.v1.schemas.rpg_schemas import (
     RPGCampaignListResponse,
     RPGCampaignResponse,
     RPGCampaignUpdateRequest,
+    RPGChatProposalRequest,
     RPGContextBuildRequest,
     RPGContextResponse,
     RPGEventResponse,
     RPGEventsListResponse,
+    RPGPartyGrant,
+    RPGPlayerAction,
+    RPGPlayerMove,
     RPGProposalApplyRequest,
     RPGProposalListResponse,
     RPGProposalRejectRequest,
+    RPGRecapDraft,
     RPGRecordEventsRequest,
     RPGRecordEventsResponse,
     RPGRulesLookupRequest,
@@ -62,6 +68,8 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGNotFoundError, RPGValidationError
+from tldw_Server_API.app.core.RPG.mechanics import CheckRequest, RollRequest, RollResponse
+from tldw_Server_API.app.core.RPG.party import PartyService
 from tldw_Server_API.app.core.RPG.rules.answering import ChatRulesAnswerGenerator, RulesAnswerOptions
 from tldw_Server_API.app.core.RPG.rules.lookup import RulesLookupService
 from tldw_Server_API.app.core.RPG.rules.retrieval import RulesRetrievalAdapter
@@ -177,13 +185,14 @@ def _rules_service(
             close()
 
 
-def _map_error(exc: Exception) -> HTTPException:
+def _map_error(exc: Exception, *, shared: bool = False) -> HTTPException:
     """Map domain exceptions to stable RPG HTTP errors."""
 
     if isinstance(exc, HTTPException):  # e.g. a moderation refusal (400): already the route's answer
         return exc
     if isinstance(exc, RPGNotFoundError):
-        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+        detail = "shared_session_unavailable" if shared else str(exc)
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
     if isinstance(exc, RPGConflictError):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, (RPGValidationError, ValueError)):
@@ -274,7 +283,9 @@ def create_session(
     """Create an RPG session under a campaign."""
 
     try:
+        source = request.continue_from
         session = service.create_session(
+            continue_from=(source.session_id, source.expected_snapshot_version) if source else None,
             campaign_id=campaign_id,
             title=request.title,
             adapter_key=request.adapter_key,
@@ -550,7 +561,7 @@ def list_campaigns(
     try:
         campaigns, total = service.list_campaigns(status=status_filter, limit=limit, offset=offset)
         return RPGCampaignListResponse(
-            items=[RPGCampaignListItem.model_validate(asdict(campaign)) for campaign in campaigns],
+            items=[RPGCampaignListItem.model_validate({**asdict(campaign), "custom_rules": campaign.settings.get("custom_rules")}) for campaign in campaigns],
             total_count=total,
             limit=limit,
             offset=offset,
@@ -572,7 +583,7 @@ def get_campaign(
 
     try:
         campaign, session_count = service.get_campaign_detail(campaign_id)
-        return RPGCampaignDetail.model_validate({**asdict(campaign), "session_count": session_count})
+        return RPGCampaignDetail.model_validate({**asdict(campaign), "custom_rules": campaign.settings.get("custom_rules"), "session_count": session_count})
     except Exception as exc:
         raise _map_error(exc) from exc
 
@@ -647,7 +658,8 @@ def get_session(
     try:
         session, pending_proposal_count = service.get_session_detail(session_id)
         return RPGSessionDetail.model_validate(
-            {**asdict(session), "pending_proposal_count": pending_proposal_count}
+            {**asdict(session), "pending_proposal_count": pending_proposal_count,
+             "custom_rules": service.get_snapshot(session_id, 0).snapshot.custom_rules}
         )
     except Exception as exc:
         raise _map_error(exc) from exc
@@ -756,12 +768,14 @@ def update_campaign(
             campaign_id,
             title=request.title,
             description=request.description,
+            change_rules="custom_rules" in request.model_fields_set,
+            custom_rules=request.custom_rules.model_dump() if request.custom_rules else None,
             status=request.status,
             expected_version=request.expected_version,
             idempotency_key=idempotency_key,
         )
         detail, session_count = service.get_campaign_detail(campaign_id)
-        return RPGCampaignDetail.model_validate({**asdict(detail), "session_count": session_count})
+        return RPGCampaignDetail.model_validate({**asdict(detail), "custom_rules": detail.settings.get("custom_rules"), "session_count": session_count})
     except Exception as exc:
         raise _map_error(exc) from exc
 
@@ -782,6 +796,8 @@ def update_session(
     try:
         service.update_session(
             session_id,
+            linked_chat_id=request.linked_chat_id,
+            change_chat="linked_chat_id" in request.model_fields_set,
             title=request.title,
             status=request.status,
             expected_version=request.expected_version,
@@ -789,7 +805,8 @@ def update_session(
         )
         session, pending_proposal_count = service.get_session_detail(session_id)
         return RPGSessionDetail.model_validate(
-            {**asdict(session), "pending_proposal_count": pending_proposal_count}
+            {**asdict(session), "pending_proposal_count": pending_proposal_count,
+             "custom_rules": service.get_snapshot(session_id, 0).snapshot.custom_rules}
         )
     except Exception as exc:
         raise _map_error(exc) from exc
@@ -822,7 +839,8 @@ def replace_authority_settings(
         )
         session, pending_proposal_count = service.get_session_detail(session_id)
         return RPGSessionDetail.model_validate(
-            {**asdict(session), "pending_proposal_count": pending_proposal_count}
+            {**asdict(session), "pending_proposal_count": pending_proposal_count,
+             "custom_rules": service.get_snapshot(session_id, 0).snapshot.custom_rules}
         )
     except Exception as exc:
         raise _map_error(exc) from exc
@@ -851,3 +869,176 @@ def rebuild_snapshot(
         )
     except Exception as exc:
         raise _map_error(exc) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/chat/proposals",
+    response_model=RPGRecordEventsResponse,
+    dependencies=_write_dependencies(RPG_SESSIONS_MANAGE, "chat.conversations.messages"),
+)
+def propose_chat_events(
+    session_id: int,
+    request: RPGChatProposalRequest,
+    idempotency_key: str = Header(alias="Idempotency-Key"),
+    service: RPGService = Depends(_service),
+) -> RPGRecordEventsResponse:
+    """Submit an explicit interpretation of a saved character reply for review."""
+    try:
+        result = service.record_events(
+            session_id=session_id,
+            events=[event.model_dump() for event in request.events],
+            source_type="model",
+            expected_last_event_sequence=request.expected_last_event_sequence,
+            idempotency_key=idempotency_key,
+            chat_reply=(request.chat_id, request.assistant_message_id),
+        )
+        return RPGRecordEventsResponse(committed_events=[], proposal=_proposal_payload(result.proposal))
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/rolls",
+    response_model=RollResponse,
+    dependencies=_write_dependencies(RPG_SESSIONS_MANAGE),
+)
+def resolve_rolls(
+    session_id: int,
+    request: RollRequest,
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=256),
+    service: RPGService = Depends(_service),
+) -> RollResponse:
+    """Resolve and persist session rolls with a durable retry receipt."""
+    try:
+        return RollResponse(**service.resolve_roll(session_id, request, "user", idempotency_key))
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/checks",
+    response_model=RollResponse,
+    dependencies=_write_dependencies(RPG_SESSIONS_MANAGE),
+)
+def resolve_checks(
+    session_id: int,
+    request: CheckRequest,
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=256),
+    service: RPGService = Depends(_service),
+) -> RollResponse:
+    """Resolve and persist session checks with a durable retry receipt."""
+    try:
+        return RollResponse(**service.resolve_roll(session_id, request, "user", idempotency_key))
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+@router.get(
+    "/sessions/{session_id}/recap",
+    response_model=RPGRecapDraft,
+    dependencies=_read_dependencies(RPG_SESSIONS_READ),
+)
+def draft_recap(
+    session_id: int, start: int = Query(ge=1), end: int = Query(ge=1),
+    service: RPGService = Depends(_service),
+) -> RPGRecapDraft:
+    """Draft a recap without modifying the session."""
+    try:
+        return RPGRecapDraft(**service.draft_recap(session_id, start, end))
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+async def _party_account(user_id: int) -> None:
+    """Require an active local account before resolving an owner DB or granting access."""
+    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+
+    if not 0 < user_id <= 2**63 - 1:
+        raise HTTPException(404, "shared_session_unavailable")
+    repo = await AuthnzUsersRepo.from_pool()
+    user = await repo.get_user_by_id(user_id)
+    if not user or not user.get("is_active") or user.get("security_locked_at"):
+        raise HTTPException(404, "shared_session_unavailable")
+
+
+async def _shared_party(owner_id: int, current_user: User = Depends(get_request_user)) -> PartyService:
+    """Resolve an authenticated guest's target only on dedicated shared routes."""
+    if owner_id == _owner_user_id(current_user):
+        raise HTTPException(404, "shared_session_unavailable")
+    await _party_account(owner_id)
+    db = await get_chacha_db_for_owner(owner_id)
+    repo = RPGRepository(db)
+    if not await run_in_threadpool(repo._schema_present):
+        raise HTTPException(404, "shared_session_unavailable")
+    return PartyService(RPGService(repo=repo, owner_user_id=owner_id))
+
+
+@router.get("/sessions/{session_id}/party", dependencies=_read_dependencies(RPG_CAMPAIGNS_READ, RPG_SESSIONS_READ))
+def party_roster(session_id: int, service: RPGService = Depends(_service)) -> dict[str, Any]:
+    """List this session's direct grants for the owner."""
+    try:
+        return PartyService(service).roster(session_id)
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+@router.post("/sessions/{session_id}/party", dependencies=_write_dependencies(RPG_CAMPAIGNS_MANAGE, RPG_SESSIONS_MANAGE))
+async def grant_party(
+    session_id: int, request: RPGPartyGrant, idempotency_key: str = Header(alias="Idempotency-Key", max_length=200),
+    service: RPGService = Depends(_service),
+) -> dict[str, Any]:
+    """Grant character rights, invite a spectator or revoke an account."""
+    if request.role != "revoke":
+        await _party_account(request.user_id)
+    try:
+        roster: dict[str, Any] = await run_in_threadpool(
+            PartyService(service).grant,
+            session_id,
+            request.user_id,
+            request.role,
+            request.actor_ids,
+            request.expected_version,
+            idempotency_key,
+        )
+        return roster
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+@router.get("/shared/{owner_id}/sessions/{session_id}", dependencies=_read_dependencies(RPG_SESSIONS_READ))
+def read_shared_party(
+    session_id: int, party: PartyService = Depends(_shared_party), current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    """Return only the shared play fields for this authenticated participant."""
+    try:
+        return party.view(session_id, _owner_user_id(current_user))
+    except Exception as exc:
+        raise _map_error(exc, shared=True) from exc
+
+
+@router.post("/shared/{owner_id}/sessions/{session_id}/actions", dependencies=_write_dependencies(RPG_SESSIONS_MANAGE))
+def post_player_action(
+    session_id: int, request: RPGPlayerAction, party: PartyService = Depends(_shared_party),
+    current_user: User = Depends(get_request_user),
+    idempotency_key: str = Header(alias="Idempotency-Key", max_length=200),
+) -> dict[str, Any]:
+    """Post a public action under the authenticated player's identity."""
+    try:
+        return party.action(session_id, _owner_user_id(current_user), request.actor_id, request.text,
+                            request.expected_last_event_sequence, idempotency_key)
+    except Exception as exc:
+        raise _map_error(exc, shared=True) from exc
+
+
+@router.post("/shared/{owner_id}/sessions/{session_id}/moves", dependencies=_write_dependencies(RPG_SESSIONS_MANAGE))
+def move_player_token(
+    session_id: int, request: RPGPlayerMove, party: PartyService = Depends(_shared_party),
+    current_user: User = Depends(get_request_user),
+    idempotency_key: str = Header(alias="Idempotency-Key", max_length=200),
+) -> dict[str, Any]:
+    """Move a visible token controlled by the authenticated player."""
+    try:
+        return party.move(session_id, _owner_user_id(current_user), request.board_id, request.actor_id,
+                          request.x, request.y, request.expected_last_event_sequence, idempotency_key)
+    except Exception as exc:
+        raise _map_error(exc, shared=True) from exc

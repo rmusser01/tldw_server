@@ -39,6 +39,7 @@ const MODEL_METADATA_REQUEST_TIMEOUT_FLOOR_MS = 60000
 // mid-response and surfaces as a spurious "Network error". Default these paths
 // to a generation-appropriate timeout instead (still overridable via config).
 const GENERATION_REQUEST_TIMEOUT_DEFAULT_MS = 120000
+const GENERAL_REQUEST_TIMEOUT_DEFAULT_MS = 10000
 
 export const resolveRequestTimeout = (
   cfg: RequestTimeoutConfig,
@@ -47,11 +48,15 @@ export const resolveRequestTimeout = (
 ): number => {
   if (override && override > 0) return override
   const p = path
-  if (p.includes("/api/v1/chat/completions")) {
+  const savedTurn = /\/api\/v1\/chats\/[^/]+\/complete-v2\/?$/.test(p.split(/[?#]/, 1)[0])
+  if (savedTurn || p.includes("/api/v1/chat/completions")) {
+    // A saved default browser profile can contain the ordinary 10 s deadline.
+    // Keep explicit chat and custom general deadlines for character turns.
+    const general = Number(cfg?.requestTimeoutMs)
     return Number(cfg?.chatRequestTimeoutMs) > 0
       ? Number(cfg?.chatRequestTimeoutMs)
-      : Number(cfg?.requestTimeoutMs) > 0
-        ? Number(cfg?.requestTimeoutMs)
+      : general > 0 && !(savedTurn && general === GENERAL_REQUEST_TIMEOUT_DEFAULT_MS)
+        ? general
         : GENERATION_REQUEST_TIMEOUT_DEFAULT_MS
   }
   if (p.includes("/api/v1/rag/")) {
@@ -92,5 +97,5 @@ export const resolveRequestTimeout = (
   }
   return Number(cfg?.requestTimeoutMs) > 0
     ? Number(cfg?.requestTimeoutMs)
-    : 10000
+    : GENERAL_REQUEST_TIMEOUT_DEFAULT_MS
 }

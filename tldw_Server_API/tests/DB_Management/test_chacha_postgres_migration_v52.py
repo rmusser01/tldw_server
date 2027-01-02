@@ -99,6 +99,9 @@ def test_postgres_initializer_routes_historical_v52_through_v53_script(
     db._uses_shared_content_backend = False
     db._backend_refresh_suspended = False
     db._local = SimpleNamespace()
+    # This routing double models only the historical transition, before
+    # the v99 predecessor catalog checks exercised by real installations.
+    monkeypatch.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 53)
     # Isolate routing from session-lock ownership, exercised with real PostgreSQL
     # in test_chacha_postgres_schema_lock.
     migration_transaction = _FakeTransaction(object())

@@ -37,12 +37,19 @@ async def test_swagger_serves_local_assets_and_oauth_redirect(root_path: str) ->
 def lifespan_context(monkeypatch: pytest.MonkeyPatch, fresh_services):
     from tldw_Server_API.app import main
     from tldw_Server_API.app.services import lifespan_shutdown_sequence, lifespan_startup_sequence
+    from tldw_Server_API.app.services.startup_rollback import on_startup_failure
 
     handles = SimpleNamespace(db_pool=object(), session_manager=object(), heavy_startup_handles=object())
+    handles.release_pool = AsyncMock()
+
+    async def acquire_pool(**_kwargs):
+        on_startup_failure(handles.release_pool, handles.db_pool)
+        return handles
+
     monkeypatch.setattr(fresh_services, "db_pool", handles.db_pool)
     monkeypatch.setattr(fresh_services, "session_manager", handles.session_manager)
     shutdown = AsyncMock()
-    monkeypatch.setattr(lifespan_startup_sequence, "run_lifespan_startup_sequence", AsyncMock(return_value=handles))
+    monkeypatch.setattr(lifespan_startup_sequence, "run_lifespan_startup_sequence", acquire_pool)
     monkeypatch.setattr(lifespan_shutdown_sequence, "run_lifespan_shutdown_sequence", shutdown)
     monkeypatch.setattr(main, "_run_startup_config_validation", lambda: None)
     return main, shutdown, handles
@@ -52,7 +59,7 @@ def lifespan_context(monkeypatch: pytest.MonkeyPatch, fresh_services):
 @pytest.mark.unit
 @pytest.mark.parametrize("cached", [False, True])
 async def test_startup_openapi_cache_precedes_http_and_keeps_the_loop_responsive(lifespan_context, monkeypatch, cached):
-    main, shutdown, _handles = lifespan_context
+    main, shutdown, handles = lifespan_context
     app = FastAPI()
     original = app.openapi
     loop = asyncio.get_running_loop()
@@ -88,6 +95,7 @@ async def test_startup_openapi_cache_precedes_http_and_keeps_the_loop_responsive
     finally:
         release.set()
     shutdown.assert_awaited_once()
+    handles.release_pool.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -105,8 +113,8 @@ async def test_startup_openapi_failure_aborts_startup_and_tears_down_resources(l
         async with main.lifespan(app):
             pytest.fail("Startup admitted requests without the required schema cache")
     assert caught.value is error  # nosec B101 -- Preserve the original generation error.
-    shutdown.assert_awaited_once()
-    assert shutdown.call_args.kwargs["db_pool"] is handles.db_pool  # nosec B101 -- The same admitted resources reach teardown.
+    handles.release_pool.assert_awaited_once_with(handles.db_pool)
+    shutdown.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -118,7 +126,7 @@ async def test_startup_openapi_cancellation_drains_build_before_teardown(
     cancellations,
     builder_error,
 ):
-    main, shutdown, _handles = lifespan_context
+    main, shutdown, handles = lifespan_context
     app = FastAPI()
     loop = asyncio.get_running_loop()
     started = asyncio.Event()
@@ -138,10 +146,10 @@ async def test_startup_openapi_cancellation_drains_build_before_teardown(
         finally:
             finished.set()
 
-    async def cleanup(**_kwargs):
+    async def cleanup(_pool):
         cleanup_finished_states.append(finished.is_set())
 
-    shutdown.side_effect = cleanup
+    handles.release_pool.side_effect = cleanup
     monkeypatch.setattr(app, "openapi", build)
 
     async def serve():
@@ -161,6 +169,8 @@ async def test_startup_openapi_cancellation_drains_build_before_teardown(
             await task
         assert finished.is_set()  # nosec B101 -- No builder remains after lifespan returns.
         assert cleanup_finished_states == [True]  # nosec B101 -- Exactly one teardown follows builder completion.
+        handles.release_pool.assert_awaited_once_with(handles.db_pool)
+        shutdown.assert_not_awaited()
     finally:
         release.set()
         if not task.done():

@@ -721,3 +721,27 @@ def test_service_rebuild_matches_incremental_snapshot():
     assert rebuilt.snapshot.snapshot_json == asdict(incremental.snapshot)  # nosec B101
     assert rebuilt.snapshot.snapshot_version == incremental.snapshot_version + 1  # nosec B101
     assert rebuilt.replayed is False  # nosec B101
+
+
+def test_roll_and_check_once_per_intent() -> None:
+    """Retry against a later cursor must return the same roll without consuming fresh randomness."""
+    from tldw_Server_API.app.core.RPG.dice import DiceRoller
+    from tldw_Server_API.app.core.RPG.mechanics import CheckRequest, RollRequest
+
+    service = _service()
+    campaign = service.create_campaign("Table", None, "pf2e", "dice-c")
+    session = service.create_session(campaign.id, "Party", "pf2e", "dice-s")
+    roller = DiceRoller(injected_values=[3, 5, 14])
+    command = RollRequest(expression="2d6+3", expected_last_event_sequence=0)
+    first = service.resolve_roll(session.id, command, "user", "roll-one", roller=roller)
+    assert first["result"]["total"] == 11
+    assert service.resolve_roll(session.id, command, "user", "roll-one", roller=roller) == first
+    with pytest.raises(RPGConflictError):
+        service.resolve_roll(session.id, command.model_copy(update={"expression": "1d4"}), "user", "roll-one")
+    with pytest.raises(RPGConflictError):
+        service.resolve_roll(session.id, command, "user", "stale-key", roller=roller)
+    check = CheckRequest(check_label="Balance", dc=15, modifier=2, expected_last_event_sequence=1)
+    second = service.resolve_roll(session.id, check, "user", "roll-check", roller=roller)
+    assert second["result"]["success"] and second["result"]["margin"] == 1
+    assert second["result"]["roll"]["values"] == [14]
+    assert len(service.get_snapshot(session.id).snapshot.rolls) == 2

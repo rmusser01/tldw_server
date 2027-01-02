@@ -2228,7 +2228,8 @@ async def test_tts_worker_returns_cleanly_when_sdk_stops_before_stop_event(
         def __init__(self, _manager, _config):
             return None
 
-        async def run(self, *, handler, job_type=None, legacy_queue=None):
+        async def run(self, *, handler, job_type=None, legacy_queue=None, offload_acquire=False):
+            assert offload_acquire  # nosec B101 -- Keep the database poll off the event loop.
             assert legacy_queue == "default"
             assert handler is tts_jobs_worker._handle_tts_job
             assert job_type == tts_jobs_worker.TTS_JOB_TYPE

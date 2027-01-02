@@ -85,7 +85,9 @@ def _positive_id(value: Any) -> int:
     return value
 
 
-def _saved_lore(books: list[dict[str, Any]], history: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], Any]:
+def _saved_lore(
+    books: list[dict[str, Any]], history: list[dict[str, Any]], scan_history: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], Any]:
     loaded: list[dict[str, Any]] = []
     entries_by_book: dict[int, list[WorldBookEntry]] = {}
     for book in books:
@@ -143,7 +145,7 @@ def _saved_lore(books: list[dict[str, Any]], history: list[dict[str, Any]]) -> t
         entries_by_book[book_id] = entries
     # The v1 budget estimator is fixed, independent of deployment tokenizer settings.
     result, _ = process_loaded_world_book_context(
-        build_recent_world_book_scan_text(history),
+        build_recent_world_book_scan_text(scan_history),
         loaded,
         entries_by_book,
         count_tokens=lambda text: (len(text.encode("utf-8")) + 3) // 4,
@@ -371,6 +373,14 @@ def _build_saved_messages(
     attached = participant.get("world_books", [])
     if not isinstance(books, list) or not isinstance(attached, list):
         _unsupported()
+    scan_history = messages
+    if state.get("rpg_state") and user_turn:
+        from tldw_Server_API.app.core.RPG.context import SessionContextBuilder
+        from tldw_Server_API.app.core.RPG.gm_prompt import attach_game_context
+
+        adapter, title, snapshot_state = state["rpg_state"]
+        game_context = SessionContextBuilder(6000).build(adapter, title, snapshot_state, [], query=user_turn[:500]).text
+        scan_history = attach_game_context(messages, game_context)
     pre_lore_messages = tuple(messages)
     messages, lore = _saved_lore(
         [
@@ -378,6 +388,7 @@ def _build_saved_messages(
             *(book for book in attached if _flag(book.get("attachment_enabled", True))),
         ],
         messages,
+        scan_history,
     )
     return {
         "card": card,
@@ -412,6 +423,10 @@ def build_roleplay_resume_messages(
         raise RoleplayResumeConflictError("resume_context_too_large")
     provider = state["effective_completion"]["provider"]
     arguments = {**context.pop("sampling_arguments"), "messages_payload": messages}
+    if provider == "llama.cpp" and state.get("rpg_state"):
+        # A textual /no_think can still generate hundreds of hidden tokens.
+        # Only an explicitly requested game turn selects the direct template.
+        arguments["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
     if provider == "anthropic" and any(
         (message.get("role") == "tool" and not isinstance(message.get("content"), str))
         or any(
@@ -480,5 +495,20 @@ def prepare_roleplay_resume(
         return prepared
     state = prepared.pop("state")
     history = prepared.pop("history")
+    if (session_id := prepared.get("rpg_session_id")) is not None:
+        from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+        from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
+        from tldw_Server_API.app.core.RPG.errors import RPGNotFoundError
+        from tldw_Server_API.app.core.RPG.service import RPGService
+
+        service = RPGService(repo=RPGRepository.initialized(db), owner_user_id=int(owner_client_id))
+        try:
+            session = service.repo.get_session(service.owner_user_id, session_id)
+            if session.linked_chat_id != conversation_id:
+                raise NotFoundError("Linked session not found.")
+            snapshot = service.get_snapshot(session_id, session.current_snapshot_version)
+        except RPGNotFoundError as exc:
+            raise NotFoundError("Linked session not found.") from exc
+        state["rpg_state"] = (session.adapter_key, session.title, snapshot.snapshot)
     context, messages = format_roleplay_resume_messages(state, history)
     return {**prepared, "messages": messages, "context": context}

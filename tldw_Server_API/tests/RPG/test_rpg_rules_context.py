@@ -1,4 +1,8 @@
+from dataclasses import replace
+
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
@@ -359,3 +363,58 @@ async def test_lookup_does_not_call_retriever_when_query_is_blank():
         )
 
     assert retriever.calls == []  # nosec B101
+
+
+def test_campaign_context_prioritizes_matching_records_within_budget() -> None:
+    """A late matching item outranks unrelated records when only a few fit."""
+    snapshot = RPGSnapshotState(
+        actors={str(i): {"name": f"Unrelated {i}", "bio": "x" * 700} for i in range(25)},
+        quests={"q": {"title": "Return the amber seal", "status": "open"}},
+        inventory={"seal": {"name": "Amber seal", "count": 1}},
+        clocks={"t": {"name": "Rising tide", "ticks": 3}},
+        locations={"dock": {"name": "Mirror Port"}},
+        factions={"f": {"name": "Glass Guild"}},
+        resources={"food": {"rations": 6}},
+    )
+    builder = SessionContextBuilder(1000)
+    result = builder.build("fate", "Sea", snapshot, [], query="amber seal")
+    assert len(result.text) <= 1000
+    assert "Return the amber seal" in result.text and "Amber seal" in result.text
+    assert "actors" in result.diagnostics["omitted_sections"]
+    assert result.diagnostics["original_chars"] > len(result.text)
+    reversed_actors = dict(reversed(list(snapshot.actors.items())))
+    assert builder.build("fate", "Sea", replace(snapshot, actors=reversed_actors), [], query="amber seal") == result
+    full = SessionContextBuilder(24000).build("fate", "Sea", snapshot, [])
+    for phrase in ("Mirror Port", "Glass Guild", "Rising tide", "Unrelated 0", "rations"):
+        assert phrase in full.text
+
+
+@pytest.mark.asyncio
+async def test_context_exposes_committed_quest_and_character_fields() -> None:
+    """The public service exposes gameplay data even without a rules query."""
+    service = _service()
+    campaign = service.create_campaign("Game", None, "fate", "context-game")
+    session = service.create_session(campaign.id, "Scene", "fate", "context-session")
+    service.record_events(session.id, [
+        {"event_type": "actor.upserted", "event_payload": {"actor_id": "hero", "name": "Ari", "hp": 12}},
+        {"event_type": "quest.upserted", "event_payload": {"quest_id": "q", "title": "Seek the pearl"}},
+    ], "user", 0, "context-state")
+    text = (await service.build_context(session.id)).text
+    assert "Ari" in text and "12" in text and "Seek the pearl" in text
+
+
+@given(st.integers(1, 24000), st.text(max_size=320), st.text(max_size=70))
+def test_context_budget_is_hard_for_arbitrary_state(limit: int, name: str, query: str) -> None:
+    """Long Unicode records may be omitted but the budget always holds."""
+    snapshot = RPGSnapshotState(quests={str(i): {"name": name} for i in range(12)})
+    result = SessionContextBuilder(limit).build("fate", "Harbor", snapshot, [], query=query)
+    assert len(result.text) <= limit
+    assert result.diagnostics["returned_chars"] == len(result.text)
+    assert result.diagnostics["truncated"] == (result.diagnostics["original_chars"] > limit)
+
+
+def test_title_only_workspace_scene_is_visible_to_roleplay():
+    """A scene created with only a title is still useful to linked chat."""
+    state = RPGSnapshotState(scene={"scene_id": "one", "title": "The glass port"})
+    result = SessionContextBuilder(1000).build("fate", "Crossing", state, [])
+    assert "Scene: The glass port" in result.text

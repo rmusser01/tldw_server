@@ -8,6 +8,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.services.lifecycle_worker_engine import LifecycleWorkerEngine
 from tldw_Server_API.app.services.lifecycle_worker_session import WorkerLifecycleSession
@@ -57,7 +58,9 @@ async def initialize_startup_worker_bootstrap(
         sidecar_mode=env_flag_enabled("TLDW_WORKERS_SIDECAR_MODE"),
         consolidation_lifespan=consolidation_lifespan,
     )
-    worker_specs = _collect_startup_worker_specs(context)
+    # Providers import worker modules and prepare stores synchronously. Only
+    # collect descriptors here. The lifecycle engine starts tasks on this loop.
+    worker_specs = await await_owned_worker(asyncio.to_thread(_collect_startup_worker_specs, context))
     worker_lifecycle_session = None
     lifespan_owns_session = False
     try:

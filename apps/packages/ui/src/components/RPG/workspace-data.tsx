@@ -1,0 +1,220 @@
+import React from "react"
+import {
+  isCancelledError,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient
+} from "@tanstack/react-query"
+import { Button } from "@/components/Common/Button"
+import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
+import type { RpgPage } from "@/services/tldw/rpg"
+import { newUuid } from "@/utils/uuid"
+
+export const field =
+  "mt-1 block min-h-10 w-full min-w-0 rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text focus-visible:outline-2 focus-visible:outline-focus"
+export const panel =
+  "min-w-0 space-y-3 rounded-xl border border-border bg-surface p-4"
+export const heading = "flex items-center gap-2 font-semibold text-text"
+
+export function useRpgRead<T>(
+  key: readonly unknown[],
+  read: (signal: AbortSignal) => Promise<T>,
+  enabled = true,
+  keepPrevious = false,
+  refetchInterval: number | false = false
+) {
+  // Appending events changes the session's head, never an existing window
+  // or snapshot. Refresh failures, but let a new sequence/version load its own key.
+  const fixedHistory = key[0] === "events" || key[0] === "snapshot"
+  return useQuery<T>({
+    queryKey: ["rpg", getAuthConnectionRevision(), ...key],
+    staleTime: fixedHistory
+      ? (query) => (query.state.status === "success" ? "static" : 0)
+      : undefined,
+    queryFn: ({ signal }) => read(signal),
+    retry: false,
+    gcTime: 0,
+    refetchInterval,
+    placeholderData: keepPrevious ? (previous) => previous : undefined,
+    enabled
+  })
+}
+
+export function useRpgList<T>(
+  key: readonly unknown[],
+  read: (offset: number, signal: AbortSignal) => Promise<RpgPage<T>>
+) {
+  const query = useInfiniteQuery({
+    queryKey: ["rpg", getAuthConnectionRevision(), ...key],
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => read(pageParam, signal),
+    getNextPageParam: (page, _pages, offset) => {
+      const next = offset + page.items.length
+      return page.items.length && next < page.total_count ? next : undefined
+    },
+    retry: false,
+    gcTime: 0
+  })
+  return {
+    ...query,
+    items: query.data?.pages.flatMap((page) => page.items) ?? [],
+    more: query.hasNextPage ? (
+      <Button
+        size="sm"
+        variant="text"
+        loading={query.isFetchingNextPage}
+        onClick={() => void query.fetchNextPage()}
+      >
+        Load more
+      </Button>
+    ) : null
+  }
+}
+
+export function useRpgRefresh() {
+  const client = useQueryClient()
+  const revision = getAuthConnectionRevision()
+  return async () => {
+    const queryKey = ["rpg", revision]
+    // A poll already in flight can return pre-write state. Let it settle, then
+    // refresh that same active session without waiting for the next interval.
+    const polls = client.getQueryCache().findAll({
+      queryKey,
+      type: "active",
+      fetchStatus: "fetching",
+      predicate: ({ queryKey: [, , kind] }) =>
+        kind === "session" || kind === "shared"
+    })
+    await Promise.all([
+      client.invalidateQueries({
+        queryKey,
+        predicate: (query) => !polls.includes(query)
+      }),
+      ...polls.map(async (poll) => {
+        try {
+          await poll.promise
+        } catch (error) {
+          // A network failure still needs a fresh read. Leaving the scope does not.
+          if (isCancelledError(error)) return
+        }
+        // A null shared view means access was revoked.
+        if (
+          poll.state.data === null ||
+          revision !== getAuthConnectionRevision()
+        )
+          return
+        await client.refetchQueries(
+          { type: "active", predicate: (query) => query === poll },
+          // Concurrent writes during this poll share the same follow-up read.
+          { cancelRefetch: false }
+        )
+      })
+    ])
+  }
+}
+
+function statusOf(error: unknown) {
+  return error && typeof error === "object" && "status" in error
+    ? Number(error.status)
+    : undefined
+}
+
+export function ReadStatus({
+  query,
+  label
+}: {
+  query: { isPending: boolean; error: unknown; refetch: () => unknown }
+  label: string
+}) {
+  if (query.error)
+    return (
+      <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+        {statusOf(query.error) === 403
+          ? `You do not have permission to read ${label}.`
+          : `Could not load ${label}.`}
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => void query.refetch()}
+        >
+          Retry
+        </Button>
+      </div>
+    )
+  return query.isPending ? (
+    <p role="status" className="text-text-muted">
+      Loading {label}…
+    </p>
+  ) : null
+}
+
+// Retain the original operation and idempotency key for an unconfirmed save.
+// A fresh form submission after a rejected write gets a fresh key.
+export function useRpgWrite({ preserveRetryOnRefresh = false } = {}) {
+  const refresh = useRpgRefresh()
+  const revision = getAuthConnectionRevision()
+  const mutation = useMutation({
+    mutationFn: async (run: () => Promise<void>) => {
+      if (revision !== getAuthConnectionRevision())
+        throw new Error("Account changed")
+      await run()
+    },
+    networkMode: "always",
+    retry: false,
+    gcTime: 0,
+    onSuccess: refresh,
+    onError: (error) => {
+      if (statusOf(error) === 409) void refresh()
+    }
+  })
+  const status = statusOf(mutation.error)
+  const uncertain = mutation.isError && (!status || status >= 500)
+  const save = <T,>(
+    run: (key: string) => Promise<T>,
+    onSaved?: (result: T) => void
+  ) => {
+    if (mutation.isPending || uncertain) return
+    const key = newUuid()
+    mutation.mutate(async () => {
+      const result = await run(key)
+      if (revision === getAuthConnectionRevision()) onSaved?.(result)
+    })
+  }
+  const issue = mutation.isError ? (
+    <div className="space-y-2 text-sm text-danger" role="alert">
+      {uncertain ? (
+        <>
+          <p>
+            Save unconfirmed. Retry the same request or refresh to check what
+            was saved.
+          </p>
+          <Button onClick={() => mutation.mutate(mutation.variables)}>
+            Retry save
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              if (!preserveRetryOnRefresh) mutation.reset()
+              void refresh()
+            }}
+          >
+            Refresh
+          </Button>
+        </>
+      ) : status === 409 ? (
+        "The session or campaign changed. Review the refreshed details before trying again."
+      ) : status === 403 ? (
+        "You don’t have permission for this action."
+      ) : (
+        "The server rejected this change. Check your entries and try again."
+      )}
+    </div>
+  ) : null
+  return {
+    save,
+    issue,
+    busy: mutation.isPending || uncertain,
+    clearError: mutation.reset
+  }
+}

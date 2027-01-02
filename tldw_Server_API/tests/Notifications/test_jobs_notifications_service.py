@@ -13,7 +13,6 @@ from tldw_Server_API.app.core.Jobs.event_stream import emit_job_event
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.services.jobs_notifications_service import JobsNotificationsService
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -157,8 +156,6 @@ def test_independent_services_have_distinct_lease_ids_even_with_the_same_pid(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("label", [None, "same-pod"])
 async def test_slow_worker_loses_checkpoint_to_same_label_replacement(bridge_db, monkeypatch, label):
-    import asyncio
-
     monkeypatch.setattr("os.getpid", lambda: 777)
     first, other = (
         JobsNotificationsService(consumer_name="takeover", lease_owner_id=label, bridge_state_user_id=21)
@@ -262,8 +259,6 @@ def test_checkpoint_requires_live_owner_and_monotonic_cursor(bridge_db):
 
 @pytest.mark.asyncio
 async def test_cancelled_poller_replays_notification_after_takeover(bridge_db, monkeypatch):
-    import asyncio
-
     first, replacement = (
         JobsNotificationsService(consumer_name="cancelled", bridge_state_user_id=21) for _ in range(2)
     )
@@ -355,6 +350,80 @@ def test_independent_claims_of_an_empty_consumer_have_one_winner(bridge_db):
     winners = [row for row in results if row is not None]
     assert len(winners) == 1
     assert bridge_db.get_notification_bridge_state(consumer_name="race") == winners[0]
+
+
+@pytest.mark.asyncio
+async def test_bridge_database_work_stays_off_event_loop(jobs_notifications_env, monkeypatch):
+    """Claim, fetch, deliver and checkpoint without blocking the request loop."""
+    service = JobsNotificationsService(bridge_state_user_id=21)
+    with CollectionsDatabase.for_user(user_id=21) as db:
+        db.update_notification_preferences(job_completed_enabled=True)
+    loop_thread = threading.get_ident()
+    calls = {}
+    open_db = CollectionsDatabase.for_user
+
+    def observe(name, method):
+        def record(*args, **kwargs):
+            calls.setdefault(name, set()).add(threading.get_ident())
+            return method(*args, **kwargs)
+
+        return record
+
+    monkeypatch.setattr(CollectionsDatabase, "for_user", staticmethod(observe("open", open_db)))
+    for method in (
+        "try_claim_notification_bridge_lease",
+        "update_notification_bridge_state",
+        "get_notification_preferences",
+        "create_user_notification",
+    ):
+        monkeypatch.setattr(CollectionsDatabase, method, observe(method, getattr(CollectionsDatabase, method)))
+
+    def fetch(**kwargs):
+        assert JobManager._RLS_IS_ADMIN.get()
+        return _events(1)
+
+    monkeypatch.setattr(service, "_fetch_events_after", observe("fetch", fetch))
+    with JobManager.scoped_rls_context(is_admin=False, owner_user_id="77", domain_allowlist=None):
+        summary = await service.run_once()
+        assert summary["cursor"] == 1
+        assert set(calls) == {
+            "open",
+            "try_claim_notification_bridge_lease",
+            "fetch",
+            "get_notification_preferences",
+            "create_user_notification",
+            "update_notification_bridge_state",
+        }
+        assert not [name for name, threads in calls.items() if loop_thread in threads]
+        assert JobManager._RLS_OWNER_USER_ID.get() == "77"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_poll_drains_in_flight_fetch_before_reuse(jobs_notifications_env, monkeypatch):
+    """An in-flight worker must leave the batch before a new poll reuses its lease."""
+    service = JobsNotificationsService(bridge_state_user_id=21)
+    entered = asyncio.Event()
+    resume = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def fetch(**kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        if not resume.wait(timeout=5):
+            raise TimeoutError("test did not release the fetch")
+        return []
+
+    monkeypatch.setattr(service, "_fetch_events_after", fetch)
+    pending = asyncio.create_task(service.run_once())
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        pending.cancel()
+        await asyncio.sleep(0)
+        assert service._poll_lock.locked()
+    finally:
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    assert (await service.run_once())["checkpointed"]
 
 
 @pytest.mark.asyncio

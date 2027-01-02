@@ -93,8 +93,9 @@ def committed_revision_worker(ctx: ChaChaContext, backend: DatabaseBackend) -> I
 class ChaChaContext:
     """Public DB state, call-throughs and pure helpers shared by the ChaCha stores."""
 
-    def __init__(self, db: CharactersRAGDB) -> None:
+    def __init__(self, db: CharactersRAGDB, *, fresh_postgres_install: bool = False) -> None:
         self._db = db
+        self.fresh_postgres_install = fresh_postgres_install
 
     # --- State -------------------------------------------------------------------------------------
 

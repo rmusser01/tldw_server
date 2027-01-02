@@ -84,6 +84,7 @@ const AUDITED_ROOT_ROUTES = [
   "/skills",
   "/vn-assets",
   "/vn-play",
+  "/rpg",
   "/documentation",
   "/notifications",
   "/composer-variants-preview",
@@ -93,7 +94,7 @@ const AUDITED_ROOT_ROUTES = [
 describe("route metadata coverage", () => {
   it("tracks the audited root routes explicitly", () => {
     expect(AUDITED_ROOT_ROUTE_PATHS).toEqual(AUDITED_ROOT_ROUTES)
-    expect(AUDITED_ROOT_ROUTE_PATHS).toHaveLength(78)
+    expect(AUDITED_ROOT_ROUTE_PATHS).toHaveLength(79)
   })
 
   it("defines metadata for every audited root route", () => {

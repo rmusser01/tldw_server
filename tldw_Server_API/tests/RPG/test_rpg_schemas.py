@@ -17,6 +17,20 @@ def test_campaign_update_requires_one_mutable_field():
     assert ok.title == "New"  # nosec B101
 
 
+@pytest.mark.parametrize(
+    ("request_model", "field"),
+    [(RPGCampaignUpdateRequest, "custom_rules"), (RPGSessionUpdateRequest, "linked_chat_id")],
+)
+def test_update_distinguishes_explicit_clear_from_omission(
+    request_model: type[RPGCampaignUpdateRequest] | type[RPGSessionUpdateRequest], field: str
+) -> None:
+    """A version alone changes nothing, but clearing an existing link or ruleset is a valid patch."""
+    with pytest.raises(ValidationError, match="no_mutable_fields"):
+        request_model.model_validate({"expected_version": 1})
+    patch = {"expected_version": 1, field: None}
+    assert request_model.model_validate(patch).model_dump(exclude_unset=True) == patch  # nosec B101
+
+
 def test_campaign_update_rejects_unknown_status_and_extra_fields():
     with pytest.raises(ValidationError):
         RPGCampaignUpdateRequest(status="deleted", expected_version=1)

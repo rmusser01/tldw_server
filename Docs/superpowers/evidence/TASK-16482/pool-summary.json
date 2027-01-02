@@ -1,0 +1,89 @@
+{
+  "database": "PostgreSQL 18.7",
+  "gm": "Ollama qwen2.5:0.5b",
+  "browser_timeout_seconds": [
+    10,
+    90
+  ],
+  "before": {
+    "at_sec": 249.8,
+    "pool": {
+      "requests_num": 3475,
+      "requests_queued": 48,
+      "connections_num": 20,
+      "connections_ms": 496,
+      "requests_wait_ms": 2604,
+      "pool_min": 1,
+      "pool_max": 20,
+      "pool_size": 20,
+      "pool_available": 0,
+      "requests_waiting": 2
+    },
+    "held_by_notes_graph": 20,
+    "threads": 11,
+    "gm_checkout_return": [
+      510,
+      510
+    ],
+    "shared_checkout_return": [
+      228,
+      228
+    ],
+    "errors_before_shutdown": 4
+  },
+  "after": {
+    "at_sec": 1436.8,
+    "sec_after_last_rpg_request": 45.6,
+    "pool": {
+      "connections_num": 13,
+      "requests_num": 11949,
+      "requests_queued": 12,
+      "connections_ms": 551,
+      "requests_wait_ms": 474,
+      "pool_min": 1,
+      "pool_max": 20,
+      "pool_size": 13,
+      "pool_available": 13,
+      "requests_waiting": 0
+    },
+    "peak": 13,
+    "pool_checkout_return": [
+      11949,
+      11949
+    ],
+    "worker_checkout_return": [
+      325,
+      325
+    ],
+    "gm_checkout_return": [
+      1097,
+      1097
+    ],
+    "shared_checkout_return": [
+      784,
+      784
+    ],
+    "rpg_responses": {
+      "200": 250,
+      "404": 11,
+      "409": 1,
+      "201": 1
+    },
+    "rpg_requests": 263,
+    "polling": {
+      "rpg/sessions/1": {
+        "count": 48,
+        "first_sec": 695.5,
+        "last_sec": 1313.34
+      },
+      "rpg/shared/1/sessions/1": {
+        "count": 52,
+        "first_sec": 690.29,
+        "last_sec": 1313.34
+      }
+    },
+    "overlap_seconds": 617.84,
+    "unhealthy_cache_log_entries": 6,
+    "worker_checkouts_left": 0
+  }
+}

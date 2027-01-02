@@ -2,7 +2,7 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
-from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGNotFoundError
+from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGError, RPGNotFoundError
 from tldw_Server_API.app.core.RPG.reducer import reduce_events
 
 pytestmark = pytest.mark.integration
@@ -41,6 +41,17 @@ def _session(repo: RPGRepository, campaign_id: int, owner_user_id: int = 42, ada
         request_payload_hash=f"hash-session-{campaign_id}-{adapter_key}",
         source_type="user",
     )
+
+
+def test_malformed_roll_receipt_does_not_return_or_roll_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A matching idempotency key with a non-object response cannot resolve another roll."""
+    repo = _repo()
+    session = _session(repo, _campaign(repo).id)
+    receipt = {"request_payload_hash": "intent", "response_json": "[]"}
+    monkeypatch.setattr(repo, "_find_idempotency_record", lambda *args, **kwargs: receipt)
+
+    with pytest.raises(RPGError, match="invalid_roll_receipt"):
+        repo.resolve_roll_once(42, session.id, "user", "once", "intent", 0, lambda _: pytest.fail("unexpected reroll"))
 
 
 def test_repository_creates_campaign_session_and_initial_snapshot():

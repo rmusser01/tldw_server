@@ -36,7 +36,8 @@ def snapshot_cached_chacha_db_instances() -> tuple[CharactersRAGDB, ...]:
     return snapshot()
 
 
-@owns_chacha_checkouts
+# Each pass owns its checkout even when asyncio.to_thread copies a parent operation.
+@owns_chacha_checkouts(independent=True)
 def run_notes_graph_projection_maintenance_once(
     db: CharactersRAGDB,
     *,

@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDa
 from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
 from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import MultiDatabaseRetriever
 from tldw_Server_API.app.core.RPG.errors import RPGError
+from tldw_Server_API.app.core.RPG.mechanics import CheckRequest, RollRequest
 from tldw_Server_API.app.core.RPG.rules.adapters import build_default_adapter_registry
 from tldw_Server_API.app.core.RPG.rules.answering import ChatRulesAnswerGenerator, RulesAnswerOptions
 from tldw_Server_API.app.core.RPG.rules.lookup import RulesLookupService
@@ -32,6 +33,10 @@ _TOOL_SESSION_RULES_PACKS_GET = "rpg.sessions.rules_packs.get"
 _TOOL_SESSION_RULES_PACKS_REPLACE = "rpg.sessions.rules_packs.replace"
 _TOOL_RULES_LOOKUP = "rpg.rules.lookup"
 _TOOL_CONTEXT_BUILD = "rpg.context.build"
+_ROLL_TOOLS: dict[str, type[RollRequest] | type[CheckRequest]] = {
+    "rpg.dice.roll": RollRequest,
+    "rpg.checks.resolve": CheckRequest,
+}
 _TOOL_EVENTS_RECORD = "rpg.events.record"
 _TOOL_PROPOSALS_APPLY = "rpg.proposals.apply"
 _TOOL_PROPOSALS_REJECT = "rpg.proposals.reject"
@@ -54,6 +59,7 @@ _READ_TOOL_NAMES = {
     _TOOL_CONTEXT_BUILD,
 }
 _WRITE_TOOL_NAMES = {
+    *_ROLL_TOOLS,
     _TOOL_CAMPAIGN_RULES_PACKS_REPLACE,
     _TOOL_SESSION_RULES_PACKS_REPLACE,
     _TOOL_EVENTS_RECORD,
@@ -77,6 +83,7 @@ _MAX_ANSWER_TEMPERATURE = 2.0
 _ANSWER_GENERATION_CONTROLS_METADATA = "mcp_rpg_answer_generation_controls"
 
 _TOOL_REQUIRED_PERMISSIONS = {
+    **{name: [_PERM_RPG_SESSIONS_MANAGE] for name in _ROLL_TOOLS},
     _TOOL_SESSIONS_GET: [_PERM_RPG_SESSIONS_READ],
     _TOOL_CAMPAIGN_RULES_PACKS_GET: [_PERM_RPG_CAMPAIGNS_READ, _PERM_MEDIA_READ],
     _TOOL_CAMPAIGN_RULES_PACKS_REPLACE: [_PERM_RPG_CAMPAIGNS_MANAGE, _PERM_MEDIA_READ],
@@ -250,6 +257,7 @@ class RPGModule(BaseModule):
                     required_permissions=[_PERM_RPG_SESSIONS_READ, _PERM_RPG_RULES_READ, _PERM_MEDIA_READ],
                 ),
             ),
+            *(self._roll_tool(name, command) for name, command in _ROLL_TOOLS.items()),
             self._strict_tool(
                 name=_TOOL_EVENTS_RECORD,
                 description="Record trusted MCP-origin RPG session events or create a proposal by authority policy.",
@@ -412,6 +420,11 @@ class RPGModule(BaseModule):
                         ),
                     )
                 )
+            if tool_name in _ROLL_TOOLS:
+                return service.resolve_roll(
+                    self._positive_int_arg(args, "session_id"), self._roll_request(tool_name, args),
+                    "mcp", self._required_idempotency_key(args),
+                )
             if tool_name == _TOOL_EVENTS_RECORD:
                 result = service.record_events(
                     session_id=self._positive_int_arg(args, "session_id"),
@@ -462,6 +475,9 @@ class RPGModule(BaseModule):
             self._positive_int_arg(args, "session_id")
             self._positive_int_arg(args, "expected_version")
             self._rules_pack_refs_arg(args)
+        if tool_name in _ROLL_TOOLS:
+            self._positive_int_arg(args, "session_id")
+            self._roll_request(tool_name, args)
         if tool_name == _TOOL_EVENTS_RECORD and not self._events_arg(args):
             raise ValueError("events must contain at least one event")
         if tool_name in {_TOOL_EVENTS_RECORD, _TOOL_PROPOSALS_APPLY}:
@@ -571,7 +587,8 @@ class RPGModule(BaseModule):
         try:
             db = CharactersRAGDB(
                 db_path=str(db_paths["chacha"]),
-                client_id=f"mcp_rpg_{self.config.name}",
+                client_id=str(owner_user_id),
+                owner_user_id=str(owner_user_id),
             )
             closeables.append(db)
             if media_path:
@@ -634,6 +651,27 @@ class RPGModule(BaseModule):
     def _list_adapters(self) -> dict[str, Any]:
         registry = build_default_adapter_registry()
         return {"adapters": [_to_jsonable(info) for info in registry.list_infos()]}
+
+    @classmethod
+    def _roll_tool(cls, name: str, command: type[RollRequest] | type[CheckRequest]) -> dict[str, Any]:
+        """Publish the same strict input fields used by the HTTP router."""
+        schema = command.model_json_schema()
+        schema["properties"]["session_id"] = {"type": "integer", "minimum": 1}
+        schema["required"].append("session_id")
+        for key in ("idempotencyKey", "idempotency_key"):
+            schema["properties"][key] = {"type": "string", "minLength": 1, "maxLength": _MAX_IDEMPOTENCY_KEY_CHARS}
+        return cls._strict_tool(
+            name=name, description=command.__doc__ or name, parameters=schema,
+            metadata=cls._write_metadata(required_permissions=[_PERM_RPG_SESSIONS_MANAGE]),
+        )
+
+    @staticmethod
+    def _roll_request(name: str, args: dict[str, Any]) -> RollRequest | CheckRequest:
+        """Strip transport fields before validating the command."""
+        payload = {
+            key: value for key, value in args.items() if key not in {"session_id", "idempotencyKey", "idempotency_key"}
+        }
+        return _ROLL_TOOLS[name](**payload)
 
     @staticmethod
     def _strict_tool(
@@ -716,14 +754,11 @@ class RPGModule(BaseModule):
             raise ValueError(f"{name} must be non-negative")
         return value
 
-    @staticmethod
-    def _optional_int_arg(args: dict[str, Any], name: str, default: int) -> int:
-        value = args.get(name)
-        if value is None:
+    @classmethod
+    def _optional_int_arg(cls, args: dict[str, Any], name: str, default: int) -> int:
+        if args.get(name) is None:
             return default
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise ValueError(f"{name} must be an integer")
-        return value
+        return cls._integer_arg(args, name)
 
     @classmethod
     def _optional_bounded_int_arg(

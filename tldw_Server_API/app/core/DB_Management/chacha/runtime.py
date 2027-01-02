@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Callable, MutableMapping
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any, Literal
 
@@ -23,11 +24,13 @@ from cachetools import LRUCache
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.chacha.health import probe_chacha_connection
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
     chacha_operation,
     current_operation_holds_connection,
+    operation_handle,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.Utils.app_services import app_services
@@ -216,6 +219,7 @@ class ChaChaRuntimeManager:
         self._executor_lock = threading.Lock()
         self._instances: MutableMapping[str, CharactersRAGDB] = LRUCache(maxsize=max_cached)
         self._cache_lock = threading.RLock()
+        self._probes: dict[tuple[asyncio.AbstractEventLoop, int], asyncio.Task[bool]] = {}
         # A loop-neutral outcome survives cancellation and shutdown of the first caller's loop.
         self._initializations: dict[str, Future[CharactersRAGDB | BaseException]] = {}
         self._health_lock = threading.Lock()
@@ -330,7 +334,7 @@ class ChaChaRuntimeManager:
         logger.info("All ChaChaNotesDB instances closed and cache cleared.")
 
     def track(self, pending: asyncio.Task[Any] | asyncio.Future[Any]) -> None:
-        """Track default-character work so shutdown can drain it."""
+        """Track background work so shutdown can drain it."""
         if isinstance(pending, asyncio.Task):
             self._tasks.add(pending)
             pending.add_done_callback(self._tasks.discard)
@@ -435,14 +439,18 @@ class ChaChaRuntimeManager:
             and (time.monotonic() - last_healthy) < self.health_probe_ttl_secs
         )
 
-    async def _is_healthy(self, db_instance: CharactersRAGDB) -> bool:
+    async def _check_cached(self, key: str, db_instance: CharactersRAGDB, *, pooled: bool) -> bool:
+        """Only the completed probe can refresh or evict its own cache entry."""
         try:
-            result = await asyncio.wait_for(
-                asyncio.to_thread(self._probe, db_instance),
-                timeout=1.0,
-            )
+            if pooled:
+                # Shutdown joins this executor before closing cached handles.
+                result = await asyncio.get_running_loop().run_in_executor(
+                    self.executor(), copy_context().run, self._probe, db_instance
+                )
+            else:
+                result = await asyncio.wait_for(asyncio.to_thread(self._probe, db_instance), timeout=1.0)
         except (asyncio.TimeoutError, OSError, RuntimeError):
-            return False
+            result = False
         if result:
             # The stamp lives on the cached instance, so a rebuilt one (eviction,
             # close, fresh open) is probed before its first use.
@@ -451,12 +459,44 @@ class ChaChaRuntimeManager:
             except (AttributeError, TypeError):
                 # Exotic proxies without attribute storage simply lose the TTL cache.
                 pass
+        else:
+            with self._cache_lock:
+                if self._instances.get(key) is db_instance:
+                    self._instances.pop(key, None)
+                    logger.warning("ChaChaNotes cached instance unhealthy, evicting and rebuilding.")
         return bool(result)
+
+    async def _can_reuse(self, key: str, db_instance: CharactersRAGDB) -> bool:
+        """A slow independent PostgreSQL checkout says nothing about the next one."""
+        if getattr(db_instance, "backend_type", None) != BackendType.POSTGRESQL:
+            return await self._check_cached(key, db_instance, pooled=False)
+
+        # Share one probe per instance on this loop. A cancelled or timed-out
+        # waiter must not cancel the probe or mark the handle healthy.
+        ident = (asyncio.get_running_loop(), id(db_instance))
+        probe = self._probes.get(ident)
+        if probe is None:
+            probe = asyncio.create_task(self._check_cached(key, db_instance, pooled=True))
+            self._probes[ident] = probe
+            self.track(probe)
+            probe.add_done_callback(lambda _: self._probes.pop(ident, None))
+        done, _ = await asyncio.wait([probe], timeout=1.0)
+        return probe.result() if done else True
 
     async def get_db(self, key: str, factory: Callable[[], CharactersRAGDB], *, user_id: int) -> CharactersRAGDB:
         """Return a cached owner database or serialize and publish its initialization."""
         if self.shutting_down:
             raise ChaChaRuntimeUnavailableError(_CHACHA_SHUTDOWN_INIT_ERROR_DETAIL)
+        pinned: CharactersRAGDB | None = operation_handle(self, key)
+        if pinned is not None:
+            return pinned
+        instance = await self._resolve_db(key, factory, user_id=user_id)
+        if getattr(instance, "backend_type", None) == BackendType.POSTGRESQL:
+            instance = operation_handle(self, key, instance)
+        return instance
+
+    async def _resolve_db(self, key: str, factory: Callable[[], CharactersRAGDB], *, user_id: int) -> CharactersRAGDB:
+        """Resolve the process cache independently of each operation's handle lifetime."""
         with self._cache_lock:
             db_instance = self._instances.get(key)
         if db_instance:
@@ -467,13 +507,9 @@ class ChaChaRuntimeManager:
             if (
                 current_operation_holds_connection(db_instance)
                 or self._probe_within_ttl(db_instance)
-                or await self._is_healthy(db_instance)
+                or await self._can_reuse(key, db_instance)
             ):
                 return db_instance
-            logger.warning(f"ChaChaNotes cached instance unhealthy for user {user_id}; evicting and rebuilding.")
-            with self._cache_lock:
-                if self._instances.get(key) is db_instance:
-                    self._instances.pop(key, None)
 
         with self._cache_lock:
             if self._shutting_down:
@@ -559,7 +595,7 @@ class ChaChaRuntimeManager:
         done, pending = await asyncio.wait(tasks, timeout=timeout)
         if pending:
             logger.warning(
-                "ChaChaNotes shutdown: {} default-character tasks still running; cancelling.",
+                "ChaChaNotes shutdown: {} background tasks still running; cancelling.",
                 len(pending),
             )
             for task in pending:

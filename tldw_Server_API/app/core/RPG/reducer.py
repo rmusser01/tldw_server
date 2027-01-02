@@ -4,8 +4,10 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Any
 
+from tldw_Server_API.app.core.RPG.encounters import ENCOUNTER_FIELDS, reduce_encounter
 from tldw_Server_API.app.core.RPG.events import validate_event_envelope
 from tldw_Server_API.app.core.RPG.models import RPGSnapshotState
+from tldw_Server_API.app.core.RPG.tabletop import reduce_board
 
 
 def initial_snapshot() -> RPGSnapshotState:
@@ -34,6 +36,16 @@ def reduce_event(snapshot: RPGSnapshotState, event: dict[str, Any]) -> RPGSnapsh
     event_type = normalized["event_type"]
     payload = normalized["event_payload"]
 
+    if event_type in {"board.set", "board.moved"}:
+        return reduce_board(snapshot, event_type, payload)
+    if event_type in ENCOUNTER_FIELDS:
+        return reduce_encounter(snapshot, event_type, payload)
+    if event_type == "recap.accepted":
+        fields = ("source_session_id", "start", "end")
+        prior = [item for item in snapshot.memory if any(item[k] != payload[k] for k in fields)]
+        return replace(snapshot, memory=_appended(prior[-3:], payload))
+    if event_type == "table.message":
+        return replace(snapshot, table_messages=_appended(snapshot.table_messages[-49:], payload))
     if event_type == "scene.updated":
         return replace(snapshot, scene={**deepcopy(snapshot.scene), **deepcopy(payload)})
     if event_type == "actor.upserted":

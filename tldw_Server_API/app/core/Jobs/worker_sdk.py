@@ -14,10 +14,12 @@ from collections import deque
 from collections.abc import Awaitable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any, Callable
 
 from loguru import logger
 
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
 from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 
@@ -36,7 +38,7 @@ from .operations.contracts import (
 try:
     import psycopg  # type: ignore
 
-    _WORKER_SDK_BACKEND_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    _WORKER_SDK_BACKEND_EXCEPTIONS: tuple[type[Exception], ...] = (
         sqlite3.Error,
         psycopg.Error,
     )
@@ -261,7 +263,7 @@ PreparedDispositionCallback = Callable[
     Awaitable[None],
 ]
 
-_WORKER_SDK_NONCRITICAL_EXCEPTIONS = (
+_WORKER_SDK_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
     AssertionError,
     AttributeError,
     ConnectionError,
@@ -798,6 +800,26 @@ class WorkerSDK:
             finally:
                 await self._stop_prepared_renewal(renew_task, renewal_stop)
 
+    async def _release_cancelled_claim(self, job: dict[str, Any] | None) -> None:
+        """Return a late claim without disturbing a successor or charging a retry."""
+        if not job:
+            return
+        job_id = int(job["id"])
+        try:
+            released = await asyncio.to_thread(
+                self.jm.release_job,
+                job_id,
+                worker_id=self.cfg.worker_id,
+                lease_id=str(job.get("lease_id") or ""),
+                reason="worker_shutdown",
+                enforce=True,
+            )
+        except _WORKER_SDK_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("Could not release cancelled claim for job {} ({})", job_id, type(exc).__name__)
+            return
+        if not released:
+            logger.debug("Cancelled claim for job {} no longer owns its lease", job_id)
+
     def _claim_serial_job(
         self,
         queues: deque[str],
@@ -834,6 +856,7 @@ class WorkerSDK:
         job_type: str | None = None,
         job_types: tuple[str, ...] | None = None,
         legacy_queue: str | None = None,
+        offload_acquire: bool = False,
         on_completed: CompletionCallback | None = None,
         on_completion_rejected: CompletionCallback | None = None,
         on_failed: FailureCallback | None = None,
@@ -847,6 +870,8 @@ class WorkerSDK:
         the acquired job plus the normalized result. An optional `job_types`
         tuple restricts selection within the same serial claim loop. A typed
         consumer may also drain a legacy queue without adding another lease.
+        With offload_acquire, a cooperative stop drains the current poll. Task
+        cancellation waits for its outcome and returns any unhandled lease.
         """
         job_types = normalize_acquire_job_types(job_type, job_types)
         queues = deque([self.cfg.queue])
@@ -856,12 +881,19 @@ class WorkerSDK:
             if not legacy_queue.strip() or legacy_queue.strip() == self.cfg.queue:
                 raise ValueError("A legacy queue must be nonempty and distinct")
             queues.append(legacy_queue.strip())
+        acquire = partial(self._claim_serial_job, queues, owner_user_id, job_type, job_types)
         backoff = max(1, int(self.cfg.backoff_base_seconds))
         backoff_max = max(backoff, int(self.cfg.backoff_max_seconds))
         enforce = self.jm.should_enforce_leases()
         while not self._stop.is_set():
             try:
-                job = self._claim_serial_job(queues, owner_user_id, job_type, job_types)
+                if offload_acquire:
+                    job = await await_owned_worker(
+                        asyncio.to_thread(acquire),
+                        on_cancel_result=self._release_cancelled_claim,
+                    )
+                else:
+                    job = acquire()
             except _WORKER_SDK_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Acquire error: {e}")
                 job = None

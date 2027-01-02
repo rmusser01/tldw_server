@@ -10,25 +10,75 @@ SQLite is unaffected: per-user database files are the boundary there, and there
 is nothing to install.
 """
 
+import asyncio
+import threading
+
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.services import startup_infra_services as infra
 
 pytestmark = pytest.mark.unit
 
 
 def _patch_backend(monkeypatch):
-    _patch_backend_returning(monkeypatch, object())
+    _patch_backend_returning(monkeypatch, _Backend([]))
 
 
 def _patch_backend_returning(monkeypatch, backend):
     import tldw_Server_API.app.core.DB_Management.backends.base as base
     import tldw_Server_API.app.core.DB_Management.backends.factory as factory
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime import defaults
 
+    monkeypatch.setattr(defaults, "get_content_backend_instance", lambda: backend)
     monkeypatch.setattr(base.DatabaseConfig, "from_env", classmethod(lambda cls: object()))
-    monkeypatch.setattr(
-        factory.DatabaseBackendFactory, "create_backend", staticmethod(lambda cfg: backend)
-    )
+    monkeypatch.setattr(factory.DatabaseBackendFactory, "create_backend", staticmethod(lambda cfg: backend))
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["complete", "cancel"])
+async def test_policy_install_allows_background_progress_and_stays_owned(
+    monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    """A slow policy install must leave the loop free without outliving startup."""
+    monkeypatch.setattr(infra, "_postgres_content_mode_active", lambda: True)
+    _patch_backend(monkeypatch)
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    entered = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def install(_backend: object) -> None:
+        loop.call_soon_threadsafe(entered.set)
+        # Fail promptly if the installer regresses to blocking its own caller.
+        if threading.get_ident() != loop_thread:
+            assert release.wait(timeout=5)  # nosec B101
+        finished.set()
+
+    startup = asyncio.create_task(infra._maybe_ensure_pg_rls(install))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        assert not finished.is_set()  # nosec B101
+        if cancel:
+            startup.cancel()
+            await asyncio.sleep(0)
+        assert not startup.done()  # nosec B101
+    finally:
+        release.set()
+    if cancel:
+        with pytest.raises(asyncio.CancelledError):
+            await startup
+    else:
+        await startup
+    assert finished.is_set()  # nosec B101
+
+
+async def test_required_setup_never_falls_back_to_authnz(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Missing mandatory content storage must abort startup before policy installation."""
+    monkeypatch.setattr(infra, "_postgres_content_mode_active", lambda: True)
+    _patch_backend_returning(monkeypatch, None)
+    with pytest.raises(RuntimeError, match="configured content backend"):
+        await infra._maybe_ensure_pg_rls(lambda _: pytest.fail("unexpected installation"))
 
 
 async def test_postgres_mode_aborts_startup_when_policies_cannot_be_applied(monkeypatch):
@@ -46,6 +96,8 @@ async def test_postgres_mode_aborts_startup_when_policies_cannot_be_applied(monk
 class _Backend:
     """Backend stub answering the policy-presence probe."""
 
+    backend_type = BackendType.POSTGRESQL
+
     def __init__(self, rows):
         self._rows = rows
 
@@ -61,6 +113,14 @@ def _privilege_error():
     return err
 
 
+async def test_missing_content_backend_refuses_startup(monkeypatch):
+    """A failed backend load must not redirect installation to the auth database."""
+    monkeypatch.setattr(infra, "_postgres_content_mode_active", lambda: True)
+    _patch_backend_returning(monkeypatch, None)
+    with pytest.raises(RuntimeError, match="Refusing to start"):
+        await infra._maybe_ensure_pg_rls(lambda backend: pytest.fail("unexpected installer"))
+
+
 async def test_non_owner_role_verifies_instead_of_installing(monkeypatch):
     """The hardened deployment this branch asks operators to build.
 
@@ -74,7 +134,6 @@ async def test_non_owner_role_verifies_instead_of_installing(monkeypatch):
         {"relname": name, "relrowsecurity": True, "relforcerowsecurity": True, "policy_count": 1}
         for name in ("notes", "character_cards", "conversations", "messages", "chacha_keywords", "keyword_collections", "sync_log")
     ]
-    monkeypatch.setattr(infra, "_build_rls_backend", lambda: _Backend(rows), raising=False)
     _patch_backend_returning(monkeypatch, _Backend(rows))
 
     def _denied(_backend):
