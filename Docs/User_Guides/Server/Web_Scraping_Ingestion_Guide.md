@@ -72,6 +72,32 @@ curl -X POST http://127.0.0.1:8000/api/v1/media/process-web-scraping \
       }'
 ```
 
+### Read a persistent batch receipt
+
+A completed request can return HTTP 200 even when some articles could not be stored.
+Check `status` before treating the batch as saved.
+
+| Status | Meaning |
+| --- | --- |
+| `persist-ok` | Every candidate was saved and there are no storage warnings. |
+| `persist-partial` | At least one save was confirmed, and another article failed or was skipped, or a follow-up chunking status update failed. |
+| `persist-error` | No save was confirmed. This includes an empty result and a mix of duplicates and failures. |
+| `duplicate` | Every candidate was already present. A single known duplicate retains its existing `media_id`. |
+
+Older servers also used `persist-ok` when storage failed. For compatibility, check
+`media_ids`, `stored_articles`, `total_articles` and `errors` as well. The new
+`article_results` array follows candidate order, which is input order for individual
+URLs. Each entry is `stored` with a `media_id`, `duplicate` with the code
+`duplicate_content`, or `error` with a safe extraction or storage code.
+`stored_articles + skipped_articles + failed_articles` equals `total_articles`.
+`media_ids` contains only confirmed saves, in order.
+
+For `storage_failed` or `missing_media_id`, check the library before retrying because a
+write may have committed without a usable acknowledgement. A stored entry with
+`chunking_state_failed` keeps its ID and adds a warning. The independent
+`crawl_outcome` reports whether traversal finished, and `service_status` describes
+request processing. Neither guarantees storage.
+
 ### Recursive crawl with overrides (ephemeral preview)
 
 ```bash

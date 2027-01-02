@@ -252,6 +252,9 @@ async def test_enhanced_webscraping_persist_repeated_real_repository_write_is_du
     assert second["status"] == "duplicate"
     assert second["media_ids"] == []
     assert second["media_id"] == first["media_ids"][0]
+    assert second["article_results"] == [
+        {"status": "duplicate", "code": "duplicate_content", "media_id": second["media_id"]}
+    ]
     assert second["stored_articles"] == 0
     assert second["skipped_articles"] == 1
     assert second["duplicate_articles"] == 1
@@ -312,7 +315,7 @@ async def test_enhanced_webscraping_persist_does_not_infer_duplicate_from_error_
         ]
     )
 
-    assert response["status"] == "persist-ok"
+    assert response["status"] == "persist-error"
     assert response["duplicate_articles"] == 0
     assert response["errors"] == [
         "example.com/unavailable: Source extraction failed. Check the server logs for details."
@@ -393,7 +396,7 @@ async def test_enhanced_webscraping_persist_mixed_duplicate_and_failure_retains_
         ]
     )
 
-    assert response["status"] == "persist-ok"
+    assert response["status"] == "persist-error"
     assert response["media_ids"] == []
     assert response["stored_articles"] == 0
     assert response["skipped_articles"] == 1
@@ -428,7 +431,7 @@ async def test_enhanced_webscraping_persist_mixed_stored_and_null_id_accounts_fo
 
     response = await _persist([_article(), _article("https://example.com/b", "Article B")])
 
-    assert response["status"] == "persist-ok"
+    assert response["status"] == "persist-partial"
     assert response["total_articles"] == 2
     assert response["media_ids"] == [101]
     assert response["stored_articles"] == 1
@@ -538,3 +541,15 @@ async def test_persisted_web_article_is_searchable_only_by_its_effective_owner(
         [],
         0,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_id", [0, -1, True, "unexpected-private-text"])
+async def test_malformed_storage_identity_never_confirms_a_save(monkeypatch, invalid_id):
+    """The repository contract requires a positive Media row ID."""
+    _patch_db(monkeypatch, (invalid_id, None, "unconfirmed"))
+    receipt = await _persist([_article()])
+    assert receipt["status"] == "persist-error"
+    assert receipt["article_results"] == [{"status": "error", "code": "missing_media_id"}]
+    assert receipt["media_ids"] == []
+    assert "unexpected-private-text" not in str(receipt)
