@@ -213,8 +213,6 @@ async def test_upload_voice_short_duration_warning_and_strict_mode(tmp_path, mon
     assert any("less than recommended" in w for w in resp.warnings)
 
     # Strict mode -> raises VoiceDurationError
-    # Clean up quota tracking for a fresh upload
-    manager.user_upload_counts.clear()
     monkeypatch.setenv("TTS_VOICE_STRICT_DURATION", "true")
 
     with pytest.raises(VoiceDurationError):
