@@ -8,7 +8,7 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
-    get_db_transaction,
+    get_db_read_transaction,
 )
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     LLMTopSpendersResponse,
@@ -33,7 +33,7 @@ async def get_usage_daily(
     limit: int = Query(50, ge=1, le=500),
     org_id: int | None = Query(None, description="Restrict to a specific organization"),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> UsageDailyResponse:
     return await admin_usage_service.get_usage_daily(
         principal=principal,
@@ -55,7 +55,7 @@ async def get_usage_top(
     metric: str = Query("requests", pattern="^(requests|bytes_total|bytes_in_total|errors)$"),
     org_id: int | None = Query(None, description="Restrict to a specific organization"),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> UsageTopResponse:
     return await admin_usage_service.get_usage_top(
         principal=principal,
@@ -102,7 +102,7 @@ async def export_usage_daily_csv(
     filename: str | None = Query(None, description="Optional filename for Content-Disposition"),
     org_id: int | None = Query(None, description="Restrict to a specific organization"),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> PlainTextResponse:
     content, default_filename = await admin_usage_service.export_usage_daily_csv(
         principal=principal,
@@ -142,7 +142,7 @@ async def export_usage_top_csv(
     filename: str | None = Query(None, description="Optional filename for Content-Disposition"),
     org_id: int | None = Query(None, description="Restrict to a specific organization"),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> PlainTextResponse:
     content, default_filename = await admin_usage_service.export_usage_top_csv(
         principal=principal,
@@ -189,7 +189,7 @@ async def get_llm_usage(
     limit: int = Query(50, ge=1, le=500),
     org_id: int | None = Query(None, description="Restrict to a specific organization"),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> LLMUsageLogResponse:
     return await admin_usage_service.get_llm_usage(
         principal=principal,
@@ -219,7 +219,7 @@ async def get_llm_usage_summary(
     ),
     org_id: int | None = Query(None, description="Restrict to a specific organization"),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> LLMUsageSummaryResponse:
     allowed_groupings = {"user", "provider", "model", "operation", "day"}
     normalized_group_by = [entry.strip().lower() for entry in group_by if entry and entry.strip()]
@@ -255,7 +255,7 @@ async def get_llm_top_spenders(
     limit: int = Query(10, ge=1, le=500),
     org_id: int | None = Query(None, description="Restrict to a specific organization"),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> LLMTopSpendersResponse:
     return await admin_usage_service.get_llm_top_spenders(
         principal=principal,
@@ -290,7 +290,7 @@ async def export_llm_usage_csv(
     limit: int = Query(1000, ge=1, le=10000),
     org_id: int | None = Query(None, description="Restrict to a specific organization"),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> PlainTextResponse:
     content = await admin_usage_service.export_llm_usage_csv(
         principal=principal,
@@ -315,7 +315,7 @@ async def get_cost_attribution(
     group_by: Literal["user", "org"] = Query("user", description="Group by: user or org"),
     range_days: int = Query(7, ge=1, le=90),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> dict:
     """Get cost attribution grouped by user or organization."""
     return await admin_usage_service.get_cost_attribution(
