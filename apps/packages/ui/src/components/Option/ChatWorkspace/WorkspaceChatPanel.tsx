@@ -220,6 +220,7 @@ export const WorkspaceChatPanel = ({
     setDraftState(value)
   }, [])
   const pendingReprepareUUID = React.useRef<string | null>(null)
+  const observedRecoveryKeyRef = React.useRef<string | null>(null)
   const [sendError, setSendError] = React.useState<string | null>(null)
   const [lastInputId, setLastInputId] = React.useState<string | null>(null)
   const [failedTurn, setFailedTurn] = React.useState<FailedWorkspaceTurn | null>(null)
@@ -382,6 +383,7 @@ export const WorkspaceChatPanel = ({
 
   React.useLayoutEffect(() => {
     if (!checkpoint.active) setDraft("")
+    observedRecoveryKeyRef.current = null
     setLastInputId(null)
     setSendError(null)
     setMacroStatusOverrides({})
@@ -433,13 +435,23 @@ export const WorkspaceChatPanel = ({
       return
     }
     setSettledAttempt(null)
-    const error = result.status === "failed" ? result.errorMessage || "Send failed" :
-      result.status === "skipped" && !intentionalSkip ? result.reason : null
-    setSendError(error === "unsupported_history_action_context" || error === "native_history_persona_unsupported"
-      ? "This saved chat cannot send with the current selection. Clear the assistant in Chat and try again."
-      : error)
+    const rawError = result.status === "failed" ? result.errorMessage : null
+    const error = result.status === "failed"
+      ? result.recoveryMessage || result.errorMessage || "Send failed"
+      : result.status === "skipped" && !intentionalSkip
+        ? result.reason
+        : null
+    setSendError(
+      rawError === "native_history_persona_unsupported" && assistantSource === "workspace"
+        ? "This saved chat cannot send with the workspace's default assistant. Review Default assistant in Research Workspace and try again."
+        : rawError === "unsupported_history_action_context" ||
+            rawError === "native_history_persona_unsupported" ||
+            rawError === "native_history_saved_character_required"
+          ? "This saved chat cannot send with the current selection. Clear the assistant in Chat and try again."
+          : error
+    )
     setFailedTurn(capturedTurn)
-  }, [assistantKey, messages, normalizedWorkspaceId, serverChatId, settledAttempt])
+  }, [assistantKey, assistantSource, messages, normalizedWorkspaceId, serverChatId, settledAttempt])
 
   React.useEffect(() => {
     if (!modelPickerOpen) return
@@ -470,7 +482,28 @@ export const WorkspaceChatPanel = ({
         (turn.state === "unknown" || turn.state === "accepted_unsent" || turn.state === "generated_unsaved")
       )
     : null
-  const sendRecovery = !recovery ? null : recovery.turn.state === "unknown" ? "unknown" : "review"
+  const sendRecovery = !recovery
+    ? null
+    : recovery.turn.state === "unknown" && !recovery.turn.admission
+      ? "unknown"
+      : "review"
+  const activeRecoveryKey =
+    recovery && lastInputId && serverChatId && recoveryReference?.owner_key
+      ? `${recoveryReference.owner_key}:${serverChatId}:${lastInputId}`
+      : null
+
+  React.useEffect(() => {
+    if (isSending) return
+    if (activeRecoveryKey) {
+      observedRecoveryKeyRef.current = activeRecoveryKey
+      return
+    }
+    if (observedRecoveryKeyRef.current) {
+      observedRecoveryKeyRef.current = null
+      setSendError(null)
+      setFailedTurn(null)
+    }
+  }, [activeRecoveryKey, isSending])
 
   React.useEffect(() => {
     onRuntimeStateChange?.({
@@ -587,6 +620,7 @@ export const WorkspaceChatPanel = ({
         }
       }
       activeTurnRef.current = attempt
+      observedRecoveryKeyRef.current = null
       setLastInputId(attempt.request.requestOverrides.tldwTurn?.user_message_id ?? null)
       setPreparationPending(true)
       setSettledAttempt(null)
