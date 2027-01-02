@@ -326,3 +326,79 @@ def test_media_collections_router_exposes_collection_crud(
         assert loaded["metadata"]["conference_name"] == "Conference"
         assert loaded["items"][0]["media_id"] == 321
         assert loaded["items"][0]["content_item_id"] == 654
+
+
+def test_media_page_batches_ordered_items_for_only_requested_owner(collections_db, monkeypatch):
+    """Count, page and one ordered child query suffice for a full page."""
+    db = collections_db
+    expected = {}
+    for index in range(101):
+        parent = db.create_media_collection(name=f"Conference {index}", kind="conference")
+        expected[parent.id] = []
+        if index != 99:
+            for ordinal in (2, 1):
+                item = db.add_media_collection_item(
+                    collection_id=parent.id, ordinal=ordinal, source_url=f"https://example.org/{index}/{ordinal}"
+                )
+                expected[parent.id].insert(0, item)
+    # A historical child with the same parent id and a different owner must stay private.
+    db.backend.execute("UPDATE media_collection_items SET user_id=? WHERE id=?", ("other", item.id))
+    expected[parent.id].remove(item)
+    other = CollectionsDatabase.from_backend("other", db.backend)
+    other.create_media_collection(name="Private", kind="conference")
+    statements = []
+    execute = db.backend.execute
+
+    def count(query, *args, **kwargs):
+        statements.append(query)
+        return execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(db.backend, "execute", count)
+    page, total = db.list_media_collections(size=100)
+    assert total == 101
+    assert len(page) == 100
+    assert {row.id: row.items for row in page} == dict(list(expected.items())[1:])
+    assert len(statements) == 3
+    assert sum("FROM media_collection_items" in sql for sql in statements) == 1
+    second, total = db.list_media_collections(page=2, size=100)
+    assert total == 101 and [row.id for row in second] == list(expected)[:1]
+    assert db.list_media_collections(page=3, size=100) == ([], 101)
+
+
+def test_media_mutations_decode_only_returned_children(collections_db, monkeypatch):
+    db = collections_db
+    parent = db.create_media_collection(name="Talks", kind="conference")
+    decoded = []
+    decode = db._row_to_media_collection_item
+    execute = db.backend.execute
+    child_reads = []
+
+    def count_reads(query, *args, **kwargs):
+        if "FROM media_collection_items" in query and "source_url" in query:
+            child_reads.append(query)
+        return execute(query, *args, **kwargs)
+
+    def record(row):
+        decoded.append(row["id"])
+        return decode(row)
+
+    monkeypatch.setattr(db, "_row_to_media_collection_item", record)
+    monkeypatch.setattr(db.backend, "execute", count_reads)
+    items = [
+        db.add_media_collection_item(collection_id=parent.id, source_url=f"https://example.org/{i}") for i in range(100)
+    ]
+    assert decoded == [item.id for item in items]
+    assert len(child_reads) == 100
+    decoded.clear()
+    assert db.update_media_collection(parent.id, name="New name").items == items
+    assert decoded == [item.id for item in items]
+    decoded.clear()
+    assert db.delete_media_collection(parent.id)
+    assert decoded == []
+    assert len(child_reads) == 101
+    with pytest.raises(KeyError, match="media_collection_not_found"):
+        db.add_media_collection_item(collection_id=parent.id, source_url="https://example.org/missing")
+    with pytest.raises(KeyError, match="media_collection_not_found"):
+        db.update_media_collection(parent.id, name="Absent")
+    with pytest.raises(KeyError, match="media_collection_not_found"):
+        db.delete_media_collection(parent.id)
