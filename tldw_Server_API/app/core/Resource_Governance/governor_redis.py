@@ -27,6 +27,7 @@ from .governor import (
     RGDecision,
     RGRequest,
     _DailyCapReservation,
+    _Deadlines,
 )
 from .metrics_rg import _labels, ensure_rg_metrics_registered, rg_metrics_entity_label_enabled
 from .operation_replay import callback_key, check_replay, reservation_identity
@@ -288,6 +289,7 @@ class RedisResourceGovernor(ResourceGovernor):
         self._fail_mode = rg_redis_fail_mode()
         self._unreachable_cooldown_s = _redis_unreachable_cooldown_s()
         self._local_handles: dict[str, dict[str, Any]] = {}
+        self._local_deadlines = _Deadlines[str]()
         self._tokens_lua_sha: str | None = None
         self._multi_lua_sha: str | None = None
         self._last_used_tokens_lua: bool | None = None
@@ -320,8 +322,6 @@ class RedisResourceGovernor(ResourceGovernor):
         # now >= window_end, and a changed (limit, window) resets it.
         self._requests_accept_window: dict[tuple[str, str, str], tuple[float, int, int, int]] = {}
         self._last_evict = self._time()
-        # Handles issued by fallback-to-memory reserve paths
-        self._fallback_handles: set[str] = set()
         ensure_rg_metrics_registered()
         # Pin a metrics registry reference at construction time to avoid
         # writing to a different registry instance if modules reload in tests.
@@ -491,6 +491,10 @@ class RedisResourceGovernor(ResourceGovernor):
         bucket whose leases all lapsed) changes no decision, so dropping it is lossless:
         the entity's next request behaves exactly as if the entry had never existed.
         """
+        for handle_id in self._local_deadlines.due(now):
+            self._local_handles.pop(handle_id, None)
+        if self._stub_delegate is not None:
+            self._stub_delegate._purge_expired(now)
         if now - self._last_evict < _EVICT_INTERVAL_SEC:
             return
         self._last_evict = now
@@ -786,7 +790,8 @@ class RedisResourceGovernor(ResourceGovernor):
         client = await self._client_get()
         script = """
         local now = tonumber(ARGV[1])
-        local base = 2
+        local margin = tonumber(ARGV[2])
+        local base = 3
         local denied = {}
         for i, key in ipairs(KEYS) do
           local limit, window, ttl, units = tonumber(ARGV[base]), tonumber(ARGV[base+1]),
@@ -802,12 +807,16 @@ class RedisResourceGovernor(ResourceGovernor):
           base = base + 4 + units
         end
         if #denied > 0 then return denied end
-        base = 2
+        base = 3
         for _, key in ipairs(KEYS) do
           local window, ttl, units = tonumber(ARGV[base+1]), tonumber(ARGV[base+2]), tonumber(ARGV[base+3])
           local score = window > 0 and now or now + ttl
           for n = 1, units do redis.call('ZADD', key, score, ARGV[base+3+n]) end
-          if window > 0 then redis.call('EXPIRE', key, ttl) end
+          if window == 0 then
+            local latest = redis.call('ZRANGE', key, -1, -1, 'WITHSCORES')
+            ttl = math.ceil(tonumber(latest[2]) - now) + margin
+          end
+          redis.call('EXPIRE', key, ttl)
           base = base + 4 + units
         end
         return {}
@@ -848,7 +857,7 @@ class RedisResourceGovernor(ResourceGovernor):
             args.extend([entry.limit, entry.window, entry.ttl, len(entry.members), *entry.members])
         try:
             sha = await self._ensure_multi_reserve_lua()
-            result = await client.evalsha(sha, len(keys), *keys, now, *args)
+            result = await client.evalsha(sha, len(keys), *keys, now, _WINDOW_TTL_MARGIN_S, *args)
         except _RG_NONCRITICAL_EXCEPTIONS as exc:
             self._last_used_multi_lua = False
             self._multi_lua_sha = None
@@ -891,13 +900,21 @@ class RedisResourceGovernor(ResourceGovernor):
                             denied[entry.category] = max(denied.get(entry.category, 0), wait)
                     if denied:
                         return denied
+                    # A short lease cannot shorten the lifetime of a longer sibling.
+                    ttls = {}
+                    for entry in entries:
+                        if entry.window:
+                            ttls[entry.key] = entry.ttl
+                        else:
+                            latest = await pipe.zrange(entry.key, -1, -1, withscores=True)
+                            remaining = latest[0][1] - now if latest else 0
+                            ttls[entry.key] = _window_ttl(max(entry.ttl, remaining))
                     pipe.multi()
                     for entry in entries:
                         pipe.zremrangebyscore(entry.key, "-inf", now - entry.window)
                         score = now if entry.window else now + entry.ttl
                         pipe.zadd(entry.key, dict.fromkeys(entry.members, score))
-                        if entry.window:
-                            pipe.expire(entry.key, entry.ttl)
+                        pipe.expire(entry.key, ttls[entry.key])
                     await pipe.execute()
                     return {}
                 except WatchError:
@@ -966,6 +983,7 @@ class RedisResourceGovernor(ResourceGovernor):
         return not (await self._is_real_redis())
 
     async def check(self, req: RGRequest) -> RGDecision:
+        self._maybe_evict_idle(self._time())
         # Use native logic for both real Redis and in-memory stub.
         policy_id = req.tags.get("policy_id") or "default"
         pol = self._get_policy(policy_id)
@@ -1375,6 +1393,7 @@ class RedisResourceGovernor(ResourceGovernor):
                 bucket.pop(member, None)
         if attempt.handle:
             self._local_handles.pop(attempt.handle, None)
+            self._local_deadlines.discard(attempt.handle)
             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                 await client.delete(self._keys.handle(attempt.handle))
         await self._undo_daily_admission(attempt.daily_caps, *self._parse_entity(req.entity))
@@ -1393,6 +1412,7 @@ class RedisResourceGovernor(ResourceGovernor):
         return None
 
     async def reserve(self, req: RGRequest, op_id: str | None = None) -> tuple[RGDecision, str | None]:
+        self._maybe_evict_idle(self._time())
         client = await self._client_get()
         if op_id:
             scope, fingerprint = reservation_identity(req, op_id)
@@ -1450,7 +1470,7 @@ class RedisResourceGovernor(ResourceGovernor):
         published = False
         try:
             decision, handle = await self._reserve_once(req, op_id, attempt)
-            if identity and handle not in self._fallback_handles:
+            if identity and not (self._stub_delegate and self._stub_delegate.owns_handle(handle)):
                 scope, fingerprint = identity
                 receipt = json.dumps({
                     "type": "reserve", "fingerprint": fingerprint, "decision": decision.__dict__, "handle_id": handle,
@@ -1478,6 +1498,18 @@ class RedisResourceGovernor(ResourceGovernor):
         finally:
             if not published:
                 await self._discard_pending(client, req, attempt)
+
+    @staticmethod
+    async def _store_handle(client: Any, key: str, record: dict[str, str], ttl: int, *, atomic: bool) -> None:
+        """Keep a Redis hash and its expiry in the same transaction on the shared backend."""
+        if atomic:
+            async with client.pipeline() as pipe:
+                pipe.hset(key, mapping=record)
+                pipe.expire(key, ttl)
+                await pipe.execute()
+        else:
+            await client.hset(key, mapping=record)
+            await client.expire(key, ttl)
 
     async def _early_window_denial(self, req: RGRequest, policy_id: str) -> RGDecision | None:
         """Bootstrap test windows and enforce active request floors before checking capacity."""
@@ -1741,10 +1773,7 @@ class RedisResourceGovernor(ResourceGovernor):
                 await self._zrem_members(key=key, members=mems)
         if fallback_to_memory and self._stub_delegate is not None:
             # Redis rejected the window write: this worker's memory governor counts the request.
-            dec_f, handle_f = await self._stub_delegate.reserve(daily_req, op_id=op_id)
-            if handle_f:
-                self._fallback_handles.add(handle_f)
-            return dec_f, handle_f
+            return await self._stub_delegate.reserve(daily_req, op_id=op_id)
         try:
             # Establish deny-until/backoff using the computed retry_after for stability
             now_df = self._time()
@@ -1882,7 +1911,8 @@ class RedisResourceGovernor(ResourceGovernor):
                             bucket[mem] = float(expires_at)
                         try:
                             if native_error is None:
-                                await client.zadd(key, {mem: float(expires_at) for mem in members})
+                                await client.zadd(key, dict.fromkeys(members, float(expires_at)))
+                                await client.expire(key, _window_ttl(max(bucket.values()) - now))
                         except _RG_NONCRITICAL_EXCEPTIONS as exc:
                             # Redis rejects the write (OOM, READONLY): only this worker counts the lease.
                             log_redis_failure(self._keys.ns, exc)
@@ -1940,12 +1970,24 @@ class RedisResourceGovernor(ResourceGovernor):
             added_members.setdefault(cat, {}).update(scopes)
         return None
 
-    async def _publish_reservation_handle(self, reservation: _RedisReservation, client: Any) -> None:
+    async def _publish_reservation_handle(
+        self, reservation: _RedisReservation, client: Any, *, live_reserved: bool,
+    ) -> None:
         """Publish settlement amounts and update acceptance windows after all caps pass."""
         req, added_members = reservation.request, reservation.members
         policy_id, pol = reservation.policy_id, reservation.policy
         handle_id, now = reservation.handle_id, reservation.now
+        lease_ttl = max(
+            (
+                max(1, lease_limits(
+                    pol, cat, req.categories.get(cat) or {}, reservation.entity_scope, reservation.entity_value
+                )[1])
+                for cat in added_members if cat in ("streams", "jobs")
+            ),
+            default=0,
+        )
         # Persist handle
+        persisted = False
         try:
             # Persist actual reserved amounts per category (in request units, e.g. tokens)
             # based on members added; commit() computes refunds against these.
@@ -1955,19 +1997,22 @@ class RedisResourceGovernor(ResourceGovernor):
                 req_units = int((req.categories.get(cat) or {}).get("units") or 0)
                 quantum = _window_members(cat, int((pol.get(cat) or {}).get("per_min") or 0))[0]
                 reserved_by_cat[cat] = min(req_units, min(counts) * quantum) if counts else req_units
-            await client.hset(
-                self._keys.handle(handle_id),
-                mapping={
-                    "entity": req.entity,
-                    "policy_id": policy_id,
-                    "categories": json.dumps(reserved_by_cat),
-                    "created_at": str(now),
-                    "members": json.dumps({
-                        cat: {f"{sc}:{ev}": mems for (sc, ev), mems in scopes.items()} for cat, scopes in added_members.items()
-                    }),
-                },
-            )
-            await client.expire(self._keys.handle(handle_id), 86400)
+            hkey = self._keys.handle(handle_id)
+            record = {
+                "entity": req.entity,
+                "policy_id": policy_id,
+                "categories": json.dumps(reserved_by_cat),
+                "created_at": str(now),
+                "members": json.dumps(
+                    {
+                        cat: {f"{sc}:{ev}": mems for (sc, ev), mems in scopes.items()}
+                        for cat, scopes in added_members.items()
+                    }
+                ),
+            }
+            ttl = max(86400, _window_ttl(lease_ttl))
+            await self._store_handle(client, hkey, record, ttl, atomic=live_reserved)
+            persisted = True
         except _RG_NONCRITICAL_EXCEPTIONS:
             pass
         # Best-effort: ensure a success-path decision metric per category, in case
@@ -2027,17 +2072,29 @@ class RedisResourceGovernor(ResourceGovernor):
                             )
         except _RG_NONCRITICAL_EXCEPTIONS:
             pass
-        # Also keep local map for best-effort release in tests / single-process
-        self._local_handles[handle_id] = {
-            "entity": req.entity,
-            "policy_id": policy_id,
-            "categories": {cat: int(cnt) for cat, cnt in (reserved_by_cat if 'reserved_by_cat' in locals() else {}).items()},
-            "members": {cat: {f"{sc}:{ev}": mems for (sc, ev), mems in scopes.items()} for cat, scopes in added_members.items()},
-        }
+        # Remember counts per charged scope, never a second copy of all members.
+        # The handle UUID and member index recover the exact names on an outage.
+        if added_members:
+            rate_ttl = max(
+                (_rate_window(pol, cat)[1] for cat in added_members if cat in ("requests", "tokens")),
+                default=0,
+            )
+            self._local_handles[handle_id] = {
+                "entity": req.entity,
+                "policy_id": policy_id,
+                "persisted": persisted,
+                "rate_until": now + rate_ttl,
+                "lease_until": now + lease_ttl,
+                "categories": reserved_by_cat,
+                "counts": {
+                    cat: {f"{sc}:{ev}": len(mems) for (sc, ev), mems in scopes.items()}
+                    for cat, scopes in added_members.items()
+                },
+            }
+            self._local_deadlines.schedule(handle_id, now + max(lease_ttl, rate_ttl))
 
     async def _reserve_once(self, req: RGRequest, op_id: str | None, attempt: _PendingAdmission) -> tuple[RGDecision, str | None]:
         # Use native logic for both real Redis and in-memory stub.
-        self._maybe_evict_idle(self._time())
         client = await self._client_get()
         policy_id = req.tags.get("policy_id") or "default"
 
@@ -2051,10 +2108,7 @@ class RedisResourceGovernor(ResourceGovernor):
 
         dec = await self.check(req)
         if (dec.details or {}).get("fallback_memory") and self._stub_delegate is not None:
-            dec_f, handle_f = await self._stub_delegate.reserve(req, op_id=op_id)
-            if handle_f:
-                self._fallback_handles.add(handle_f)
-            return dec_f, handle_f
+            return await self._stub_delegate.reserve(req, op_id=op_id)
         if not dec.allowed:
             await self._record_reserve_denial(req, policy_id, dec)
             return dec, None
@@ -2095,12 +2149,6 @@ class RedisResourceGovernor(ResourceGovernor):
                     await client.expire(self._keys.handle(handle_id), 86400)
                 except _RG_NONCRITICAL_EXCEPTIONS:
                     pass
-                self._local_handles[handle_id] = {
-                    "entity": req.entity,
-                    "policy_id": dec.details.get("policy_id") or req.tags.get("policy_id") or "default",
-                    "categories": {k: int((v or {}).get("units") or 0) for k, v in req.categories.items()},
-                    "members": {},
-                }
                 return dec, handle_id
         except _RG_NONCRITICAL_EXCEPTIONS:
             pass
@@ -2184,10 +2232,7 @@ class RedisResourceGovernor(ResourceGovernor):
                                 else:
                                     # Redis dropped after check() passed: the worker's memory governor counts the
                                     # request, as at check(). Nothing has been added to Redis yet.
-                                    dec_f, handle_f = await self._stub_delegate.reserve(daily_req, op_id=op_id)
-                                    if handle_f:
-                                        self._fallback_handles.add(handle_f)
-                                    return dec_f, handle_f
+                                    return await self._stub_delegate.reserve(daily_req, op_id=op_id)
                             counts.append(int(cnt))
                             if not ok:
                                 ok_all = False
@@ -2223,7 +2268,7 @@ class RedisResourceGovernor(ResourceGovernor):
                         added_members.setdefault(category, {})
                         for sc, ev in self._scope_pairs(pol, entity_scope, entity_value):
                             key = self._keys.win(policy_id, category, sc, ev)
-                            members = [f"{handle_id}:{sc}:{ev}:{i}:{uuid.uuid4().hex}" for i in range(units_m)]
+                            members = [f"{handle_id}:{sc}:{ev}:{i}" for i in range(units_m)]
                             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):  # the check above applied the fail mode
                                 await self._add_members(key=key, members=members, now=now, window=window)
                             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
@@ -2292,13 +2337,38 @@ class RedisResourceGovernor(ResourceGovernor):
             if daily_denial is not None:
                 return daily_denial, None
 
-        await self._publish_reservation_handle(reservation, client)
+        await self._publish_reservation_handle(reservation, client, live_reserved=live_reserved)
         return dec, handle_id
 
+    def _local_handle(self, handle_id: str) -> dict[str, Any] | None:
+        """Expand a live worker backup only if the Redis handle is unavailable."""
+        local = self._local_handles.get(handle_id)
+        if not local:
+            return None
+        members = {
+            cat: {scope: [f"{handle_id}:{scope}:{i}" for i in range(count)] for scope, count in counts.items()}
+            for cat, counts in local["counts"].items()
+        }
+        return {**local, "members": members}
+
+    async def _settlement_handle(self, client: Any, handle_id: str) -> dict[str, Any] | None:
+        """An empty read of a published handle means another worker settled it."""
+        try:
+            data = await client.hgetall(self._keys.handle(handle_id))
+        except _RG_NONCRITICAL_EXCEPTIONS:
+            return self._local_handle(handle_id)
+        if data:
+            return dict(data)
+        if self._local_handles.get(handle_id, {}).get("persisted"):
+            self._local_handles.pop(handle_id, None)
+            self._local_deadlines.discard(handle_id)
+            return None
+        return self._local_handle(handle_id)
+
     async def commit(self, handle_id: str, actuals: dict[str, int] | None = None, op_id: str | None = None) -> None:
-        if handle_id in self._fallback_handles and self._stub_delegate is not None:
+        self._maybe_evict_idle(self._time())
+        if self._stub_delegate is not None and self._stub_delegate.owns_handle(handle_id):
             await self._stub_delegate.commit(handle_id, actuals, op_id)
-            self._fallback_handles.discard(handle_id)
             return
         # Delegate in explicit stub-rate mode
         if self._use_stub_rate():
@@ -2316,15 +2386,9 @@ class RedisResourceGovernor(ResourceGovernor):
                         return
         try:
             hkey = self._keys.handle(handle_id)
-            try:
-                data = await client.hgetall(hkey)
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                # Redis is down: release from this process's copy, or the lease blocks its slot until TTL.
-                data = None
+            data = await self._settlement_handle(client, handle_id)
             if not data:
-                data = self._local_handles.get(handle_id) or {}
-                if not data:
-                    return
+                return
             policy_id = data.get("policy_id") or "default"
             entity = data.get("entity") or ""
             entity_scope, entity_value = self._parse_entity(entity)
@@ -2461,6 +2525,7 @@ class RedisResourceGovernor(ResourceGovernor):
             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                 await client.delete(hkey)
             self._local_handles.pop(handle_id, None)
+            self._local_deadlines.discard(handle_id)
         except _RG_NONCRITICAL_EXCEPTIONS as e:
             if self._fail_mode == "fail_open":
                 return
@@ -2472,7 +2537,8 @@ class RedisResourceGovernor(ResourceGovernor):
                 await client.set(self._keys.op(commit_op_key), json.dumps({"type": "commit", "handle_id": handle_id}), ex=86400)
 
     async def refund(self, handle_id: str, deltas: dict[str, int] | None = None, op_id: str | None = None) -> None:
-        if handle_id in self._fallback_handles and self._stub_delegate is not None:
+        self._maybe_evict_idle(self._time())
+        if self._stub_delegate is not None and self._stub_delegate.owns_handle(handle_id):
             await self._stub_delegate.refund(handle_id, deltas, op_id)
             return
         # Delegate in explicit stub-rate mode
@@ -2491,11 +2557,9 @@ class RedisResourceGovernor(ResourceGovernor):
                         return
         try:
             hkey = self._keys.handle(handle_id)
-            data = await client.hgetall(hkey)
+            data = await self._settlement_handle(client, handle_id)
             if not data:
-                data = self._local_handles.get(handle_id) or {}
-                if not data:
-                    return
+                return
             policy_id = data.get("policy_id") or "default"
             pol = self._get_policy(policy_id)
             members_raw = data.get("members")
@@ -2573,8 +2637,46 @@ class RedisResourceGovernor(ResourceGovernor):
         except _RG_NONCRITICAL_EXCEPTIONS:
             pass
 
+    @staticmethod
+    async def _renew_lease(
+        client: Any, key: str, hkey: str, members: list[str], now: float, ttl: int, *, persisted: bool
+    ) -> bool:
+        """Renew and set expiry through the last member under one Redis watch."""
+        from redis.exceptions import WatchError
+
+        scores = dict.fromkeys(members, now + ttl)
+        if getattr(client, "_tldw_is_stub", False) or client.__class__.__name__ == "InMemoryAsyncRedis":
+            if persisted and float(await client.zscore(key, members[0]) or 0) <= now:
+                return False
+            await client.zadd(key, scores)
+            newest = await client.zrange(key, -1, -1)
+            deadline = await client.zscore(key, newest[0]) if newest else None
+            await client.expire(key, _window_ttl(max(ttl, float(deadline or now) - now)))
+            return True
+        while True:
+            async with client.pipeline() as pipe:
+                try:
+                    await pipe.watch(key, hkey)
+                    if persisted:
+                        score = await pipe.zscore(key, members[0])
+                        if score is None or score <= now or not await pipe.exists(hkey):
+                            return False
+                    # Even when renewing the longest member to a shorter TTL,
+                    # keep the key until the last other lease has expired.
+                    latest = await pipe.zrevrange(key, 0, len(members), withscores=True)
+                    remaining = next((expiry - now for member, expiry in latest if member not in scores), 0)
+                    pipe.multi()
+                    pipe.zadd(key, scores)
+                    pipe.expire(key, _window_ttl(max(remaining, ttl)))
+                    pipe.expire(hkey, max(86400, _window_ttl(ttl)))
+                    await pipe.execute()
+                    return True
+                except WatchError:
+                    continue
+
     async def renew(self, handle_id: str, ttl_s: int) -> None:
-        if handle_id in self._fallback_handles and self._stub_delegate is not None:
+        self._maybe_evict_idle(self._time())
+        if self._stub_delegate is not None and self._stub_delegate.owns_handle(handle_id):
             await self._stub_delegate.renew(handle_id, ttl_s)
             return
         # Delegate in explicit stub-rate mode
@@ -2589,12 +2691,15 @@ class RedisResourceGovernor(ResourceGovernor):
                 data = await client.hgetall(hkey)
             except _RG_NONCRITICAL_EXCEPTIONS:
                 data = None
+            reachable = data is not None
+            persisted = bool(data)
             if not data:
-                # Redis is down, or never saw a lease taken during an outage: renew this process's copy,
-                # or the lease lapses after its TTL while still held.
-                data = self._local_handles.get(handle_id)
-            if not data:
-                return
+                local = self._local_handle(handle_id)
+                if not local or local["lease_until"] <= self._time() or (data is not None and local["persisted"]):
+                    # A successful empty read means another worker already settled it.
+                    return
+                data = local
+                persisted = local["persisted"]
             policy_id = data.get("policy_id") or "default"
             entity = data.get("entity") or ""
             entity_scope, entity_value = self._parse_entity(entity)
@@ -2622,9 +2727,19 @@ class RedisResourceGovernor(ResourceGovernor):
                             members_list = []
                         if not members_list:
                             members_list = [f"{handle_id}:{sc}:{ev}"]
-                        # Update real Redis ZSET (best-effort)
+                        ttl = max(1, int(ttl_s))
+                        renewed = True
                         with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                            await client.zadd(key, {mem: now + max(1, int(ttl_s)) for mem in members_list})
+                            if reachable:
+                                renewed = await self._renew_lease(
+                                    client, key, hkey, members_list, now, ttl, persisted=persisted
+                                )
+                        if not renewed:
+                            continue
+                        if handle_id in self._local_handles:
+                            self._local_handles[handle_id]["lease_until"] = now + ttl
+                            rate_until = self._local_handles[handle_id]["rate_until"]
+                            self._local_deadlines.schedule(handle_id, max(now + ttl, rate_until))
                         # Update stub TTL and gauge
                         try:
                             bucket = self._stub_leases.setdefault(key, {})
@@ -2644,9 +2759,9 @@ class RedisResourceGovernor(ResourceGovernor):
             pass
 
     async def release(self, handle_id: str) -> None:
-        if handle_id in self._fallback_handles and self._stub_delegate is not None:
+        self._maybe_evict_idle(self._time())
+        if self._stub_delegate is not None and self._stub_delegate.owns_handle(handle_id):
             await self._stub_delegate.release(handle_id)
-            self._fallback_handles.discard(handle_id)
             return
         # Delegate in explicit stub-rate mode
         if self._use_stub_rate():

@@ -149,6 +149,25 @@ Notes
 
 A reservation acquires all configured request and token windows and stream and job slots together across the caller’s active scopes. A live capacity denial leaves the caller’s other limits available. Retries of an explicit operation on a functioning Redis backend return the published handle or denial while its receipt lives. If Redis loses the receipt, the daily ledger still recognizes that operation’s completed charge. A cancelled, unpublished admission releases its own charges so a later retry can spend normally.
 
+### Expiry and idle entities
+
+The memory governor tracks deadlines for reservations, operation results and
+individual leases. Activity on any entity drains expired entries. Renewal
+updates live leases, and a release can still find leases that outlast the
+default handle lifetime. Checks and denials leave no new full buckets behind.
+An idle bucket can be reclaimed after ten minutes only if it has fully refilled.
+A slower policy therefore retains its debt for as long as necessary.
+
+Redis rate windows expire after their window plus a clock-skew allowance.
+Each lease sorted set expires after its last member plus the same allowance,
+including when different callers supply different lease durations. Shared
+operation receipts retain their existing replay period. Workers retain counts
+per charged scope until the last applicable window or lease ends, so a
+temporary Redis failure can still be handled locally. A successful read
+showing that a published handle is gone prevents an old worker from renewing
+or refunding work already settled elsewhere.
+
+
 ## Simple Middleware (default‑on)
 
 - Resolution order: path-based mapping (`route_map.by_path`) first, then tag-based mapping (`route_map.by_tag`). Wildcards like `/api/v1/chat/*` match by prefix.

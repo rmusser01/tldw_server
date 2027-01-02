@@ -7,7 +7,6 @@ from tldw_Server_API.app.core.Resource_Governance import RedisResourceGovernor, 
 
 pytestmark = pytest.mark.rate_limit
 
-
 class FakeTime:
     def __init__(self, t0: float = 0.0):
         self.t = t0
@@ -38,6 +37,8 @@ async def test_requests_burst_vs_steady_monotonic_retry_after_under_stub(monkeyp
     ft = FakeTime(0.0)
     ns = "rg_p_req_stub"
     rg = RedisResourceGovernor(policy_loader=_Loader(), time_source=ft, ns=ns)
+    # Force-stub smoothing alone still selects the memory fallback when a real
+    # Redis URL is configured. Exercise the sliding-window stub in every environment.
     rg._client = InMemoryAsyncRedis()
     e = "user:req"
     pol = {"requests": {"units": 1}}
