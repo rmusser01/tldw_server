@@ -38,7 +38,7 @@ async def service(request, monkeypatch, tmp_path):
 
 
 @pytest.fixture(params=["workflow", "acp"])
-async def schedule_api(request, service):
+async def schedule_api(request, service, saved_schedule_target):
     app = FastAPI()
     app.include_router(scheduler_workflows.router)
     app.include_router(acp_schedules.router, prefix="/api/v1")
@@ -53,6 +53,8 @@ async def schedule_api(request, service):
             body = {"name": "Daily", "cron": "0 9 * * *", "timezone": "UTC", "enabled": enabled}
             if acp:
                 body["prompt"] = "Summarize"
+            else:
+                body["workflow_id"] = saved_schedule_target()
             response = await client.post(url, json=body)
             assert response.is_success, response.text  # nosec B101
             return response.json()["id"]
@@ -67,6 +69,33 @@ async def schedule_api(request, service):
             return next(row for row in data if row["id"] == sid) if acp else data
 
         yield create, edit, read
+
+
+@pytest.mark.parametrize("schedule_api", ["workflow"], indirect=True)
+async def test_reactivation_cannot_enable_a_replacement_after_target_validation(
+    service, schedule_api, saved_schedule_target, monkeypatch,
+):
+    """Importing another owner's schedule during validation must invalidate the edit."""
+    svc, reader = service
+    create, edit, _ = schedule_api
+    sid = await create(enabled=False)
+    validate = workflows_scheduler.validate_schedule_target
+
+    async def validate_then_replace(*args, **kwargs):
+        await validate(*args, **kwargs)
+        reader.delete_schedule(sid)
+        reader.create_schedule(
+            id=sid, tenant_id="default", user_id="2", workflow_id=saved_schedule_target("2"),
+            name="Replacement", cron="0 9 * * *", timezone="UTC", inputs={}, enabled=False,
+        )
+
+    monkeypatch.setattr(workflows_scheduler, "validate_schedule_target", validate_then_replace)
+    response = await edit(sid, enabled=True)
+    assert response.status_code == 200, response.text  # nosec B101 -- Mounted edit response contract.
+    assert response.json() == {"ok": False}  # nosec B101 -- A stale write must not report success.
+    replacement = reader.get_schedule(sid)
+    assert replacement.user_id == "2" and not replacement.enabled  # nosec B101 -- Preserve the new owner's state.
+    assert svc._aps.get_job(sid) is None  # nosec B101 -- A refused edit cannot publish a timer.
 
 
 @pytest.mark.parametrize("enabled", [True, False])
