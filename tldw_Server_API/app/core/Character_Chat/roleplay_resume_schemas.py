@@ -61,6 +61,14 @@ class RoleplayResumeCompletionV1(HistoryWireModel):
     expected: RoleplayResumeFenceV1
 
 
+class RoleplayStreamPersistV1(HistoryWireModel):
+    """A protected stream's terminal proof and original generation request."""
+
+    generation: RoleplayResumeCompletionV1
+    content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    grant: str = Field(min_length=1, max_length=8192, repr=False)
+
+
 class RoleplayResumeCompletionResultV1(HistoryWireModel):
     """Original dispatch fence and exact authoritative save outcome."""
 

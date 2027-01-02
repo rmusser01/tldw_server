@@ -1,4 +1,5 @@
 import React from "react";
+import { ConfigProvider } from "antd";
 import {
   act,
   fireEvent,
@@ -260,6 +261,14 @@ const issueFreshDestination = (
 }
 const physicalSetHistoryId = useStoreMessageOption.getState().setHistoryId
 
+// jsdom has no layout or transition completion. Keep the real portals,
+// controls and keyboard paths while using AntD's reduced-motion mode.
+const ReducedMotion = ({ children }: React.PropsWithChildren) => (
+  <ConfigProvider theme={{ token: { motion: false } }}>
+    {children}
+  </ConfigProvider>
+);
+
 const renderDrawer = (
   props: Partial<React.ComponentProps<typeof RolePlaySetupDrawer>> = {},
 ) => {
@@ -290,22 +299,31 @@ const renderDrawer = (
       </>
     );
   };
-  const view = render(<Harness />);
+  const view = render(<Harness />, { wrapper: ReducedMotion });
   return { onApply, onClose, rerender: () => view.rerender(<Harness />) };
+};
+
+// Avoid a full accessible-name walk of every portal while waiting for the
+// account-bound read. Keep the same button, focus and keyboard assertions.
+const applyButton = () => screen.getByLabelText("Apply", { selector: "button" });
+const noCharacterButton = async () => {
+  const picker = within(await screen.findByTestId("assistant-select-panel"));
+  return picker.findByRole("button", { name: "No character" });
+};
+const editScene = async (user: ReturnType<typeof userEvent.setup>, suffix: string) => {
+  const notes = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Scene notes" });
+  await user.click(notes);
+  fireEvent.change(notes, { target: { value: notes.value + suffix } });
+  return notes;
 };
 
 const choosePersona = async () => {
   const user = userEvent.setup();
-  await waitFor(() =>
-    expect(
-      screen.getByRole("button", { name: "Apply" }),
-    ).toBeEnabled(),
-  );
+  await waitFor(() => expect(applyButton()).toBeEnabled());
   await user.click(screen.getByTestId("character-select"));
-  await user.click(await screen.findByRole("tab", { name: "Personas" }));
-  await user.click(
-    await screen.findByRole("button", { name: "Guide Persona" }),
-  );
+  const picker = within(await screen.findByTestId("assistant-select-panel"));
+  await user.click(await picker.findByRole("tab", { name: "Personas" }));
+  await user.click(await picker.findByRole("button", { name: "Guide Persona" }));
   return user;
 };
 
@@ -360,7 +378,7 @@ describe("conversation setup identity", () => {
     const user = await choosePersona()
     mocks.historySelection = { getSignal: () => undefined, getCurrent: () => ({ owner: null, view: null }) }
     rerender()
-    const apply = screen.getByRole("button", { name: "Apply" })
+    const apply = applyButton()
     expect(apply).toBeDisabled()
     expect(apply).toHaveAccessibleDescription(/tracked persona.*unavailable.*overlay/i)
     expect(screen.getByTestId("character-select")).toHaveAccessibleName("Guide Persona")
@@ -387,7 +405,7 @@ describe("conversation setup identity", () => {
     const { rerender, onClose } = renderDrawer(props)
     const user = await openPicker()
     await user.click(await screen.findByRole("button", { name: "Ada" }))
-    await user.click(screen.getByRole("button", { name: "Apply" }))
+    await user.click(applyButton())
     expect(receipt.isCurrent?.()).toBe(true)
     props.characterId = published
     rerender()
@@ -417,7 +435,7 @@ describe("conversation setup identity", () => {
     )
     const { onClose } = renderDrawer({ onApply })
     const user = await choosePersona()
-    await user.click(screen.getByRole("button", { name: "Apply" }))
+    await user.click(applyButton())
     expect(mocks.saveScene).not.toHaveBeenCalled()
     await act(async () => {
       resume()
@@ -446,7 +464,7 @@ describe("conversation setup identity", () => {
     expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
     expect(mocks.setHistoryId).not.toHaveBeenCalled()
     expect(mocks.saveScene).not.toHaveBeenCalled()
-    await user.click(screen.getByRole("button", { name: "Apply" }))
+    await user.click(applyButton())
     await waitFor(() => expect(onApply).toHaveBeenCalledOnce())
     expect(onApply).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -469,10 +487,7 @@ describe("conversation setup identity", () => {
       const { onApply, onClose } = renderDrawer()
       const originalActor = useActorStore.getState().settings
       const user = await choosePersona()
-      await user.type(
-        screen.getByRole("textbox", { name: "Scene notes" }),
-        " draft"
-      )
+      await editScene(user, " draft")
       if (action === "Escape") await user.keyboard("{Escape}")
       else
         await user.click(
@@ -503,8 +518,7 @@ describe("conversation setup identity", () => {
   it.each(["Escape", "Close"])("retains the staged roleplay setup when %s dismissal is cancelled", async action => {
     const { onApply, onClose } = renderDrawer();
     const user = await choosePersona();
-    const notes = screen.getByRole("textbox", { name: "Scene notes" });
-    await user.type(notes, " retained draft");
+    const notes = await editScene(user, " retained draft");
     if (action === "Escape") await user.keyboard("{Escape}");
     else await user.click(screen.getByRole("button", { name: "Close" }));
     await user.click(await screen.findByRole("button", { name: "Keep editing" }));
@@ -516,11 +530,7 @@ describe("conversation setup identity", () => {
   it("closes the nested Persona picker first when Escape is pressed in search", async () => {
     const { onClose } = renderDrawer();
     const user = userEvent.setup();
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Apply" }),
-      ).toBeEnabled(),
-    );
+    await waitFor(() => expect(applyButton()).toBeEnabled());
     await user.click(screen.getByTestId("character-select"));
     await user.click(
       await screen.findByRole("textbox", {
@@ -593,9 +603,9 @@ describe("conversation setup identity", () => {
     mocks.saveScene.mockResolvedValueOnce(false)
     const { onApply, onClose } = renderDrawer()
     const user = await choosePersona()
-    await user.click(screen.getByRole("button", { name: "Apply" }))
+    await user.click(applyButton())
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /couldn't be saved/i
+      /scene save on this device is unconfirmed/i
     )
     expect(onApply).toHaveBeenCalledOnce()
     expect(onClose).not.toHaveBeenCalled()
@@ -618,12 +628,12 @@ describe("conversation setup identity", () => {
     mocks.saveScene.mockResolvedValueOnce(false)
     const { onApply, onClose } = renderDrawer()
     const user = await choosePersona()
-    await user.click(screen.getByRole("button", { name: "Apply" }))
+    await user.click(applyButton())
     await screen.findByRole("alert")
     fireEvent.change(screen.getByRole("textbox", { name: "Scene notes" }), {
       target: { value: "Corrected scene" }
     })
-    await user.click(screen.getByRole("button", { name: "Apply" }))
+    await user.click(applyButton())
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     expect(onApply).toHaveBeenCalledOnce()
     expect(mocks.saveScene).toHaveBeenLastCalledWith(
@@ -647,8 +657,8 @@ describe("conversation setup identity", () => {
     const none = await within(panel).findByRole("button", { name: "No character" });
     expect(within(panel).getAllByRole("button")[0]).toBe(none);
     await user.click(none);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(applyButton()).toBeEnabled());
+    await user.click(applyButton());
     await waitFor(() => expect(onApply).toHaveBeenCalledOnce());
     expect(onApply).toHaveBeenCalledWith(
       expect.objectContaining({ clearIdentity: true }),
@@ -660,7 +670,7 @@ describe("conversation setup identity", () => {
     renderDrawer();
     expect(await screen.findByTestId("character-select")).toHaveAccessibleName("Mira");
     const user = await openPicker();
-    await user.click(await screen.findByRole("button", { name: "No character" }));
+    await user.click(await noCharacterButton());
     await waitFor(() =>
       expect(screen.getByTestId("character-select")).toHaveAccessibleName("No character")
     );
@@ -674,11 +684,11 @@ describe("conversation setup identity", () => {
     mocks.saveScene.mockResolvedValueOnce(false);
     const { onApply, onClose } = renderDrawer();
     const user = await choosePersona();
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(applyButton());
     await screen.findByRole("alert");
     await user.click(screen.getByTestId("character-select"));
-    await user.click(await screen.findByRole("button", { name: "No character" }));
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(await noCharacterButton());
+    await user.click(applyButton());
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(onApply).toHaveBeenCalledTimes(2);
     expect(onApply).toHaveBeenLastCalledWith(
@@ -704,7 +714,7 @@ describe("conversation setup identity", () => {
       ) : null;
     };
     useBuddyManagementStore.setState({ hostReady: true, currentName: "Duck" });
-    render(<AvatarHost />);
+    render(<AvatarHost />, { wrapper: ReducedMotion });
     renderDrawer();
     try {
       const user = userEvent.setup();
@@ -748,9 +758,7 @@ describe("conversation setup identity", () => {
     savedChat();
     renderDrawer();
     await openPicker();
-    expect(
-      await screen.findByRole("button", { name: "No character" })
-    ).toHaveAccessibleDescription("Starts a new chat");
+    expect(await noCharacterButton()).toHaveAccessibleDescription("Starts a new chat");
   });
 
   it("labels nothing in a fresh chat", async () => {
@@ -784,8 +792,8 @@ describe("conversation setup identity", () => {
     const user = await openPicker();
     const panel = await screen.findByRole("tabpanel");
     await user.click(await within(panel).findByRole("button", { name: "Ada" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(applyButton()).toBeEnabled());
+    await user.click(applyButton());
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     for (const [payload] of onApply.mock.calls as unknown as [RolePlaySetupApplyPayload][])
       expect(payload.identitySelection).toBeUndefined();
@@ -811,9 +819,9 @@ describe("conversation setup identity", () => {
     const ada = await screen.findByRole("button", { name: "Ada" });
     expect(ada).toHaveAccessibleDescription("Starts a new chat");
     await user.click(ada);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
+    await waitFor(() => expect(applyButton()).toBeEnabled());
     const chat = useStoreMessageOption.getState();
-    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await user.click(applyButton());
     await waitFor(() => expect(onApply).toHaveBeenCalledOnce());
     const payload = (onApply.mock.calls[0] as unknown as [RolePlaySetupApplyPayload])[0];
     expect(payload.identitySelection?.metadata?.selectionMode).toBe("tracked");
@@ -935,7 +943,7 @@ describe("conversation setup identity", () => {
         />
       )
     }
-    const view = render(<Harness />)
+    const view = render(<Harness />, { wrapper: ReducedMotion })
     const user = userEvent.setup()
     try {
       await user.click(await screen.findByRole("button", { name: "Saved setups" }))
@@ -999,11 +1007,8 @@ describe("conversation setup identity", () => {
       const { onClose } = renderDrawer({ onApply })
       const originalActor = useActorStore.getState().settings
       const user = await choosePersona()
-      await user.type(
-        screen.getByRole("textbox", { name: "Scene notes" }),
-        " retained"
-      )
-      await user.click(screen.getByRole("button", { name: "Apply" }))
+      await editScene(user, " retained")
+      await user.click(applyButton())
       await screen.findByRole("alert")
       modelRevision++
       if (action === "Escape") await user.keyboard("{Escape}")
@@ -1071,9 +1076,7 @@ describe("conversation setup identity", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Scene notes" }), {
       target: { value: "Draft scene" },
     });
-    await user.click(
-      screen.getByRole("button", { name: "Apply" }),
-    );
+    await user.click(applyButton());
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /could not be applied/i,
     );

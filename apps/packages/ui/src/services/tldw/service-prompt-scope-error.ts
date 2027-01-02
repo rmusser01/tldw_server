@@ -372,6 +372,9 @@ export const isServicePromptRequestPath = (
     )
   }
   if (requestMethod !== "POST") return false
+  if (/^\/api\/v1\/chats\/[^/]+\/prompt-preview$/.test(pathname)) {
+    return path === `${pathname}?scope_type=global`
+  }
   if (pathname === "/api/v1/flashcards/review" || pathname === "/api/v1/flashcards/review-sessions/end") return true
   if (["/api/v1/flashcards", "/api/v1/flashcards/decks", "/api/v1/flashcards/generate", "/api/v1/flashcards/assets", "/api/v1/flashcards/bulk"].includes(pathname)) return true
   if (/^\/api\/v1\/chats\/[^/]+\/(?:completions\/persist|complete-v2|roleplay\/messages)$/.test(pathname)) return true

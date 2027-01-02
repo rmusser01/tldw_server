@@ -20,11 +20,11 @@ import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import {
   getActorSceneForChat,
-  saveActorSettingsForChat,
   type ActorSceneRead,
   type ActorSceneRecord
 } from "@/services/actor-settings"
 
+import { commitRolePlayScene, SceneActivationError } from "./role-play-scene-commit"
 import type { RolePlayState } from "./role-play-state"
 import { SavedRolePlaySetupsPanel } from "./SavedRolePlaySetupsPanel"
 import { assistantSwitchStartsNewChat, type SwitchChat } from "./character-switch"
@@ -196,6 +196,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     isCurrent: () => boolean
     sceneTarget: ActorSettingsTarget
     expectedRecord: ActorSceneRecord | null
+    savedScene?: ActorSceneRecord
   } | null>(null)
   const acceptedSettingsRef = React.useRef<{
     intent: string
@@ -829,27 +830,10 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         }
         settingsAccepted = true
         if (sceneProposal) {
-          const saved = await saveActorSettingsForChat({
-            historyId: destination.historyId,
-            serverChatId: destination.serverChatId,
-            settings: sceneProposal,
-            target: destination.sceneTarget,
-            expectedRecord: destination.expectedRecord,
-            validate_lease: isCurrent
-          })
-          if (!isCurrent()) return
-          if (!saved) throw new Error("Scene settings save failed")
-          const preview = summarizeRolePlayScene(sceneProposal)
-          if (
-            !applyScene({
-              target: destination.sceneTarget,
-              settings: sceneProposal,
-              preview: preview.prompt,
-              tokenCount: preview.tokenCount
-            })
-          )
-            return
-          if (!isCurrent()) return
+          const progress = acceptedSettingsRef.current?.destination
+          if (!progress || !(await commitRolePlayScene(
+            progress, progress.sceneTarget, sceneProposal, isCurrent, applyScene
+          ))) return
         }
         if (!isCurrent()) return
         onApplied?.()
@@ -862,10 +846,12 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         if (!isCurrent()) return
         setApplyError(
           nativeCharacterPreflightMessage(error, t) ??
-            (settingsAccepted
+            (error instanceof SceneActivationError
+              ? t("playground:composer.sceneActivationPending", "Scene saved on this device. Apply again to activate it in this conversation.")
+              : settingsAccepted
               ? t(
                   "playground:composer.rolePlayScenePartialSaveError",
-                  "The character was applied, but the scene couldn't be saved. Your changes are still here; retry Apply."
+                  "Setup accepted. The scene save on this device is unconfirmed. Review the saved scene before retrying."
                 )
               : t(
                   "playground:composer.rolePlayApplyError",
@@ -994,6 +980,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         onOk: () => {
           if (!isCurrent()) return
           sceneReviewRef.current = null
+          delete destination.savedScene
           destination.expectedRecord = read.originalRecord
           sceneReadRef.current = read
           setApplyError(null)
@@ -1305,6 +1292,9 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                   <h3 className="text-label font-semibold text-text">
                     {t("playground:composer.context.scene", "Scene")}
                   </h3>
+                  <p className="text-caption text-text-muted">
+                    {t("playground:composer.rolePlaySceneScope", "This conversation · Apply saves the scene on this device. Cancel discards only unsaved edits.")}
+                  </p>
                   <p className="text-caption text-text-muted">
                     {scenePreview.tokenCount > 0
                       ? `${scenePreview.tokenCount} tokens`

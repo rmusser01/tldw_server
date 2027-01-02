@@ -262,8 +262,19 @@ async def get_documentation_config(request: Request = None, response: Response =
                      "tldw_Server_API.app.api.v1.endpoints.character_chat_sessions", "character_chat_completion"),
                 }
                 if enabled and required <= registered:
+                    features = list(ROLEPLAY_RESUME_FEATURES)
                     caps.update(roleplay_resume_contract_version=ROLEPLAY_RESUME_CONTRACT_VERSION,
-                                roleplay_resume_features=list(ROLEPLAY_RESUME_FEATURES))
+                                roleplay_resume_features=features)
+                    persist_handler = (
+                        "/api/v1/chats/{chat_id}/completions/persist",
+                        "tldw_Server_API.app.api.v1.endpoints.character_chat_sessions",
+                        "persist_streamed_assistant_message",
+                    )
+                    if persist_handler in registered:
+                        from tldw_Server_API.app.core.Character_Chat.roleplay_stream_grant import signing_keys
+
+                        if signing_keys():
+                            features.append("stream_assistant_persist")
             except Exception:
                 logger.debug("Protected Resume capability derivation unavailable")
 

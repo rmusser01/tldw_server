@@ -156,7 +156,11 @@ import {
   WatchlistChatHandoffBanner,
   useWatchlistChatHandoff,
 } from "./WatchlistChatHandoffBanner";
-import { saveActorSettingsForChat } from "@/services/actor-settings";
+import {
+  commitRolePlayScene,
+  SceneActivationError,
+  type SceneSaveProgress,
+} from "./role-play-scene-commit";
 import {
   shouldEnableOptionalResource,
   useChatSurfaceCoordinatorStore,
@@ -3079,12 +3083,9 @@ export const PlaygroundForm = ({
     originalScene: ActorSceneRead | null
     originalAccount: ActorSettingsTarget["account"]
     settingsOperation: ModelSettingsOperation
-    destination: {
-      historyId: string | null
-      serverChatId: string | null
+    destination: SceneSaveProgress & {
       isCurrent: () => boolean
       sceneTarget: ActorSettingsTarget | null
-      expectedRecord: ActorSceneRead["originalRecord"] | undefined
     }
     settingsAccepted: boolean
   } | null>(null)
@@ -3234,27 +3235,9 @@ export const PlaygroundForm = ({
         if (!target) throw new Error("actor_settings_unavailable")
         const nextScene =
           proposal.template.rolePlay.scene ?? createDefaultActorSettings()
-        const saved = await saveActorSettingsForChat({
-          historyId: proposal.destination.historyId,
-          serverChatId: proposal.destination.serverChatId,
-          settings: nextScene,
-          target,
-          expectedRecord: proposal.destination.expectedRecord,
-          validate_lease: isCurrent
-        })
-        if (!isCurrent()) return false
-        if (!saved) throw new Error("Scene settings save failed")
-        const preview = summarizeRolePlayScene(nextScene)
-        if (
-          !applyActorScene({
-            target,
-            settings: nextScene,
-            preview: preview.prompt,
-            tokenCount: preview.tokenCount
-          })
-        )
-          return false
-        if (!isCurrent()) return false
+        if (!(await commitRolePlayScene(
+          proposal.destination, target, nextScene, isCurrent, applyActorScene
+        ))) return false
       }
       setModeAnnouncement(
         proposal.template.rolePlay
@@ -3272,19 +3255,20 @@ export const PlaygroundForm = ({
       return true
     } catch (error) {
       if (!isCurrent()) return false
+      if (error instanceof Error && error.message === "actor_settings_changed" && proposal.destination.savedScene) {
+        delete proposal.destination.savedScene
+        proposal.originalScene = null
+        setStartupTemplatePreview(null)
+      }
       notificationApi.error({
         message: t("common:error", "Error"),
         description:
           nativeCharacterPreflightMessage(error, t) ??
-          (proposal.settingsAccepted && proposal.template.rolePlay
-            ? t(
-                "playground:composer.rolePlayScenePartialSaveError",
-                "The character was applied, but the scene couldn't be saved. Your changes are still here; retry Apply."
-              )
-            : t(
-                "playground:composer.rolePlayApplyError",
-                "Settings could not be applied. Your draft is still here; retry Apply."
-              ))
+          (error instanceof SceneActivationError
+            ? t("playground:composer.sceneActivationPending", "Scene saved on this device. Apply again to activate it in this conversation.")
+            : proposal.settingsAccepted && proposal.template.rolePlay
+            ? t("playground:composer.startupTemplateScenePartialSaveError", "Setup accepted. The scene save on this device is unconfirmed. Reopen the template or open Character & scene to review before retrying.")
+            : t("playground:composer.rolePlayApplyError", "Settings could not be applied. Your draft is still here; retry Apply."))
       })
       return false
     } finally {

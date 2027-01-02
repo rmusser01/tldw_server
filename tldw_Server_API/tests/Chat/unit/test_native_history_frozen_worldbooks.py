@@ -722,6 +722,12 @@ async def test_saved_lore_preview_http_boundary(frozen_chat, frozen_chat_http, m
     expected = 200 if mode == "saved" else 403 if mode == "foreign" else 422
     assert response.status_code == expected, response.text  # nosec B101 - real route parsing/owner guard must reject coercion and foreign access.
     if mode == "saved":
+        snapshot = frozen_chat.db.get_conversation_history_snapshot(frozen_chat.conversation_id, owner_client_id="1")
+        assert response.json()["saved_native_lore_fences"] == {  # nosec B101 - bind preview to the captured view.
+            "history": snapshot.fences.history,
+            "conversation": snapshot.fences.conversation,
+            "settings": snapshot.fences.settings,
+        }
         assert response.json()["warnings"] == ["Saved native lore only; other prompt sections are not included."]  # nosec B101 - positive acknowledgement identifies the opt-in contract through response serialization.
         assert response.json()["sections"][0]["content"] == "World info:\n" + LORE  # nosec B101 - actual owner storage is used on both supported engines.
     assert frozen_chat.db.count_messages_for_conversation(frozen_chat.conversation_id) == 0  # nosec B101 - successful and rejected API previews stay read-only.
