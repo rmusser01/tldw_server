@@ -213,6 +213,7 @@ shards:
       - tldw_Server_API/tests/Admin/test_admin_bundle_service_sanitizers.py
   admin-bundle-ops:
     paths:
+      - tldw_Server_API/tests/Admin/test_bundle_admission.py
       - tldw_Server_API/tests/Admin/test_bundle_ops.py
       - tldw_Server_API/tests/Admin/test_bundle_restore_backends.py
       - tldw_Server_API/tests/Admin/test_bundle_restore_postgres.py

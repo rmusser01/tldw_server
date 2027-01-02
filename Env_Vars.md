@@ -44,7 +44,7 @@ Total detected variables: 1165
 - `DATABASE_URL_WORKFLOWS`
 - `TLDW_DB_ALLOWED_BASE_DIRS`
 - `TLDW_DB_BACKEND`
-- `TLDW_DB_BACKUP_PATH`
+- `TLDW_DB_BACKUP_PATH` — All workers serving the same backup targets must share this writable directory, with consistent database paths, native file locking and coherent timestamps. Preserve `.bundle-admission` for [bundle claims and hourly quotas](Docs/ADR/343-bundle-admission.md).
 - `TLDW_DB_ECHO`
 - `TLDW_DB_MAX_OVERFLOW`
 - `TLDW_DB_PATH`

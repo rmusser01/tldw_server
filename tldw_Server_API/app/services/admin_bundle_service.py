@@ -5,18 +5,19 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import platform
 import shutil
 import sqlite3
 import tempfile
-import threading
 import time
 import zipfile
-from contextlib import contextmanager
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Any, Callable
 
@@ -41,6 +42,7 @@ from tldw_Server_API.app.core.exceptions import (
     BundleSchemaIncompatibleError,
     UnsupportedBackupBackendError,
 )
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.services.admin_data_ops_service import (
     _backup_base_dir,
@@ -62,11 +64,7 @@ _PER_USER_DATASETS = frozenset(_ALL_DATASETS) - {"authnz"}
 _POSTGRESQL_COVERAGE = ["all_database_sql_objects_and_rows", "all_users", "jobs"]
 _POSTGRESQL_EXCLUSIONS = ["local_sqlite", "uploaded_files", "models", "vector_services", "cluster_roles"]
 
-# Concurrency: only one bundle operation at a time
-_bundle_lock = threading.Lock()
-
-# Rate limiting: 5 operations per hour per (user_id, op_type)
-_rate_limit_windows: dict[tuple[int, str], list[float]] = {}
+# Five successful operations per hour per (administrator, operation type).
 _RATE_LIMIT_MAX = 5
 _RATE_LIMIT_WINDOW_SECONDS = 3600
 
@@ -143,29 +141,69 @@ def _bundle_base_dir() -> str:
     return os.path.join(base, "bundles")
 
 
-def _check_rate_limit(user_id: int, op_type: str) -> None:
-    """Verify the rate limit has not been exceeded (does NOT record usage)."""
-    key = (user_id, op_type)
-    now = time.monotonic()
-    window = _rate_limit_windows.get(key, [])
-    # Prune old entries
-    window = [t for t in window if now - t < _RATE_LIMIT_WINDOW_SECONDS]
-    _rate_limit_windows[key] = window
-    if len(window) >= _RATE_LIMIT_MAX:
-        oldest = min(window)
-        retry_after = int(_RATE_LIMIT_WINDOW_SECONDS - (now - oldest)) + 1
+def _target_key(dataset: str, user_id: int | None) -> str:
+    """Map aliases to the same SQLite target and both PostgreSQL scopes to one claim."""
+    path, _ = _resolve_dataset_db_path(dataset, None if dataset in {"authnz", "postgresql"} else user_id)
+    if dataset == "postgresql" or (dataset == "authnz" and path.startswith("postgres")):
+        # Both scopes require the deployment's AuthNZ database. Never persist a DSN.
+        return "postgresql"
+    return hashlib.sha256(os.fsencode(os.path.normcase(os.path.realpath(path)))).hexdigest()
+
+
+def _available_slots(admin_user_id: int, operation: str) -> list[Path]:
+    """Read successful completion times without creating state during import previews."""
+    root = Path(_backup_base_dir()) / ".bundle-admission"
+    now = time.time()
+    slots = []
+    expiries = []
+    for index in range(_RATE_LIMIT_MAX):
+        stamp = root / f"{int(admin_user_id)}-{operation}-{index}.success"
+        try:
+            expiry = stamp.stat().st_mtime + _RATE_LIMIT_WINDOW_SECONDS
+        except FileNotFoundError:
+            expiry = 0
+        if expiry <= now:
+            slots.append(stamp)
+        else:
+            expiries.append(expiry)
+    if not slots:
         exc = BundleRateLimitError("rate_limit_exceeded")
-        exc.retry_after = retry_after  # type: ignore[attr-defined]
+        exc.retry_after = math.ceil(min(expiries) - now)  # type: ignore[attr-defined]  # The HTTP handler reads this optional retry hint.
         raise exc
+    return slots
 
 
-def _record_rate_limit(user_id: int, op_type: str) -> None:
-    """Record a successful operation against the rate limit window."""
-    key = (user_id, op_type)
-    now = time.monotonic()
-    window = _rate_limit_windows.get(key, [])
-    window.append(now)
-    _rate_limit_windows[key] = window
+@contextmanager
+def _bundle_admission(
+    datasets: list[str], user_id: int | None, admin_user_id: int, operation: str
+) -> Iterator[None]:
+    """Hold all target claims and one unspent quota slot in the executing worker."""
+    root = Path(_backup_base_dir()) / ".bundle-admission"
+    targets = {_target_key(dataset, user_id) for dataset in datasets}
+    with ExitStack() as claims:
+        for key in sorted(targets):
+            lock = FileLock(root / f"target-{key}.lock", timeout=0)
+            if not lock.acquire():
+                raise BundleConcurrencyError("bundle_operation_in_progress")
+            claims.callback(lock.release)
+
+        # Disjoint targets can use separate slots. Recheck after acquiring since
+        # another worker could have completed between the initial scan and lock.
+        for stamp in _available_slots(admin_user_id, operation):
+            slot = FileLock(stamp.with_suffix(".lock"), timeout=0)
+            if not slot.acquire():
+                continue
+            try:
+                if stamp not in _available_slots(admin_user_id, operation):
+                    continue
+                yield
+                stamp.touch()
+                return
+            finally:
+                slot.release()
+        # Full windows get Retry-After. In-flight reservations are only busy.
+        _available_slots(admin_user_id, operation)
+        raise BundleConcurrencyError("bundle_operation_in_progress")
 
 
 def _check_disk_space(path: str, required_bytes: int) -> None:
@@ -489,9 +527,26 @@ def create_bundle(
         except Exception as exc:
             raise BundleExportError("user_id_required", error_code="user_id_required") from exc
 
-    # Rate limit
-    _check_rate_limit(admin_user_id, "export")
+    with _bundle_admission(effective_datasets, user_id, admin_user_id, "export"):
+        return _publish_bundle(
+            effective_datasets=effective_datasets,
+            user_id=user_id,
+            notes=notes,
+            max_backups=max_backups,
+            retention_hours=retention_hours,
+        )
 
+
+def _publish_bundle(
+    *,
+    effective_datasets: list[str],
+    user_id: int | None,
+    notes: str | None,
+    max_backups: int | None,
+    retention_hours: int | None,
+) -> BundleMetadata:
+    """Snapshot and publish a validated, admitted export."""
+    database_scope = effective_datasets == ["postgresql"]
     # Estimate size and check disk space
     estimated = _estimate_total_db_size(effective_datasets, user_id)
     dest_dir = _bundle_base_dir()
@@ -577,7 +632,6 @@ def create_bundle(
             except Exception as exc:
                 logger.warning("Bundle retention cleanup failed: {}", exc)
 
-        _record_rate_limit(admin_user_id, "export")
         return BundleMetadata(
             bundle_id=zip_name,
             user_id=user_id,
@@ -603,7 +657,7 @@ async def create_bundle_async(
     admin_user_id: int = 0,
 ) -> BundleMetadata:
     """Async wrapper that runs create_bundle under an atomic non-blocking lock."""
-    return await _run_bundle_operation_with_lock(
+    return await _run_bundle_operation(
         create_bundle,
         datasets=datasets,
         user_id=user_id,
@@ -820,7 +874,7 @@ def import_bundle(
 
     Returns a dict compatible with BundleImportResponse.
     """
-    _check_rate_limit(admin_user_id, "import")
+    _available_slots(admin_user_id, "import")
 
     if not os.path.isfile(file_path):
         raise BundleImportError("file_not_found", error_code="file_not_found")
@@ -969,7 +1023,8 @@ def import_bundle(
     safety_snapshots: dict[str, str] = {}
     datasets_restored: list[str] = []
 
-    try:
+    with ExitStack() as operation:
+        operation.callback(shutil.rmtree, staging_dir, ignore_errors=True)
         # Extract with path traversal protection
         with zipfile.ZipFile(file_path, "r") as zf:
             for member in zf.infolist():
@@ -1031,6 +1086,7 @@ def import_bundle(
                 "rollback_failures": [],
             }
 
+        operation.enter_context(_bundle_admission(datasets, user_id, admin_user_id, "import"))
         for ds in datasets:
             ds_user_id = None if ds == "authnz" else user_id
 
@@ -1103,7 +1159,6 @@ def import_bundle(
                     import_exc.rollback_failures = rollback_failures  # type: ignore[attr-defined]
                 raise import_exc from exc
 
-        _record_rate_limit(admin_user_id, "import")
         return {
             "status": "imported",
             "datasets_restored": datasets_restored,
@@ -1112,8 +1167,6 @@ def import_bundle(
             "validations": validations,
             "rollback_failures": [],
         }
-    finally:
-        shutil.rmtree(staging_dir, ignore_errors=True)
 
 
 async def import_bundle_async(
@@ -1125,7 +1178,7 @@ async def import_bundle_async(
     admin_user_id: int = 0,
 ) -> dict[str, Any]:
     """Async wrapper that runs import_bundle under an atomic non-blocking lock."""
-    return await _run_bundle_operation_with_lock(
+    return await _run_bundle_operation(
         import_bundle,
         file_path=file_path,
         user_id=user_id,
@@ -1135,32 +1188,18 @@ async def import_bundle_async(
     )
 
 
-async def _run_bundle_operation_with_lock(
+async def _run_bundle_operation(
     operation: Callable[..., Any],
     **kwargs: Any,
 ) -> Any:
-    """Run an operation under the global bundle lock without queuing.
-
-    Uses an atomic non-blocking acquire so overlapping requests fail fast with
-    BundleConcurrencyError instead of waiting for the lock.
-    """
-    if not _bundle_lock.acquire(blocking=False):
-        raise BundleConcurrencyError("bundle_operation_in_progress")
-
-    work_task: asyncio.Task[Any] | None = None
+    """Keep the executing thread responsible for admission even on cancellation."""
+    work_task = asyncio.create_task(asyncio.to_thread(operation, **kwargs))
     try:
-        work_task = asyncio.create_task(asyncio.to_thread(operation, **kwargs))
         return await asyncio.shield(work_task)
     except asyncio.CancelledError:
-        # Keep lock ownership until the background operation exits.
-        if work_task is not None:
-            try:
-                await work_task
-            except Exception as exc:
-                logger.warning(
-                    "Bundle operation ended with error after cancellation: {}",
-                    exc,
-                )
+        # Wait for the worker before the upload owner cleans up its input.
+        try:
+            await work_task
+        except Exception as exc:
+            logger.warning("Bundle operation ended with error after cancellation: {}", exc)
         raise
-    finally:
-        _bundle_lock.release()
