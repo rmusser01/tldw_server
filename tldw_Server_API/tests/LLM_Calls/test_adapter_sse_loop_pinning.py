@@ -56,9 +56,11 @@ class _BrokenStream(httpx.SyncByteStream):
         raise httpx.ReadError("connection dropped")
 
 
-def _transport(body: bytes | None) -> httpx.MockTransport:
+def _transport(body: bytes | httpx.SyncByteStream | None) -> httpx.MockTransport:
     """Serve ``body`` as an SSE response, or a mid-stream drop when ``body`` is None."""
     def handler(request: httpx.Request) -> httpx.Response:
+        if isinstance(body, httpx.SyncByteStream):
+            return httpx.Response(200, stream=body, headers={"content-type": "text/event-stream"})
         if body is None:
             return httpx.Response(200, stream=_BrokenStream())
         return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
@@ -71,7 +73,13 @@ def _body(*lines: bytes) -> bytes:
     return b"".join(line + b"\n\n" for line in lines)
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, module_name: str, adapter_name: str, model: str, body: bytes | None) -> list[str]:
+def _run(
+    monkeypatch: pytest.MonkeyPatch,
+    module_name: str,
+    adapter_name: str,
+    model: str,
+    body: bytes | httpx.SyncByteStream | None,
+) -> list[str]:
     """Stream one request through the real adapter on the mock transport; return its frames."""
     transport = _transport(body)
     module = importlib.import_module(f"tldw_Server_API.app.core.LLM_Calls.providers.{module_name}")
@@ -92,6 +100,11 @@ def _run(monkeypatch: pytest.MonkeyPatch, module_name: str, adapter_name: str, m
         "app_config": {},
         "stream": True,
     }
+    if module_name == "custom_openai_adapter":
+        request["base_url"] = "https://example.invalid/v1"
+        with httpx.Client(transport=transport) as client:
+            adapter.http_streamer = lambda **kwargs: client.stream("POST", kwargs["url"])
+            return list(adapter.stream(request))
     return list(adapter.stream(request))
 
 
@@ -119,6 +132,72 @@ def _error_frame(provider: str) -> str:
 
 
 _RAISING_IDS = [name for _m, name, _model in _RAISING_ADAPTERS]
+
+
+class _TerminalStream(httpx.SyncByteStream):
+    """A provider that keeps the connection open after a terminal event."""
+
+    def __init__(self, *, eof: bool = False) -> None:
+        self.eof = eof
+        self.closed = False
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield _body(_DELTA)
+        if not self.eof:
+            yield _body(b"data: [DONE]")
+            pytest.fail("adapter pulled another chunk after DONE")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize(
+    ("module_name", "adapter_name", "model"),
+    [*_RAISING_ADAPTERS, *_FRAME_ADAPTERS, ("custom_openai_adapter", "CustomOpenAIAdapter", "test-model")],
+)
+@pytest.mark.parametrize("eof", [False, True], ids=["done", "eof"])
+def test_terminal_event_closes_provider_stream(
+    monkeypatch: pytest.MonkeyPatch, module_name: str, adapter_name: str, model: str, eof: bool
+) -> None:
+    stream = _TerminalStream(eof=eof)
+    frames = _run(monkeypatch, module_name, adapter_name, model, stream)
+    assert stream.closed
+    assert _contents(frames) == ["hi"]
+    assert frames[-1:] == ["data: [DONE]\n\n"]
+    assert len(frames) == 2
+
+
+def test_custom_adapter_preserves_preterminal_error_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    frames = _run(
+        monkeypatch, "custom_openai_adapter", "CustomOpenAIAdapter", "test-model", _body(_DELTA, _IN_BAND_ERROR)
+    )
+    assert _contents(frames) == ["hi"]
+    assert "error" in json.loads(frames[-2].removeprefix("data: "))
+    assert frames[-1] == "data: [DONE]\n\n"
+
+
+def test_terminal_marker_releases_response_before_consumer_stops() -> None:
+    from tldw_Server_API.app.core.LLM_Calls.streaming import iter_sse_lines_raising
+
+    stream = _TerminalStream()
+    response = httpx.Response(200, stream=stream)
+    frames = iter_sse_lines_raising(response, provider="openai")
+    next(frames)
+    assert next(frames) == "data: [DONE]\n\n"
+    assert stream.closed
+
+
+@pytest.mark.asyncio
+async def test_async_provider_reader_stops_at_done() -> None:
+    from tldw_Server_API.app.core.LLM_Calls.streaming import aiter_sse_lines_httpx
+
+    async def lines():
+        yield _DELTA.decode()
+        yield "data: [DONE]"
+        pytest.fail("async reader pulled another chunk after DONE")
+
+    frames = [chunk async for chunk in aiter_sse_lines_httpx(SimpleNamespace(aiter_lines=lines))]
+    assert _contents(frames) == ["hi"]
 
 
 @pytest.mark.parametrize(("module_name", "adapter_name", "model"), _RAISING_ADAPTERS, ids=_RAISING_IDS)

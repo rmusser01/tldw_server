@@ -348,7 +348,7 @@ class CustomOpenAIAdapter(ChatProvider):
                     resp.raise_for_status()
                     # Own loop (TASK-13373): stops reading at DONE or an error event and emits
                     # the error frame only after the response context exits cleanly; the
-                    # shared SSE helpers keep reading and emit the frame inline.
+                    # shared SSE helpers emit the error frame inline.
                     for raw in resp.iter_lines():
                         if not raw:
                             continue
