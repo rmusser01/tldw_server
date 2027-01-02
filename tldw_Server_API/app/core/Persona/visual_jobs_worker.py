@@ -318,6 +318,11 @@ class PersonaVisualPortabilityWorker:
         ):
             raise ValueError("persona_visual_pack_portability_job_not_found")
 
+        raw_job_id = str(job["id"]).strip() if job and job.get("id") is not None else ""
+        if raw_job_id:
+            portability_job = self._repo.bind_portability_job(
+                str(portability_job["id"]), raw_job_id, owner_user_id=user_id
+            )
         job_id = str(portability_job["job_id"])
         self._repo.update_portability_job(
             job_id,
@@ -409,7 +414,24 @@ class PersonaVisualPortabilityWorker:
             raise ValueError("persona_visual_pack_import_preview_not_found")
 
         job_id = str(preview.get("job_id") or (job or {}).get("id") or "")
-        portability_job = self._repo.get_portability_job_by_job_id(job_id, owner_user_id=user_id)
+        operation_id = _payload_text(payload, "portability_job_id", default="")
+        portability_job: dict[str, Any] | None
+        raw_job_id = str(job["id"]).strip() if job and job.get("id") is not None else ""
+        if operation_id:
+            operation = self._repo.get_portability_job(operation_id, owner_user_id=user_id)
+            if not operation or operation["operation"] != "import_preview" or operation["preview_id"] != preview_id:
+                raise ValueError("persona_visual_pack_import_preview_job_not_found")
+            if raw_job_id:
+                portability_job = self._repo.bind_portability_job(operation_id, raw_job_id, owner_user_id=user_id)
+                job_id = str(portability_job["job_id"])
+            elif job_id and not job_id.startswith("pending:"):
+                portability_job = self._repo.bind_portability_job(operation_id, job_id, owner_user_id=user_id)
+                job_id = str(portability_job["job_id"])
+            else:
+                portability_job = operation
+                job_id = str(operation["job_id"])
+        else:
+            portability_job = self._repo.get_portability_job_by_job_id(job_id, owner_user_id=user_id)
         archive_path = Path(
             _payload_text(payload, "archive_path", default=str(preview.get("archive_path") or ""))
         )
@@ -564,6 +586,11 @@ class PersonaVisualPortabilityWorker:
         ):
             raise ValueError("persona_visual_pack_import_commit_job_not_found")
 
+        raw_job_id = str(job["id"]).strip() if job and job.get("id") is not None else ""
+        if raw_job_id:
+            portability_job = self._repo.bind_portability_job(
+                str(portability_job["id"]), raw_job_id, owner_user_id=user_id
+            )
         job_id = str(portability_job["job_id"])
         if job and job.get("id") is not None and str(job["id"]) != job_id:
             raise ValueError("persona_visual_pack_import_commit_job_not_found")

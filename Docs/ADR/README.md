@@ -34,6 +34,8 @@ The proposed decision for Sync conflict recovery reserves the request and its jo
 
 The proposed decision for single-user Docker credential persistence and rotation is [ADR-159](159-container-single-user-bootstrap-state.md).
 
+The proposed decision on Persona visual import and export publication is [ADR-328](328-persona-visual-portability-publication.md).
+
 The proposed persona robustness recipe contract covers admission, trace identity and supervised results. [ADR-134](134-persona-recipe-admission-and-reporting.md)
 
 The proposed setup provisioning contract covers operation-specific polling and interrupted installs. [ADR-295](295-setup-provisioning-operation-receipts.md)
