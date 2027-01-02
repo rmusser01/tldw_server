@@ -50,7 +50,11 @@ from tldw_Server_API.app.api.v1.endpoints import audio
 from tldw_Server_API.app.api.v1.endpoints.audio import (
     audio_streaming as audio_streaming_module,
 )
-from tldw_Server_API.app.core.TTS.realtime_session import RealtimeSessionHandle, RealtimeTTSSession
+from tldw_Server_API.app.core.TTS.realtime_session import (
+    AdapterOwnedRealtimeSession,
+    RealtimeSessionHandle,
+    RealtimeTTSSession,
+)
 
 
 class DummyWebSocket:
@@ -283,7 +287,8 @@ async def test_websocket_tts_realtime_error_frame_shape(monkeypatch: pytest.Monk
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_websocket_tts_realtime_provider_format_mismatch(monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("private", [True, False])
+async def test_websocket_tts_realtime_provider_format_mismatch(monkeypatch: pytest.MonkeyPatch, private: bool):
     request_id = "req-provider-mismatch"
     payloads = [
         {"type": "config", "model": "vibevoice-realtime-0.5b", "format": "flac"},
@@ -291,9 +296,15 @@ async def test_websocket_tts_realtime_provider_format_mismatch(monkeypatch: pyte
     ws = DummyWebSocket(payloads, headers={"x-request-id": request_id})
     session = DummyRealtimeSession([b"aa"])
 
+    releases = []
+
+    async def release() -> None:
+        releases.append(session.finish_count)
+
     class MismatchRealtimeService:
         async def open_realtime_session(self, *_args, **_kwargs):
-            return RealtimeSessionHandle(session=session, provider="elevenlabs")
+            wrapped = AdapterOwnedRealtimeSession(session, release) if private else session
+            return RealtimeSessionHandle(session=wrapped, provider="elevenlabs")
 
     async def _auth_stub(*_args, **_kwargs):
         return True, 1
@@ -320,6 +331,7 @@ async def test_websocket_tts_realtime_provider_format_mismatch(monkeypatch: pyte
     assert err.get("error_type") == "bad_request"
     assert ws.close_code == 4400
     assert session.finish_count >= 1
+    assert releases == ([1] if private else [])
 
 
 @pytest.mark.unit
