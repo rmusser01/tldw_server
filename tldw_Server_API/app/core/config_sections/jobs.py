@@ -106,6 +106,22 @@ def data_tables_jobs_queue() -> str:
     return (resolve(("DATA_TABLES_JOBS_QUEUE",)).value or "default").strip()
 
 
+def media_ingest_jobs_queue() -> str:
+    """Resolve the primary queue shared by MCP media admission and the media ingest worker."""
+    return (
+        (resolve(("MEDIA_INGEST_JOBS_QUEUE",)).value or "").strip()
+        or (resolve(("MEDIA_INGEST_JOBS_DEFAULT_QUEUE",)).value or "").strip()
+        or "default"
+    )
+
+
+def jobs_backend_cache_key() -> tuple[str, str]:
+    """Return the normalized (JOBS_DB_URL, JOBS_DB_PATH) pair for bounded JobManager caching."""
+    db_url = (resolve(("JOBS_DB_URL",)).value or "").strip()
+    db_path = (resolve(("JOBS_DB_PATH",)).value or "").strip()
+    return (db_url, db_path)
+
+
 def load_jobs_config(
     config_parser: ConfigParserLike,
     env: Mapping[str, str] | None = None,

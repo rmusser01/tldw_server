@@ -303,45 +303,40 @@ async def test_get_transcript_srt_vtt_fallback(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_ingest_media_falls_back_to_inline_processing_when_queue_backend_is_unimplemented(monkeypatch):
+@pytest.mark.parametrize("priority", ["normal", "high"])
+async def test_ingest_media_never_falls_back_to_inline_when_queue_backend_is_unimplemented(monkeypatch, priority):
     mod = MediaModule(ModuleConfig(name="media", settings={"ingestion_queue": "rq"}))
     events = []
-    original_queue = mod._queue_media_job
 
     async def _fake_process(job_id: str):
         events.append(("process", job_id))
 
     monkeypatch.setattr(mod, "_validate_url", lambda _url: True)
-    monkeypatch.setattr(mod, "_process_media_job", _fake_process)
+    monkeypatch.setattr(mod, "_process_media_job", _fake_process, raising=False)
 
-    async def _recording_queue(job_id: str):
-        events.append(("queue", job_id))
-        return await original_queue(job_id)
-
-    monkeypatch.setattr(mod, "_queue_media_job", _recording_queue)
-
-    result = await mod._ingest_media(url="https://example.com/video", priority="normal")
-
-    assert result["status"] == "processing"  # nosec B101
-    assert events == [("queue", result["job_id"]), ("process", result["job_id"])]  # nosec B101
+    with pytest.raises(UnsupportedMediaQueueBackendError):
+        await mod.execute_tool(
+            "ingest_media", {"url": "https://example.com/video", "priority": priority}, SimpleNamespace(user_id="7")
+        )
+    assert not events  # nosec B101
 
 
 @pytest.mark.asyncio
 async def test_ingest_media_propagates_generic_queue_runtime_error(monkeypatch):
-    mod = MediaModule(ModuleConfig(name="media", settings={"ingestion_queue": "rq"}))
+    mod = MediaModule(ModuleConfig(name="media", settings={"ingestion_queue": "jobs"}))
     monkeypatch.setattr(mod, "_validate_url", lambda _url: True)
 
-    async def _boom(_job_id: str):
+    def _boom(**kwargs):
         raise RuntimeError("queue worker unavailable")
 
     async def _unexpected_process(_job_id: str):
         raise AssertionError("inline fallback should not run for generic queue failures")
 
     monkeypatch.setattr(mod, "_queue_media_job", _boom)
-    monkeypatch.setattr(mod, "_process_media_job", _unexpected_process)
+    monkeypatch.setattr(mod, "_process_media_job", _unexpected_process, raising=False)
 
     with pytest.raises(RuntimeError, match="queue worker unavailable"):
-        await mod._ingest_media(url="https://example.com/video", priority="normal")
+        await mod.execute_tool("ingest_media", {"url": "https://example.com/video"}, SimpleNamespace(user_id="7"))
 
 
 def test_media_access_enforces_owner_user_id():
@@ -357,10 +352,33 @@ def test_media_access_enforces_owner_user_id():
 
 
 @pytest.mark.asyncio
-async def test_queue_media_job_requires_backend():
+@pytest.mark.parametrize("key", ["queue_backend", "queue_provider"])
+async def test_queue_media_job_requires_supported_backend(monkeypatch, key):
+    mod = MediaModule(ModuleConfig(name="media", settings={key: "unavailable"}))
+    monkeypatch.setattr(mod, "_validate_url", lambda _url: True)
+    with pytest.raises(UnsupportedMediaQueueBackendError):
+        await mod.execute_tool("ingest_media", {"url": "https://example.com/video"}, SimpleNamespace(user_id="7"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["summarize", "none"])
+async def test_ingest_media_rejects_modes_without_transcription(monkeypatch, mode):
     mod = MediaModule(ModuleConfig(name="media"))
-    with pytest.raises(RuntimeError):
-        await mod._queue_media_job("job-1")
+    monkeypatch.setattr(mod, "_validate_url", lambda _url: True)
+    with pytest.raises(ValueError, match="process_type"):
+        await mod.execute_tool(
+            "ingest_media", {"url": "https://example.com/video", "process_type": mode}, SimpleNamespace(user_id="7")
+        )
+
+
+@pytest.mark.asyncio
+async def test_ingest_media_rejects_owner_override(monkeypatch):
+    mod = MediaModule(ModuleConfig(name="media"))
+    monkeypatch.setattr(mod, "_validate_url", lambda _url: True)
+    with pytest.raises(ValueError, match="argument"):
+        await mod.execute_tool(
+            "ingest_media", {"url": "https://example.com/video", "owner_user_id": "1"}, SimpleNamespace(user_id="7")
+        )
 
 
 def test_media_access_missing_owner_fails_closed_multi_user(monkeypatch):
