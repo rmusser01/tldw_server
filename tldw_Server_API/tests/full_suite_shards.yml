@@ -774,6 +774,7 @@ shards:
       - tldw_Server_API/tests/RAG_NEW/unit/test_streaming_executor.py
       - tldw_Server_API/tests/RAG_NEW/unit/test_two_tier_reranker.py
       - tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py
+      - tldw_Server_API/tests/RAG_NEW/unit/test_passage_cosine.py
   rag-new-unit-unified-pipeline:
     paths:
       - tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline*.py
