@@ -257,9 +257,34 @@ async def test_evaluate_simpleqa_sanitizes_generic_failure(monkeypatch):
             question="What is 2+2?",
             api_name="openai",
             strict_grading=True,
-            user_id="user-1",
+            answer=benchmark_module.SimpleQAAnswer(expected_answer="4", model_response="four"),
+            current_user=SimpleNamespace(id=1),
         )
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Evaluation failed"
     _assert_sanitized_error_log(logger_stub, "SimpleQA evaluation failed")
+
+
+@pytest.mark.asyncio
+async def test_evaluate_questions_records_policy_refusal_as_unscored(monkeypatch):
+    from tldw_Server_API.app.core.Evaluations import qa_recipe_runner
+    from tldw_Server_API.app.core.Evaluations.benchmark_recipes import QARecipe
+    from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+
+    async def _complete_refused(*args, **kwargs):
+        raise LLMPolicyRefusal("content filtered by provider")
+
+    monkeypatch.setattr(qa_recipe_runner, "_complete", _complete_refused)
+    recipe = QARecipe()
+    results = await qa_recipe_runner.evaluate_questions(
+        "qa-refusal",
+        [{"id": "1", "question": "Blocked prompt?", "answer": "expected"}],
+        recipe,
+        provider="openai",
+        api_key="test-key",
+        parallel=1,
+    )
+    assert len(results) == 1
+    assert results[0]["score"] is None
+    assert "content filtered" in results[0]["explanation"]
