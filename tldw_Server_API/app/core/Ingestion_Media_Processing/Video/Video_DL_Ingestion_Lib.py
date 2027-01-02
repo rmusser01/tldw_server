@@ -67,6 +67,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
     redact_urls_for_log,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Video import public_transcripts
 from tldw_Server_API.app.core.Ingestion_Media_Processing.yt_dlp_support import (
     warn_if_yt_dlp_is_stale,
 )
@@ -535,6 +536,8 @@ def download_video(
     current_whisper_model=None,
     use_cookies: bool = False,
     cookies=None,
+    *,
+    public_download: public_transcripts.PublicDownload | None = None,
 ):
     """
     Download media using yt-dlp and return the path to the downloaded file.
@@ -598,7 +601,12 @@ def download_video(
     try:
         warn_if_yt_dlp_is_stale()
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            # yt-dlp can reuse existing files. Only trust an anonymous download
+            # into empty staging, with no prior audio or transcript artifacts.
+            fresh = public_download is not None and not use_cookies and not cookies and not any(download_dir.iterdir())
             result = ydl.extract_info(video_url, download=True)
+            if fresh and public_download is not None:
+                public_download.verify(video_url, result)
 
             def _collect_candidate_paths(data: dict[str, Any]) -> list[Path]:
                 candidates: list[Path] = []
@@ -1394,6 +1402,7 @@ def process_single_video(
 
         processing_temp_dir = Path(temp_dir)
 
+        public_download = public_transcripts.PublicDownload()
         # 1. Get Metadata & Determine LOCAL Processing Path
         if is_remote:
             policy_result = evaluate_url_policy(video_input)
@@ -1420,6 +1429,7 @@ def process_single_video(
                     download_path=download_target_dir_str,
                     info_dict=info_dict,
                     download_video_flag=download_video_flag,
+                    public_download=public_download,
                     use_cookies=use_cookies,
                     cookies=cookies,
                 )
@@ -1497,28 +1507,36 @@ def process_single_video(
                     processing_result["warnings"].append(warn_msg)
 
         # 2. Perform Transcription using the LOCAL file path
-        logging.info(f"Calling perform_transcription with LOCAL path: {local_file_path_for_transcription}")
-        # Ensure perform_transcription is correctly imported
-        # Note: Pass the PROCESSING TEMP DIR to perform_transcription if it needs
-        # a place to put its *own* intermediate files (like the WAV).
-        # Check the signature of perform_transcription. Assuming it takes `temp_dir` now.
         if _is_cancelled():
             processing_result["status"] = "Cancelled"
             processing_result["error"] = "Cancelled by user"
             return processing_result
-        intermediate_wav_path, segments = perform_transcription(
-            video_path=local_file_path_for_transcription, # THE LOCAL PATH
-            offset=start_seconds,
-            end_seconds=end_seconds,
-            transcription_model=transcription_model,
-            vad_use=vad_use,
-            diarize=diarize,
-            overwrite=False, # Usually False for safety unless specifically needed
-            transcription_language=transcription_language,
-            hotwords=hotwords,
-            temp_dir=str(processing_temp_dir), # Pass temp dir for its use
-            cancel_check=cancel_check,
-        )
+        cache_key = None
+        if public_download.video_id and not (hotwords or diarize or perform_diarization or keep_intermediate_audio):
+            try:
+                cache_key = public_download.key(
+                    local_file_path_for_transcription, model=transcription_model, language=transcription_language,
+                    start=start_seconds, end=end_seconds, vad=vad_use,
+                )
+            except _VIDEO_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug("Skipping public transcript reuse ({})", type(exc).__name__)
+        segments = public_transcripts.read(cache_key)
+        intermediate_wav_path = None
+        if segments is None:
+            intermediate_wav_path, segments = perform_transcription(
+                video_path=local_file_path_for_transcription,
+                offset=start_seconds,
+                end_seconds=end_seconds,
+                transcription_model=transcription_model,
+                vad_use=vad_use,
+                diarize=diarize,
+                overwrite=cache_key is not None,
+                transcription_language=transcription_language,
+                hotwords=hotwords,
+                temp_dir=str(processing_temp_dir),
+                cancel_check=cancel_check,
+            )
+            public_transcripts.store(cache_key, segments)
 
         # Check transcription results carefully
         if segments is None:
