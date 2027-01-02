@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import AnyUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+from tldw_Server_API.app.api.v1.schemas.smart_folders import FilingAttribution
 from tldw_Server_API.app.core.Watchlists.source_preview import SourcePreviewDiagnostics
 
 SourceType = Literal["rss", "site", "forum"]  # forums are feature-flagged for Phase 3
@@ -869,10 +870,110 @@ class ScrapedItemAlertSummary(BaseModel):
     severities: list[WatchlistContentAlertSeverity] = Field(default_factory=list)
 
 
+ReaderAction = Literal["read", "unread", "review", "unreview", "read_and_review"]
+ReadingMode = Literal["unified", "watchlists_only"]
+
+
+class ReadingPreference(BaseModel):
+    """Account preference and observed revision for optimistic updates."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    mode: ReadingMode
+    version: int = Field(ge=0)
+
+
+class ReadingPreferenceStatus(ReadingPreference):
+    """Account state returned to clients, including server-owned cutover readiness."""
+
+    reader_ready: bool
+
+
+class ReadSelectionRequest(BaseModel):
+    """Only explicit stable IDs may enter a user selection."""
+
+    model_config = ConfigDict(extra="forbid")
+    action: ReaderAction
+    origin: Literal["source", "run", "saved_view", "collections"]
+    ids: list[UUID] = Field(min_length=1, max_length=5000)
+
+
+class FolderSelectionRequest(BaseModel):
+    """A single server-resolvable selection. Review always names individual entries."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    action: ReaderAction
+    origin: Literal["folder"]
+    folder_uid: UUID
+    revision: int = Field(gt=0)
+    selection: Literal["folder", "filtered", "group", "page", "entry"]
+    ids: tuple[UUID, ...] = Field(default=(), max_length=5000)
+    group_uid: UUID | None = None
+    group_version: str | None = Field(default=None, min_length=1, max_length=128)
+    page_token: UUID | None = None
+    unread_only: bool = False
+
+    @model_validator(mode="after")
+    def validate_target(self) -> FolderSelectionRequest:
+        """Reject ambiguous origins, supplied expansion and implicit review."""
+        if self.selection != "entry" and self.action not in {"read", "unread"}:
+            raise ValueError("review_requires_explicit_entries")
+        if (
+            (self.selection == "entry") != bool(self.ids)
+            or (self.selection == "page") != (self.page_token is not None)
+            or (self.selection == "group") != (self.group_uid is not None)
+            or (self.selection == "group") != (self.group_version is not None)
+            or (self.selection != "filtered" and self.unread_only)
+        ):
+            raise ValueError("invalid_folder_selection")
+        return self
+
+
+class AffectedFeed(BaseModel):
+    """A verified feed affected by a reading action."""
+
+    model_config = ConfigDict(frozen=True)
+    uid: UUID
+    name: str
+
+
+class ReadSelectionPreview(BaseModel):
+    """Opaque snapshot reference and counts for informed confirmation."""
+
+    selection_id: UUID
+    expires_at: datetime
+    group_count: int | None = Field(default=None, ge=1, description="Distinct represented folder articles")
+    entry_count: int
+    article_count: int
+    skipped_count: int
+    feeds: tuple[AffectedFeed, ...]
+
+
+class ReadCommand(BaseModel):
+    """Apply one action to an owner-bound, server-issued snapshot."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    operation_id: UUID
+    selection_id: UUID
+    action: ReaderAction
+    folder_uid: UUID | None = None
+
+
+class ReadResult(BaseModel):
+    """Stable entry IDs by outcome, including cross-store work when applicable."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    changed: tuple[UUID, ...] = ()
+    unchanged: tuple[UUID, ...] = ()
+    pending: tuple[UUID, ...] = ()
+    skipped: tuple[UUID, ...] = ()
+    failed: tuple[UUID, ...] = ()
+
+
 class ScrapedItem(BaseModel):
     id: int
-    run_id: int
-    job_id: int
+    uid: UUID | None = None
+    run_id: int | None
+    job_id: int | None
     source_id: int
     media_id: int | None = None
     media_uuid: UUID | None = None
@@ -883,6 +984,14 @@ class ScrapedItem(BaseModel):
     published_at: str | None = None
     tags: list[str] = []
     status: str
+    is_read: bool = False
+    read_version: int = 0
+    reader_eligible: bool = False
+    reader_ready: bool = False
+    read_origin: str | None = None
+    automatic_filings: list[FilingAttribution] = Field(default_factory=list)
+    read_result: ReadResult | None = None
+    review_version: int = 0
     reviewed: bool
     queued_for_briefing: bool = False
     created_at: str
@@ -916,13 +1025,29 @@ class ScrapedItemSmartCountsResponse(BaseModel):
     queued: int = 0
 
 
-class ScrapedItemUpdateRequest(BaseModel):
+class ScrapedItemVersion(BaseModel):
+    """Identity and versions observed by a reader before making a decision."""
+
+    uid: UUID | None = None
+    read_version: int | None = Field(default=None, ge=0)
+    review_version: int | None = Field(default=None, ge=0)
+
+
+class ScrapedItemUpdateRequest(ScrapedItemVersion):
+    is_read: bool | None = None
     reviewed: bool | None = None
     status: str | None = Field(None, description="Optional status override (e.g., reviewed, ignored)")
     queued_for_briefing: bool | None = Field(
         None,
         description="Optional explicit queue toggle for briefing/report inclusion.",
     )
+
+    @model_validator(mode="after")
+    def _separate_ignore_and_read(self):
+        """Ignoring an item invalidates its linked read selection."""
+        if self.is_read is not None and self.status == "ignored":
+            raise ValueError("ignore_and_read_must_be_separate")
+        return self
 
 
 class ScrapedItemBatchScope(BaseModel):
@@ -933,6 +1058,7 @@ class ScrapedItemBatchScope(BaseModel):
     source_id: int | None = Field(default=None, ge=1)
     group_id: int | None = Field(default=None, ge=1)
     status: str | None = None
+    is_read: bool | None = None
     reviewed: bool | None = None
     queued_for_briefing: bool | None = None
     q: str | None = Field(default=None, description="Search by title/summary/content substring")
@@ -948,7 +1074,11 @@ class ScrapedItemBatchScope(BaseModel):
 class ScrapedItemBatchUpdateRequest(BaseModel):
     watchlist_id: int = Field(..., ge=1)
     item_ids: list[int] | None = Field(default=None, description="Explicit selected item IDs to update")
+    versions: dict[int, ScrapedItemVersion] = Field(
+        default_factory=dict, max_length=5000, description="Inspected UID and affected versions keyed by item ID"
+    )
     scope: ScrapedItemBatchScope | None = Field(default=None, description="Filter scope for all-filtered updates")
+    is_read: bool | None = None
     reviewed: bool | None = None
     status: ScrapedItemMutableStatus | None = Field(default=None, description="Explicit item status update")
     queued_for_briefing: bool | None = None
@@ -956,11 +1086,13 @@ class ScrapedItemBatchUpdateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_batch_request(self):
+        if self.is_read is not None and self.status == "ignored":
+            raise ValueError("ignore_and_read_must_be_separate")
         has_ids = bool(self.item_ids)
         has_scope = self.scope is not None
         if has_ids == has_scope:
             raise ValueError("provide_exactly_one_item_ids_or_scope")
-        if self.reviewed is None and self.status is None and self.queued_for_briefing is None:
+        if self.is_read is None and self.reviewed is None and self.status is None and self.queued_for_briefing is None:
             raise ValueError("provide_at_least_one_update")
         if self.item_ids:
             self.item_ids = list(dict.fromkeys(int(item_id) for item_id in self.item_ids))
@@ -968,6 +1100,7 @@ class ScrapedItemBatchUpdateRequest(BaseModel):
 
 
 class ScrapedItemBatchUpdateResponse(BaseModel):
+    read_result: ReadResult | None = None
     matched: int = 0
     changed: int = 0
     unchanged: int = 0

@@ -138,7 +138,7 @@ describe.each(["Quick Chat", "Page Help"])("%s workspace tutorial lookup", (laun
     expect(dialog.queryByText(hidden, { exact: true })).not.toBeInTheDocument()
 
     if (search === workspaceSearch) {
-      const start = dialog.getByRole("button", { name: "Start", exact: true })
+      const start = dialog.getByRole("button", { name: "Start" })
       start.focus()
       fireEvent.click(start)
       const intent = useTutorialStore.getState().activeRun?.focusReturn

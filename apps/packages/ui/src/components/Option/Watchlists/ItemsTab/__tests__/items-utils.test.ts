@@ -150,10 +150,12 @@ describe("sortItemsForReader", () => {
       id: 1,
       published_at: "2026-01-02T00:00:00Z",
       created_at: "2026-01-02T00:00:00Z",
-      reviewed: true
+      reviewed: false,
+      is_read: true
     }),
     makeItem({
       id: 2,
+      is_read: false,
       published_at: "2026-01-03T00:00:00Z",
       created_at: "2026-01-03T00:00:00Z",
       reviewed: false
@@ -349,8 +351,8 @@ describe("items sort persistence helpers", () => {
 
 describe("sortItemsForReader", () => {
   const items = [
-    makeItem({ id: 1, reviewed: true, published_at: "2026-01-01T10:00:00Z" }),
-    makeItem({ id: 2, reviewed: false, published_at: "2026-01-01T09:00:00Z" }),
+    makeItem({ id: 1, reviewed: false, is_read: true, published_at: "2026-01-01T10:00:00Z" }),
+    makeItem({ id: 2, reviewed: true, is_read: false, published_at: "2026-01-01T09:00:00Z" }),
     makeItem({ id: 3, reviewed: false, published_at: "2026-01-01T08:00:00Z" })
   ]
 
@@ -633,11 +635,22 @@ describe("orderSourcesForReader", () => {
   })
 })
 
+it("keeps a legacy needs-review preset separate from a saved Unread filter", () => {
+  const defaults = buildDefaultItemsViewPresets()
+  const review = defaults.find((view) => view.id === "system-needs-review")!
+  const upgraded = provisionItemsViewPresets([{ ...review, smartFilter: "unread" }], defaults)
+  const preset = upgraded.find((view) => view.id === review.id)!
+  expect(buildServerItemViewCreatePayload(preset).filters).toEqual({ reviewed: false })
+  expect(buildServerItemViewCreatePayload({ ...preset, smartFilter: "unread" }).filters)
+    .toEqual({ smart_filter: "unread" })
+})
+
 describe("shouldReloadItemsAfterReviewMutation", () => {
   it("reloads when reviewed state can change result membership", () => {
-    expect(shouldReloadItemsAfterReviewMutation("unread")).toBe(true)
+    expect(shouldReloadItemsAfterReviewMutation("needsReview")).toBe(true)
     expect(shouldReloadItemsAfterReviewMutation("reviewed")).toBe(true)
-    expect(shouldReloadItemsAfterReviewMutation("todayUnread")).toBe(true)
+    expect(shouldReloadItemsAfterReviewMutation("todayUnread")).toBe(false)
+    expect(shouldReloadItemsAfterReviewMutation("unread")).toBe(false)
   })
 
   it("skips reload when reviewed state does not affect current membership", () => {

@@ -2337,7 +2337,7 @@ it.each([false, true])("B02 reviews a saved question before explicit retry (stal
   const close = openSavedChat("character")
   try {
     let current = true
-    const review = {id: "saved-user", revision: "r1", text: "My unanswered question", model: "llamacpp:qwen", isCurrent: () => current}
+    const review = {id: "saved-user", revision: "r1", text: "My unanswered question", model: "llamacpp:qwen", isCurrent: () => current, instructionsSupported: false}
     const retry = vi.fn(async () => ({status: "submitted" as const}))
     const getReview = vi.fn(async () => review)
     render(<HistorySelectionReview selection={savedQuestionSelection(null)} getSavedQuestionReview={getReview} onRetrySavedQuestion={retry} />)

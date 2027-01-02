@@ -4,6 +4,7 @@ import json
 import os
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -684,3 +685,55 @@ def test_reading_digest_scheduler_skips_disabled_after_claim(client_with_user, m
     updated = db.get_reading_digest_schedule(schedule_id)
     assert updated.enabled is False
     assert updated.last_status == "skipped_disabled"
+
+
+@pytest.mark.parametrize("include_read", [False, True])
+def test_digest_filters_before_pagination(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, include_read: bool) -> None:
+    """Neither read saved items nor archived read items may crowd out valid suggestions."""
+    from tldw_Server_API.app.core.Collections import reading_digest_jobs as digest
+    from tldw_Server_API.app.core.Collections.reading_service import ReadingService
+    from tldw_Server_API.tests.Collections.test_items_bulk_api import _insert_item
+    from tldw_Server_API.tests.Watchlists.test_reader_delivery import _store
+
+    db = CollectionsDatabase.from_backend(222, _store(tmp_path / "digest.db"))
+    monkeypatch.setattr(CollectionsDatabase, "for_user", staticmethod(lambda user_id: db))
+    monkeypatch.setattr(digest, "READING_DIGEST_SUGGESTIONS_MAX_CANDIDATES", 1)
+    service = ReadingService(222)
+    expected = _insert_item(db, url="https://example.com/ok", title="valid", status="saved", tags=[])
+    newer = _insert_item(
+        db, url="https://example.com/skip", title="ineligible", status="archived" if include_read else "saved", tags=[]
+    )
+    db.update_content_item(newer, read_at="2026-01-02T00:00:00+00:00")
+    config = _normalize_suggestions_config(
+        {"suggestions": {"enabled": True, "include_read": include_read, "include_archived": False}}
+    )
+    rows, _ = digest._select_suggestion_candidates(
+        service=service, digest_rows=[], digest_tags=[], suggestions_config=config
+    )
+    assert [row.id for row in rows] == [expected]
+
+
+def test_digest_migrates_legacy_read_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An already backfilled version-one article remains eligible for include_read."""
+    from tldw_Server_API.app.core.Collections import reading_digest_jobs as digest
+    from tldw_Server_API.app.core.Collections.reading_service import ReadingService
+    from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import ensure_collection_reader_schema
+    from tldw_Server_API.tests.Collections.test_items_bulk_api import _insert_item
+    from tldw_Server_API.tests.Watchlists.test_reader_delivery import _store
+
+    db = CollectionsDatabase.from_backend(222, _store(tmp_path / "legacy.db"))
+    monkeypatch.setattr(CollectionsDatabase, "for_user", staticmethod(lambda user_id: db))
+    item = _insert_item(db, url="https://example.com/legacy", title="legacy", status="saved", tags=[])
+    read_at = "2025-01-01T00:00:00+00:00"
+    db.backend.execute("UPDATE content_items SET status='read', read_at=? WHERE id=?", (read_at, item))
+    db.backend.execute("UPDATE watchlist_reader_schema SET version=1 WHERE component='collection_reads'")
+    ensure_collection_reader_schema(db.backend)
+    for include_read in (True, False):
+        config = _normalize_suggestions_config(
+            {"suggestions": {"enabled": True, "include_read": include_read, "include_archived": False}}
+        )
+        rows, _ = digest._select_suggestion_candidates(
+            service=ReadingService(222), digest_rows=[], digest_tags=[], suggestions_config=config
+        )
+        assert [row.id for row in rows] == ([item] if include_read else [])
+    assert db.get_content_item(item).read_at == read_at

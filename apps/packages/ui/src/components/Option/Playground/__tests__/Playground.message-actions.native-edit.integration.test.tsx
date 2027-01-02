@@ -256,7 +256,9 @@ describe("an edited question stopped or failed before its reply (8A x 8B)", { ti
     // Fail only once this device has recorded the admission (the edited question is saved).
     await waitFor(async () => {
       const rows = await getHarnessDb().historySelections.toArray()
-      expect(rows.some((row) => Object.values(row.pending_turns ?? {}).some((turn) => Boolean(turn.admission)))).toBe(true)
+      expect(rows.some((row) => Object.values(row.pending_turns ?? {}).some(
+        (turn) => turn && typeof turn === "object" && "admission" in turn && Boolean(turn.admission)
+      ))).toBe(true)
     }, HARNESS_WAIT)
     fail.resolve()
     await waitForChatIdle()

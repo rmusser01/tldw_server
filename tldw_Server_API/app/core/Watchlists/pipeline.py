@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import inspect
 import json
 import os
@@ -45,6 +44,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
 from tldw_Server_API.app.core.Collections.embedding_queue import enqueue_embeddings_job_for_item
 from tldw_Server_API.app.core.Collections.utils import hash_text_sha256, truncate_text, word_count
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
@@ -53,6 +53,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+from tldw_Server_API.app.core.DB_Management.watchlist_deliveries import owner_organization_metadata
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import SourceRow, WatchlistsDatabase
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
 from tldw_Server_API.app.core.feature_flags import is_personalization_enabled
@@ -62,6 +63,7 @@ from tldw_Server_API.app.core.Watchlists.briefing_contract import (
     get_briefing_contract,
 )
 from tldw_Server_API.app.core.Watchlists.content_alerts import evaluate_content_alert_rules_for_item
+from tldw_Server_API.app.core.Watchlists.delivery import DeliveryService
 from tldw_Server_API.app.core.Watchlists.fetchers import (
     fetch_rss_feed,
     fetch_rss_feed_history,
@@ -125,6 +127,31 @@ async def org_requires_include_default() -> bool:
         return env_flag_enabled("WATCHLISTS_REQUIRE_INCLUDE_DEFAULT")
     except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
         return False
+
+
+async def owner_require_include_default(owner: int, *, direct: bool = False) -> bool:
+    """Resolve the feed owner's organization policy once, before durable staging."""
+    scope = get_scope()
+    org_id = scope.effective_org_id if scope and scope.user_id == owner else None
+    if org_id is not None or not is_single_user_mode():
+        from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+
+        pool = None if direct and DatabasePool().backend_type == "postgres" else await get_db_pool()
+        metadata = await owner_organization_metadata(pool, owner, org_id)
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except ValueError:
+                logger.warning("Invalid Watchlists organization settings")
+        if isinstance(metadata, dict):
+            settings = metadata.get("watchlists")
+            nested = settings.get("require_include_default") if isinstance(settings, dict) else None
+            if isinstance(nested, bool):
+                return nested
+            flat = metadata.get("watchlists_require_include_default")
+            if isinstance(flat, bool):
+                return flat
+    return env_flag_enabled("WATCHLISTS_REQUIRE_INCLUDE_DEFAULT")
 
 
 def _utcnow_iso() -> str:
@@ -387,6 +414,7 @@ def _record_failed_check(db: WatchlistsDatabase, src: SourceRow, status: str, er
     with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
         db.update_source_scrape_meta(
             int(src.id),
+            source_uid=src.uid,
             last_scraped_at=_utcnow_iso(),
             status=status.replace("error", "paused", 1) if paused else status,
             consec_errors=errors,
@@ -743,9 +771,9 @@ async def run_watchlist_job(
 
     Returns minimal stats: { run_id, items_found, items_ingested }.
     """
-    db = WatchlistsDatabase.for_user(user_id)
+    db = await asyncio.to_thread(WatchlistsDatabase.for_user, user_id)
     try:
-        job = db.get_job(job_id)
+        job = await asyncio.to_thread(db.get_job, job_id)
     except KeyError:
         if expected_schedule is not None:
             return {"run_id": None, "status": "skipped"}
@@ -758,11 +786,11 @@ async def run_watchlist_job(
     collections_db = CollectionsDatabase.for_user(user_id)
     is_first_run = bool(not getattr(job, "last_run_at", None))
     if expected_schedule is not None:
-        run = db.create_scheduled_run(job)
+        run = await asyncio.to_thread(db.create_scheduled_run, job)
         if run is None:
             return {"run_id": None, "status": "skipped"}
     else:
-        run = db.create_run(job_id=job_id, status="running")
+        run = await asyncio.to_thread(db.create_run, job_id=job_id, status="running", monitor_uid=job.uid)
     effective_tenant_id = _resolve_watchlist_tenant_id(tenant_id)
 
     job_output_prefs: dict[str, Any] = {}
@@ -791,7 +819,12 @@ async def run_watchlist_job(
 
     stack = contextlib.ExitStack()
     collection_succeeded = False
+    poll_stack = contextlib.AsyncExitStack()
+    claimed = False
     try:
+        collections_db = await asyncio.to_thread(CollectionsDatabase.for_user, user_id)
+        if collections_db is not None:
+            stack.callback(collections_db.close)
         # Resolve per-user media DB path and instantiate when requested
         mdb = None
         if persist_to_media_db:
@@ -813,7 +846,7 @@ async def run_watchlist_job(
             companion_profile = companion_activity_db.get_or_create_profile(normalized_user_id)
             companion_capture_enabled = bool(companion_profile.get("enabled", 0))
 
-        in_scope, override_ids = _resolve_job_sources(db, job.scope_json, source_ids_override)
+        in_scope, override_ids = await asyncio.to_thread(_resolve_job_sources, db, job.scope_json, source_ids_override)
         sources = [src for src in in_scope if src.active]
 
         items_found = 0
@@ -845,7 +878,7 @@ async def run_watchlist_job(
             job_require_include = None
 
         include_rules_exist = any((str(f.get("action")) == "include") for f in job_filters)
-        org_default = await org_requires_include_default()
+        org_default = await owner_require_include_default(int(user_id))
         effective_require_include = job_require_include if (job_require_include is not None) else org_default
         include_gating_active = bool(effective_require_include and include_rules_exist)
 
@@ -879,7 +912,7 @@ async def run_watchlist_job(
             source_items_ingested_start = items_ingested
             source_status = "ok"
             source_error: str | None = None
-            if _run_is_cancelled(db, run.id):
+            if await asyncio.to_thread(_run_is_cancelled, db, run.id):
                 logger.info(f"watchlists.run_cancelled: stopping run {run.id} before source {getattr(src, 'id', '?')}")
                 break
             try:
@@ -887,7 +920,7 @@ async def run_watchlist_job(
                 if src_type == "forum":
                     if not _forums_enabled():
                         with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                            db.update_source_scrape_meta(int(src.id), last_scraped_at=_utcnow_iso(), status="forum_disabled")
+                            db.update_source_scrape_meta(int(src.id), source_uid=src.uid, last_scraped_at=_utcnow_iso(), status="forum_disabled")
                         source_status = "forum_disabled"
                         continue
                     if not test_mode:
@@ -920,12 +953,14 @@ async def run_watchlist_job(
                     content: str | None = None,
                     published_at: str | None = None,
                     _src=src,
-                    ) -> None:
+                    _companion_events=source_companion_events,
+                ) -> None:
                     try:
                         item = db.record_scraped_item(
                             run_id=run.id,
                             job_id=job_id,
                             source_id=int(_src.id),
+                            source_uid=_src.uid,
                             media_id=media_id,
                             media_uuid=media_uuid,
                             url=url,
@@ -937,7 +972,7 @@ async def run_watchlist_job(
                             status=status,
                         )
                         if companion_capture_enabled and status == "ingested":
-                            source_companion_events.append(
+                            _companion_events.append(
                                 build_watchlist_item_added_activity(
                                     item=item,
                                     route=str(companion_route),
@@ -998,7 +1033,9 @@ async def run_watchlist_job(
                             if isinstance(hist_per_page, int) and hist_per_page > 0:
                                 limit_base = max(limit_base, hist_per_page)
                             limit = limit_base * max(hist_max_pages, 1)
-                            seen_keys = db.list_seen_item_keys(int(src.id), limit=limit)
+                            seen_keys = await asyncio.to_thread(
+                                DeliveryService(db, collections_db).seen_keys, src.uid, job.uid, limit
+                            )
                         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
                             seen_keys = []
                     if test_mode:
@@ -1029,8 +1066,21 @@ async def run_watchlist_job(
                                 tenant_id=effective_tenant_id,
                             )
                     status = int(res.get("status", 0) or 0)
+                    if await asyncio.to_thread(_run_is_cancelled, db, run.id):
+                        break
+                    delivery = DeliveryService(db, collections_db)
+                    if status == 304 or res.get("first_page_status") == 304:
+                        completed = await asyncio.to_thread(
+                            delivery.conditional_poll, src, monitor_uid=job.uid, job_id=job.id, run_id=run.id
+                        )
+                        items_found += len(completed)
+                        items_ingested += len(completed)
+                        if companion_capture_enabled:
+                            source_companion_events.extend(
+                                build_watchlist_item_added_activity(item=item, route=str(companion_route))
+                                for item in completed
+                            )
                     if status == 304:
-                        # nothing new
                         # Increment consecutive not-modified count and optionally apply adaptive backoff
                         try:
                             curr = int(getattr(src, "consec_not_modified", 0) or 0)
@@ -1071,6 +1121,7 @@ async def run_watchlist_job(
                         with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
                             db.update_source_scrape_meta(
                                 int(src.id),
+                                source_uid=src.uid,
                                 last_scraped_at=_utcnow_iso(),
                                 status=("not_modified" if defer_until_val is None else f"not_modified_backoff:{secs}"),
                                 defer_until=defer_until_val,
@@ -1086,7 +1137,7 @@ async def run_watchlist_job(
                             from datetime import timedelta
                             until = (datetime.utcnow().replace(tzinfo=timezone.utc) + timedelta(seconds=ra)).isoformat()
                             with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                                db.update_source_scrape_meta(int(src.id), status="deferred", defer_until=until)
+                                db.update_source_scrape_meta(int(src.id), source_uid=src.uid, status="deferred", defer_until=until)
                         source_status = "deferred"
                         continue
                     if status // 100 != 2:
@@ -1097,6 +1148,23 @@ async def run_watchlist_job(
                         continue
 
                     processing_failure_count = 0
+                    # Stage every obligation with the conditional headers as one write.
+                    rss_items = list(res.get("items") or [])
+                    if rss_limit > 0:
+                        rss_items = rss_items[:rss_limit]
+                    if not claimed:
+                        await poll_stack.enter_async_context(delivery.live_poll(run.id, job.uid))
+                        claimed = True
+                    pending = await asyncio.to_thread(
+                        delivery.stage_poll,
+                        src,
+                        rss_items,
+                        monitor_uid=job.uid,
+                        run_id=run.id,
+                        origin=collections_origin,
+                        require_include=org_default,
+                        response=res,
+                    )
                     # Accumulate history counters for run stats when applicable
                     try:
                         if isinstance(res.get("pages_fetched"), int):
@@ -1106,46 +1174,14 @@ async def run_watchlist_job(
                             history_any_stop = True
                     except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
                         pass
-                    rss_items = list(res.get("items") or [])
-                    if isinstance(rss_limit, int) and rss_limit > 0:
-                        rss_items = rss_items[:rss_limit]
                     items_found += len(rss_items)
-                    for it in rss_items:
-                        if _run_is_cancelled(db, run.id):
-                            logger.info(f"watchlists.run_cancelled: stopping run {run.id} during RSS item processing")
+                    for it, work_uid in zip(rss_items, pending, strict=True):
+                        if await asyncio.to_thread(_run_is_cancelled, db, run.id):
                             break
                         link = it.get("url") or it.get("link")
                         if not link:
+                            await asyncio.to_thread(delivery.consume, work_uid)
                             continue
-                        # Item-level dedup check
-                        item_key = (it.get("guid") or _normalize_url(link) or (it.get("title") or ""))
-                        if not item_key:
-                            # Fallback: hash content to avoid empty-key collisions
-                            _raw = json.dumps(
-                                {k: it.get(k) for k in ("title", "summary", "content", "url", "link", "published")},
-                                sort_keys=True, default=str,
-                            )
-                            item_key = f"sha256:{hashlib.sha256(_raw.encode()).hexdigest()[:32]}"
-                            logger.warning(f"watchlists.dedup: empty key for item in source {getattr(src, 'id', '?')}, using content hash")
-                        # Skip dedup on the very first run (TEST_MODE only) to stabilize offline tests
-                        skip_dedup = test_mode and is_first_run
-                        if not skip_dedup:
-                            try:
-                                if db.has_seen_item(int(src.id), item_key):
-                                    # Already seen; skip ingestion but count as found
-                                    _record_scraped(
-                                        status="duplicate",
-                                        url=link,
-                                        title=it.get("title"),
-                                        summary=it.get("summary"),
-                                        content=(it.get("content") or it.get("summary")),
-                                        media_id=None,
-                                        media_uuid=None,
-                                        published_at=it.get("published"),
-                                    )
-                                    continue
-                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                                pass
 
                         # Evaluate filters before fetching article
                         decision = None
@@ -1159,11 +1195,6 @@ async def run_watchlist_job(
                                 "published_at": it.get("published"),
                             }
                             decision, meta = evaluate_filters(job_filters, candidate)
-                            if _debug_count < _max_debug:
-                                logger.debug(
-                                    f"watchlists.filter:rss source={getattr(src,'id',None)} decision={decision} gating={include_gating_active} title={(it.get('title') or '')[:60]}"
-                                )
-                                _debug_count += 1
                             if decision is not None:
                                 filter_stats["filters_matched"] += 1
                                 if decision in filter_stats["filters_actions"]:
@@ -1171,35 +1202,16 @@ async def run_watchlist_job(
                                 key = meta.get("key") if isinstance(meta, dict) else None
                                 if key:
                                     filter_stats["filter_tallies"][key] = filter_stats["filter_tallies"].get(key, 0) + 1
-                            if decision == "exclude":
-                                _record_scraped(
-                                    status="filtered",
-                                    url=link,
-                                    title=it.get("title"),
-                                    summary=it.get("summary"),
-                                    content=(it.get("content") or it.get("summary")),
-                                    media_id=None,
-                                    media_uuid=None,
-                                    published_at=it.get("published"),
-                                )
-                                continue
-                            # Include-only gating: if active and no include matched, filter out
-                            if include_gating_active and decision != "include":
-                                _record_scraped(
-                                    status="filtered",
-                                    url=link,
-                                    title=it.get("title"),
-                                    summary=it.get("summary"),
-                                    content=(it.get("content") or it.get("summary")),
-                                    media_id=None,
-                                    media_uuid=None,
-                                    published_at=it.get("published"),
-                                )
-                                continue
                             flagged = (decision == "flag")
                         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
                             flagged = False
+                        if decision == "exclude" or (include_gating_active and decision != "include"):
+                            await asyncio.to_thread(delivery.consume, work_uid)
+                            continue
 
+                        needs_enrichment = await asyncio.to_thread(
+                            delivery.needs_enrichment, src.uid, it, media=persist_to_media_db and mdb is not None
+                        )
                         # Optional: if feed provides full text, skip article fetch
                         rss_cfg = settings.get("rss") if isinstance(settings.get("rss"), dict) else {}
                         prefer_feed = bool(rss_cfg.get("use_feed_content_if_available", False)) if isinstance(rss_cfg, dict) else False
@@ -1208,7 +1220,7 @@ async def run_watchlist_job(
                         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
                             min_chars = 400
                         article = None
-                        if prefer_feed:
+                        if needs_enrichment and prefer_feed:
                             feed_text = (it.get("summary") or "").strip()
                             if feed_text and len(feed_text) >= max(0, min_chars):
                                 article = {
@@ -1217,9 +1229,12 @@ async def run_watchlist_job(
                                     "content": feed_text,
                                     "author": it.get("author"),
                                 }
-                        if article is None:
-                            article = None if test_mode else await _maybe_await(fetch_site_article(link))
-                        if article is None and test_mode:
+                        if needs_enrichment and article is None:
+                            try:
+                                article = None if test_mode else await _maybe_await(fetch_site_article(link))
+                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+                                logger.debug("Watchlists: optional feed article fetch failed")
+                        if needs_enrichment and article is None and test_mode:
                             # In tests, fall back to summary as content
                             article = {
                                 "title": it.get("title") or "Untitled",
@@ -1227,28 +1242,18 @@ async def run_watchlist_job(
                                 "content": it.get("summary") or "",
                                 "author": None,
                             }
-                        if not article or (
-                            not test_mode
-                            and (not isinstance(article.get("content"), str) or not article["content"].strip())
-                        ):
-                            processing_failure_count += 1
-                            _record_scraped(
-                                status="error",
-                                url=link,
-                                title=it.get("title"),
-                                summary=it.get("summary"),
-                                content=None,
-                                media_id=None,
-                                media_uuid=None,
-                                published_at=it.get("published"),
-                            )
-                            continue
+                        if not article or not str(article.get("content") or "").strip():
+                            # Keep the eligible teaser, but report the failed enrichment and retry.
+                            if needs_enrichment and not test_mode:
+                                processing_failure_count += 1
+                            article = {}
                         ingested_media_id: int | None = None
                         ingested_media_uuid: str | None = None
                         summary_text = article.get("content") or it.get("summary") or ""
-                        if persist_to_media_db and mdb is not None:
+                        if persist_to_media_db and mdb is not None and article:
                             try:
-                                media_id, media_uuid, _msg = _ingest_watchlist_media(
+                                media_id, media_uuid, _msg = await asyncio.to_thread(
+                                    _ingest_watchlist_media,
                                     media_db=mdb,
                                     url=article.get("url") or link,
                                     title=article.get("title") or (it.get("title") or "Untitled"),
@@ -1261,106 +1266,52 @@ async def run_watchlist_job(
                                 if media_id:
                                     ingested_media_id = int(media_id)
                                     ingested_media_uuid = media_uuid
-                                    db.append_run_item(run.id, ingested_media_id, source_id=int(src.id))
-                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as e:
-                                logger.debug(f"Media DB ingestion failed for {link}: {e}")
+                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+                                processing_failure_count += 1
+                                logger.debug("Watchlists: optional media ingestion failed")
 
-                        content_text = article.get("content") or summary_text or ""
-                        # Sanitize feed HTML before storing
-                        summary_text = _sanitize_feed_html(summary_text) or ""
-                        content_text = _sanitize_feed_html(content_text) or ""
-                        tags_for_item = _keywords_for_source(src)
-                        if flagged and "flagged" not in tags_for_item:
-                            tags_for_item = tags_for_item + ["flagged"]
-                        metadata_payload = {
-                            "source_id": int(src.id),
-                            "source_name": getattr(src, "name", None),
-                            "job_id": job_id,
-                            "run_id": run.id,
+                        # The staged candidate already contains the feed's inline text.
+                        # Only an article body is evidence of a fresh enrichment.
+                        enrichment = {
+                            "title": article.get("title") or it.get("title"),
+                            "summary": summary_text,
+                            "media_id": ingested_media_id,
                             "media_uuid": ingested_media_uuid,
-                            "tags": tags_for_item,
-                            "origin": collections_origin,
                         }
-                        item_row = None
-                        try:
-                            item_row = collections_db.upsert_content_item(
-                                origin=collections_origin,
-                                origin_type=str(src.source_type or ""),
-                                origin_id=int(src.id),
-                                url=article.get("url") or link,
-                                canonical_url=article.get("url") or link,
-                                domain=None,
-                                title=article.get("title") or (it.get("title") or "Untitled"),
-                                summary=_truncate(summary_text, 600),
-                                content_hash=_hash_content(content_text),
-                                word_count=_word_count(content_text),
-                                published_at=it.get("published"),
-                                status="new",
-                                favorite=False,
-                                metadata=metadata_payload,
-                                media_id=ingested_media_id,
-                                job_id=job_id,
-                                run_id=run.id,
-                                source_id=int(src.id),
-                                read_at=None,
-                                tags=tags_for_item,
-                            )
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
-                            logger.debug(f"Collections upsert failed (rss) for {link}: {exc}")
-                        if item_row:
-                            items_ingested += 1
-                            if item_row.is_new or item_row.content_changed:
-                                try:
-                                    await enqueue_embeddings_job_for_item(
-                                        user_id=user_id,
-                                        item_id=item_row.id,
-                                        content=content_text,
-                                        metadata={
-                                            "origin": collections_origin,
-                                            "job_id": job_id,
-                                            "run_id": run.id,
-                                            "tags": tags_for_item,
-                                        },
-                                    )
-                                except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
-                                    logger.debug(f"Embedding enqueue failed for watchlist item {item_row.id}: {exc}")
+                        if article.get("content"):
+                            enrichment["content"] = article["content"]
+                        result = await asyncio.to_thread(delivery.consume, work_uid, enrichment=enrichment)
+                        item_row = result.article
+                        if item_row and (item_row.is_new or item_row.content_changed):
                             try:
-                                db.mark_seen_item(
-                                    int(src.id),
-                                    item_key,
-                                    etag=None,
-                                    last_modified=(it.get("published") or None),
+                                await enqueue_embeddings_job_for_item(
+                                    user_id=user_id,
+                                    item_id=item_row.id,
+                                    content=(
+                                        (result.item.content or result.item.summary or "")
+                                        if result.item else (_sanitize_feed_html(article.get("content")) or item_row.summary or "")
+                                    ),
+                                    metadata={
+                                        "origin": collections_origin,
+                                        "job_id": job_id,
+                                        "run_id": run.id,
+                                        "tags": item_row.tags,
+                                    },
                                 )
-                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
-                                logger.debug(
-                                    f"watchlists: failed to mark seen item for source {src.id}: {exc}"
-                                )
-                            _record_scraped(
-                                status="ingested",
-                                url=article.get("url") or link,
-                                title=article.get("title") or (it.get("title") or "Untitled"),
-                                summary=summary_text,
-                                content=content_text,
-                                media_id=ingested_media_id,
-                                media_uuid=ingested_media_uuid,
-                                published_at=it.get("published"),
-                            )
-                        else:
-                            processing_failure_count += 1
-                            _record_scraped(
-                                status="error",
-                                url=article.get("url") or link,
-                                title=article.get("title") or (it.get("title") or "Untitled"),
-                                summary=summary_text,
-                                content=content_text,
-                                media_id=ingested_media_id,
-                                media_uuid=ingested_media_uuid,
-                                published_at=it.get("published"),
-                            )
-                            continue
+                            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+                                logger.debug("Watchlists: optional embedding enqueue failed")
 
-                        # Apply retention policy if configured
-                        _apply_feed_retention(collections_db, collections_origin, src)
+                        if not result.item:
+                            continue
+                        items_ingested += 1
+                        if result.item.media_id:
+                            await asyncio.to_thread(
+                                db.append_run_item, run.id, result.item.media_id, source_id=int(src.id), source_uid=src.uid
+                            )
+                        if companion_capture_enabled:
+                            source_companion_events.append(
+                                build_watchlist_item_added_activity(item=result.item, route=str(companion_route))
+                            )
 
                     if processing_failure_count:
                         source_status, source_error = _processing_failure_outcome(
@@ -1371,10 +1322,10 @@ async def run_watchlist_job(
                         with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
                             db.update_source_scrape_meta(
                                 int(src.id),
+                                source_uid=src.uid,
                                 last_scraped_at=_utcnow_iso(),
                                 status=source_status,
-                                etag=res.get("etag") if not processing_failure_count else None,
-                                last_modified=res.get("last_modified") if not processing_failure_count else None,
+                                clear_validators=bool(processing_failure_count),
                                 consec_not_modified=0,
                                 **_check_outcome(src, source_status),
                             )
@@ -1453,7 +1404,7 @@ async def run_watchlist_job(
                     persistence_failure_count = 0
                     extraction_success_count = 0
                     for page_url in urls_to_fetch:
-                        if _run_is_cancelled(db, run.id):
+                        if await asyncio.to_thread(_run_is_cancelled, db, run.id):
                             logger.info(f"watchlists.run_cancelled: stopping run {run.id} during site item processing")
                             break
                         prefetch = prefetched_by_url.get(page_url)
@@ -1598,7 +1549,7 @@ async def run_watchlist_job(
                                 if media_id:
                                     ingested_media_id = int(media_id)
                                     ingested_media_uuid = media_uuid
-                                    db.append_run_item(run.id, ingested_media_id, source_id=int(src.id))
+                                    db.append_run_item(run.id, ingested_media_id, source_id=int(src.id), source_uid=src.uid)
                             except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as e:
                                 logger.debug(f"Media DB ingestion failed for site {page_url}: {e}")
 
@@ -1634,8 +1585,8 @@ async def run_watchlist_job(
                                 content_hash=_hash_content(content_text),
                                 word_count=_word_count(content_text),
                                 published_at=(prefetch.get("published") if prefetch else None),
-                                status="new",
-                                favorite=False,
+                                preserve_existing_on_null=True,
+                                merge_tags=True,
                                 metadata=metadata_payload,
                                 media_id=ingested_media_id,
                                 job_id=job_id,
@@ -1667,6 +1618,8 @@ async def run_watchlist_job(
                                 db.mark_seen_item(
                                     int(src.id),
                                     item_key,
+                                    source_uid=src.uid,
+                                    run_id=run.id,
                                     etag=None,
                                     last_modified=(prefetch.get("published") or prefetch.get("published_raw")) if prefetch else None,
                                 )
@@ -1708,6 +1661,7 @@ async def run_watchlist_job(
                     with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
                         db.update_source_scrape_meta(
                             int(src.id),
+                            source_uid=src.uid,
                             last_scraped_at=_utcnow_iso(),
                             status=source_status,
                             **_check_outcome(src, source_status),
@@ -1776,26 +1730,7 @@ async def run_watchlist_job(
             pass
 
         if _run_is_cancelled(db, run.id):
-            cancelled_error = "cancelled_by_user"
-            try:
-                cancelled_run = db.get_run(run.id)
-                if getattr(cancelled_run, "error_msg", None):
-                    cancelled_error = str(cancelled_run.error_msg)
-            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                pass
-            db.update_run(
-                run.id,
-                status="cancelled",
-                finished_at=_utcnow_iso(),
-                stats_json=json.dumps(stats),
-                error_msg=cancelled_error,
-            )
-            db.set_job_history(
-                job_id=job_id,
-                last_run_at=_utcnow_iso(),
-                next_run_at=_compute_next_run(job.schedule_expr, job.schedule_timezone),
-                expected_job=job,
-            )
+            # The cancelling writer owns the persisted timestamp, error and terminal state.
             return {"run_id": run.id, "status": "cancelled", **stats}
 
         db.update_run(
@@ -1876,4 +1811,7 @@ async def run_watchlist_job(
                 )
         raise
     finally:
-        stack.close()
+        try:
+            await poll_stack.aclose()
+        finally:
+            await asyncio.to_thread(stack.close)

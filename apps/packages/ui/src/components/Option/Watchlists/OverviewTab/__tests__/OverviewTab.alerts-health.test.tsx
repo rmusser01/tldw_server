@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   testWatchlistSourceDraftMock: vi.fn(),
   trackWatchlistsOnboardingTelemetryMock: vi.fn(),
   setActiveTabMock: vi.fn(),
+  setReaderContextMock: vi.fn(),
   setOutputsRunFilterMock: vi.fn(),
   setRunsStatusFilterMock: vi.fn(),
   setOverviewHealthMock: vi.fn(),
@@ -102,6 +103,7 @@ vi.mock("@/store/watchlists", () => ({
   useWatchlistsStore: (selector: (state: Record<string, unknown>) => unknown) =>
     selector({
       setActiveTab: mocks.setActiveTabMock,
+      setReaderContext: mocks.setReaderContextMock,
       setOutputsRunFilter: mocks.setOutputsRunFilterMock,
       setRunsStatusFilter: mocks.setRunsStatusFilterMock,
       setOverviewHealth: mocks.setOverviewHealthMock,
@@ -270,6 +272,21 @@ describe("OverviewTab alert and health summary", () => {
     fireEvent.click(within(start).getByRole("button", { name: "Add a feed" }))
     expect(mocks.setActiveTabMock).toHaveBeenCalledWith("sources")
     expect(mocks.openSourceFormMock).toHaveBeenCalled()
+  })
+
+  it("routes a blocked empty Watchlist to historical review without claiming it is clear", async () => {
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      sources: { total: 0, healthy: 0 },
+      jobs: { total: 0, active: 0 },
+      items: { unread: 0, reviewRequired: true }
+    }))
+    render(<OverviewTab />)
+    const review = await screen.findByText("Review historical Updates")
+    expect(screen.queryByTestId("watchlists-overview-first-run")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("watchlists-overview-all-clear")).not.toBeInTheDocument()
+    fireEvent.click(review)
+    expect(mocks.setReaderContextMock).toHaveBeenCalledWith({ kind: "source" })
+    expect(mocks.setActiveTabMock).toHaveBeenCalledWith("items")
   })
 
   it("renders Overview load failures with the design-system Alert", async () => {

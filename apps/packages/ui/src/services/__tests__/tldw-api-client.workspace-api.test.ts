@@ -99,7 +99,7 @@ describe("workspace API domain contract", () => {
     ["getWorkspaceArtifacts", "/artifacts"], ["getWorkspaceNotes", "/notes"]
   ] as const)("pins activation %s to captured account and cancellation signal (unit double)", async (method, suffix) => {
     const controller = new AbortController()
-    const requestScope = { config: { serverUrl: "https://owner.test", authMode: "multi-user" as const, orgId: "org-a" }, userId: 42 }
+    const requestScope = { config: { serverUrl: "https://owner.test", authMode: "multi-user" as const, orgId: 7 }, userId: 42 }
     mocks.bgRequest.mockResolvedValue(method === "getWorkspace" ? workspaceResponse : [])
     await workspaceApiMethods[method]("workspace with spaces", { signal: controller.signal, requestScope })
     expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({

@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom"
 import { beforeEach, expect, it, vi } from "vitest"
 import { useWorkspaceStore } from "@/store/workspace"
 import { serverWorkspaceMetadata } from "@/store/__tests__/workspace-activation.fixtures"
-import type { LocalWorkspaceState } from "@/store/workspace-api"
+import { buildResearchWorkspaceServerSourceSignature, type LocalWorkspaceState, type ServerWorkspaceCache } from "@/store/workspace-api"
 import OptionChat from "../option-chat"
 import OptionChatWorkspace from "../option-chat-workspace"
 
@@ -25,7 +25,7 @@ vi.mock("@/store/workspace", async () => {
     storeHydrated: true,
     workspaceId: "outgoing",
     workspaceSnapshots: {},
-    serverWorkspace: null as { metadata?: LocalWorkspaceState["metadata"] } | null | undefined,
+    serverWorkspace: null as ServerWorkspaceCache | null | undefined,
     initializeWorkspace: io.initialize,
     installServerWorkspace: io.install
   }))
@@ -90,8 +90,18 @@ beforeEach(() => {
   io.getWorkspaceSources.mockResolvedValue([])
   io.getWorkspaceArtifacts.mockResolvedValue([])
   io.getWorkspaceNotes.mockResolvedValue([])
-  io.install.mockImplementation((workspace: LocalWorkspaceState) => {
-    useWorkspaceStore.setState({ workspaceId: workspace.id, serverWorkspace: { metadata: workspace.metadata } })
+  io.install.mockImplementation((workspace: LocalWorkspaceState, { scopeKey }: { scopeKey: string }) => {
+    if (!workspace.metadata) return false
+    useWorkspaceStore.setState({
+      workspaceId: workspace.id,
+      serverWorkspace: {
+        scopeKey,
+        sourceSignature: buildResearchWorkspaceServerSourceSignature(workspace.sources),
+        selectedSourceSignature: workspace.selectedSourceIds.join("|"),
+        metadata: workspace.metadata,
+        notes: workspace.notes
+      }
+    })
     return true
   })
 })

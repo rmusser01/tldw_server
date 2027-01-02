@@ -4,18 +4,18 @@ import {
   AlertTriangle,
   BellPlus,
   BookMarked,
-  Check,
   ChevronRight,
   ExternalLink,
   MessageSquare,
   MoreHorizontal,
   NotebookPen,
-  RotateCcw,
   Star
 } from "lucide-react"
 import type { TFunction } from "i18next"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives"
-import type { ScrapedItem, WatchlistContentAlertSeverity } from "@/types/watchlists"
+import type { ReaderAction, ScrapedItem, WatchlistContentAlertSeverity } from "@/types/watchlists"
+import { ReaderActions, canUseReader } from "../shared/ReaderActions"
+import { AutomaticFiling } from "./FilingHistory"
 
 export interface ItemsReaderPaneProps {
   articleItem: ScrapedItem
@@ -47,7 +47,8 @@ export interface ItemsReaderPaneProps {
   onSeedAlert: (item: ScrapedItem) => void
   onOpenOriginal: () => void
   onChatAboutItem: (item: ScrapedItem) => void
-  onToggleReviewed: (item: ScrapedItem) => void
+  onReaderAction: (action: ReaderAction) => void
+  readerBusy: boolean
   onRetrySource: (sourceId: number) => void
   onOpenAlertsTab: () => void
   onJumpMonitor: () => void
@@ -86,7 +87,8 @@ export const ItemsReaderPane: React.FC<ItemsReaderPaneProps> = ({
   onSeedAlert,
   onOpenOriginal,
   onChatAboutItem,
-  onToggleReviewed,
+  onReaderAction,
+  readerBusy,
   onRetrySource,
   onOpenAlertsTab,
   onJumpMonitor,
@@ -185,11 +187,20 @@ export const ItemsReaderPane: React.FC<ItemsReaderPaneProps> = ({
         <span className="font-medium text-text">{sourceName}</span>
         {domain && <span>{domain}</span>}
         <span>{formattedDate}</span>
-        <Badge variant={articleItem.reviewed ? "secondary" : "primary"} size="sm">
-          {articleItem.reviewed
-            ? t("watchlists:items.reviewed", "Reviewed")
-            : t("watchlists:items.rowStatusUnread", "Unread")}
-        </Badge>
+        {canUseReader(articleItem) && (
+          <>
+            <Badge variant={articleItem.is_read ? "secondary" : "primary"} size="sm">
+              {articleItem.is_read
+                ? t("watchlists:reader.readState", "Read")
+                : t("watchlists:items.rowStatusUnread", "Unread")}
+            </Badge>
+            <Badge variant="secondary" size="sm">
+              {articleItem.reviewed
+                ? t("watchlists:reader.reviewedState", "Reviewed")
+                : t("watchlists:reader.needsReview", "Needs review")}
+            </Badge>
+          </>
+        )}
         {statusBadge && (
           <Badge
             variant={statusBadge.variant}
@@ -205,32 +216,9 @@ export const ItemsReaderPane: React.FC<ItemsReaderPaneProps> = ({
           </Badge>
         )}
       </div>
+      <AutomaticFiling filings={articleItem.automatic_filings} />
       <div className="flex flex-wrap items-center gap-1.5" data-testid="watchlists-item-reader-actions">
-        <Tooltip
-          title={
-            articleItem.reviewed
-              ? t("watchlists:items.markUnreadHint", "Mark as unread (m)")
-              : t("watchlists:items.markReadHint", "Mark as read (m)")
-          }
-        >
-          <Button
-            size="small"
-            type={articleItem.reviewed ? "default" : "primary"}
-            icon={
-              articleItem.reviewed ? (
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-              )
-            }
-            loading={updatingItemId === articleItem.id}
-            onClick={() => onToggleReviewed(articleItem)}
-          >
-            {articleItem.reviewed
-              ? t("watchlists:items.markUnreviewed", "Mark as unreviewed")
-              : t("watchlists:items.markReviewed", "Mark as reviewed")}
-          </Button>
-        </Tooltip>
+        <ReaderActions item={articleItem} busy={readerBusy} onAction={onReaderAction} />
         <Tooltip
           title={
             isStarred

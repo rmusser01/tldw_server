@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from loguru import logger
+from starlette.concurrency import run_in_threadpool
 
 import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
@@ -23,11 +24,15 @@ from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.legacy_media_items import domain_from_url, iter_media_item_fields
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
-from tldw_Server_API.app.core.DB_Management.Collections_DB import ContentItemRow
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ContentItemRow
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.watchlist_reader_state import ReaderConflict
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+from tldw_Server_API.app.core.Watchlists.filing import attach_article_filings
+from tldw_Server_API.app.core.Watchlists.reading_sync import ConfirmReadCopies, ReadingSync
 
 router = APIRouter(prefix="/items", tags=["items"])
 
@@ -66,14 +71,11 @@ def _items_pagination(*, total: int, page: int, size: int) -> PagePaginationMeta
     )
 
 
-def _resolve_read_at_for_status(collections_db, item_id: int, status: str) -> tuple[str | None, bool]:
-    current = collections_db.get_content_item(item_id)
-    status_lower = status.lower()
-    if status_lower == "read" and not current.read_at:
-        return datetime.now(timezone.utc).isoformat(), False
-    if status_lower != "read" and current.read_at:
-        return None, True
-    return None, False
+def reader_conflict(exc: ReaderConflict) -> HTTPException:
+    """Give legacy clients a complete, server-bound confirmation challenge."""
+    if isinstance(exc, ConfirmReadCopies):
+        return HTTPException(status_code=409, detail={"code": str(exc), **exc.preview.model_dump(mode="json")})
+    return HTTPException(status_code=409, detail=str(exc))
 
 
 @router.get("", response_model=ItemsListResponse, summary="Unified items list across origins")
@@ -134,8 +136,10 @@ async def list_items(
         raise HTTPException(status_code=500, detail="items_query_failed") from e
 
     if coll_total > 0:
+        items = [_content_item_to_schema(row) for row in coll_rows]
+        await run_in_threadpool(attach_article_filings, current_user.id, collections_db, items)
         return ItemsListResponse(
-            items=[_content_item_to_schema(r) for r in coll_rows],
+            items=items,
             total=coll_total,
             page=page,
             size=size,
@@ -194,7 +198,9 @@ async def get_item(
 ):
     try:
         row = collections_db.get_content_item(item_id)
-        return _content_item_to_schema(row)
+        item = _content_item_to_schema(row)
+        await run_in_threadpool(attach_article_filings, current_user.id, collections_db, [item])
+        return item
     except KeyError:
         pass
     except _ITEMS_NONCRITICAL_EXCEPTIONS as e:
@@ -203,7 +209,9 @@ async def get_item(
 
     try:
         row = collections_db.get_content_item_by_media_id(item_id)
-        return _content_item_to_schema(row)
+        item = _content_item_to_schema(row)
+        await run_in_threadpool(attach_article_filings, current_user.id, collections_db, [item])
+        return item
     except KeyError:
         pass
     except _ITEMS_NONCRITICAL_EXCEPTIONS as e:
@@ -251,10 +259,13 @@ def _content_item_to_schema(row: ContentItemRow) -> Item:
             except _ITEMS_COERCE_EXCEPTIONS:
                 metadata = {}
         summary = metadata.get("summary")
-    item_id = row.media_id if row.media_id is not None else row.id
     return Item(
-        id=int(item_id),
+        id=int(row.id),
         content_item_id=int(row.id),
+        uid=getattr(row, "uid", None) or None,
+        read_version=getattr(row, "read_version", 0),
+        read_at=getattr(row, "read_at", None),
+        is_read=getattr(row, "read_at", None) is not None,
         media_id=(int(row.media_id) if row.media_id is not None else None),
         title=row.title or "Untitled",
         url=row.url,
@@ -282,6 +293,15 @@ async def bulk_update_items(
     current_user: User = Depends(get_request_user),
     collections_db=Depends(get_collections_db_for_user),
 ) -> ItemsBulkResponse:
+    """Offload both unified and reading-list alias updates to a worker thread."""
+    result: ItemsBulkResponse = await run_in_threadpool(_update_items, payload, current_user, collections_db)
+    return result
+
+
+def _update_items(
+    payload: ItemsBulkRequest, current_user: User, collections_db: CollectionsDatabase
+) -> ItemsBulkResponse:
+    """Handle explicit reading as a single decision over a deduplicated article set."""
     item_ids = [int(item_id) for item_id in payload.item_ids or []]
     if not item_ids:
         raise HTTPException(status_code=422, detail="item_ids_required")
@@ -302,6 +322,43 @@ async def bulk_update_items(
         seen.add(item_id)
         unique_ids.append(item_id)
 
+    alias = (payload.status or "").strip().lower() if action == "set_status" else action
+    if alias in {"read", "unread"}:
+        try:
+            sync = ReadingSync(WatchlistsDatabase.for_user(current_user.id), collections_db)
+            read_result = sync.update_articles(
+                unique_ids,
+                alias == "read",
+                selection_id=payload.selection_id,
+                operation_id=payload.operation_id,
+                item_uids=payload.item_uids,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="item_not_found") from exc
+        except ReaderConflict as exc:
+            raise reader_conflict(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="invalid_reader_selection") from exc
+        return ItemsBulkResponse(
+            total=len(unique_ids),
+            succeeded=len(unique_ids),
+            failed=0,
+            results=[ItemsBulkResult(item_id=item_id, success=True) for item_id in unique_ids],
+            read_result=read_result,
+        )
+
+    try:
+        collections_db.mutation_uids(unique_ids, observed=payload.item_uids)
+    except ReaderConflict as exc:
+        raise reader_conflict(exc) from exc
+    except _ITEMS_NONCRITICAL_EXCEPTIONS:
+        logger.error("bulk_update_items failed")
+        return ItemsBulkResponse(
+            total=len(unique_ids),
+            succeeded=0,
+            failed=len(unique_ids),
+            results=[ItemsBulkResult(item_id=item_id, success=False, error="update_failed") for item_id in unique_ids],
+        )
     results: list[ItemsBulkResult] = []
     succeeded = 0
     failed = 0
@@ -309,13 +366,7 @@ async def bulk_update_items(
     for item_id in unique_ids:
         try:
             if action == "set_status":
-                read_at, clear_read_at = _resolve_read_at_for_status(collections_db, item_id, payload.status)
-                collections_db.update_content_item(
-                    item_id,
-                    status=payload.status,
-                    read_at=read_at,
-                    clear_read_at=clear_read_at,
-                )
+                collections_db.update_content_item(item_id, status=payload.status)
             elif action == "set_favorite":
                 collections_db.update_content_item(item_id, favorite=payload.favorite)
             elif action in {"add_tags", "remove_tags", "replace_tags"}:
@@ -324,13 +375,7 @@ async def bulk_update_items(
                 if payload.hard:
                     collections_db.delete_content_item(item_id)
                 else:
-                    read_at, clear_read_at = _resolve_read_at_for_status(collections_db, item_id, "archived")
-                    collections_db.update_content_item(
-                        item_id,
-                        status="archived",
-                        read_at=read_at,
-                        clear_read_at=clear_read_at,
-                    )
+                    collections_db.update_content_item(item_id, status="archived")
             else:
                 raise HTTPException(status_code=422, detail="unsupported_action")
             results.append(ItemsBulkResult(item_id=item_id, success=True))

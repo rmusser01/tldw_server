@@ -47,9 +47,9 @@ afterEach(() => {
 })
 
 it("refreshes the active search after deleting without reusing its pre-write response", async () => {
-  const visible = { items: [{ id: 101, title: "Shared Item", status: "saved", tags: [] }], total: 1 }
+  const visible = { items: [{ id: "101", content_item_id: "101", uid: "article-101", title: "Shared Item", status: "saved", tags: [] }], total: 1 }
   const empty = { items: [], total: 0 }
-  const deleted = { total: 1, succeeded: 1, failed: 0, results: [{ item_id: 101, success: true }] }
+  const deleted = { total: 1, succeeded: 1, failed: 0, results: [{ item_id: "101", success: true }] }
   const ok = (data: unknown) => ({ ok: true, status: 200, data })
   let completeSearch!: (result: ReturnType<typeof ok>) => void
   let completeDelete!: (result: ReturnType<typeof ok>) => void

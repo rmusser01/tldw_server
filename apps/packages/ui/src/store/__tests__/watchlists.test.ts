@@ -84,6 +84,35 @@ describe("useWatchlistsStore cross-watchlist state isolation", () => {
     expect(useWatchlistsStore.getState().alertsItemFilter).toBe(777)
   })
 
+  it("keeps the newest account reading preference while clearing the previous Watchlist's reader", () => {
+    const store = useWatchlistsStore.getState()
+    store.setSelectedWatchlistId(1)
+    store.setReaderContext({ kind: "folder", uid: "a", returnTo: "source" })
+    store.setItemsSavedView({
+      id: 15, watchlist_id: 1, name: "Review queue", filters: { reviewed: false },
+      sort: "created_desc", is_default: false, created_at: "2026-01-01", updated_at: "2026-01-01"
+    })
+    store.setReadingPreference({ mode: "watchlists_only", version: 3, reader_ready: true })
+    store.setReadingPreference({ mode: "unified", version: 2, reader_ready: true })
+    store.setSelectedWatchlistId(null)
+    expect(useWatchlistsStore.getState().readerContext).toEqual({ kind: "source" })
+    expect(useWatchlistsStore.getState().itemsSavedView).toBeNull()
+    expect(useWatchlistsStore.getState().readingPreference?.mode).toBe("watchlists_only")
+    store.resetStore()
+    expect(useWatchlistsStore.getState().readingPreference).toBeNull()
+  })
+
+  it("returns to the source reader when following an item link", () => {
+    const store = useWatchlistsStore.getState()
+    store.setReaderContext({ kind: "folder", uid: "topic", returnTo: "all" })
+    store.setItemsSmartFilter("needsReview")
+    store.jumpToWatchlistItem({ sourceId: 4, itemId: 7 })
+    expect(useWatchlistsStore.getState()).toMatchObject({
+      readerContext: { kind: "source" }, activeTab: "items", itemsSmartFilter: "all",
+      itemsSelectedSourceId: 4, itemsSelectedItemId: 7
+    })
+  })
+
   it("supports alerts item and rule filters and clearing them", () => {
     const store = useWatchlistsStore.getState()
     store.setAlertsItemFilter(101)

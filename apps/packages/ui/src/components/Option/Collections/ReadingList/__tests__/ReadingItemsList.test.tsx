@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useCollectionsStore } from "@/store/collections"
 import { ReadingItemsList } from "../ReadingItemsList"
 
@@ -94,6 +94,20 @@ describe("ReadingItemsList date filters", () => {
       size: 20
     })
     apiMock.listReadingSavedSearches.mockResolvedValue({ items: [], total: 0 })
+  })
+
+  it("drops a checked article when a refresh reuses its numeric ID", async () => {
+    const first = { id: "7", uid: "first", title: "Original article", status: "saved" as const, favorite: false, tags: [], url: "https://example.org/a" }
+    apiMock.getReadingList.mockResolvedValue({ items: [first], total: 1, page: 1, size: 20 })
+    render(<ReadingItemsList />)
+    await screen.findByText("Original article")
+    fireEvent.click(screen.getByRole("button", { name: "Select" }))
+    const all = screen.getByRole("checkbox", { name: "Select all on this page" })
+    fireEvent.click(all)
+    expect(all).toBeChecked()
+    act(() => useCollectionsStore.getState().setItems([{ ...first, uid: "second", title: "Replacement article" }], 1))
+    await screen.findByText("Replacement article")
+    expect(screen.getByRole("checkbox", { name: "Select all on this page" })).not.toBeChecked()
   })
 
   it("renders existing date filters as native date input values", async () => {

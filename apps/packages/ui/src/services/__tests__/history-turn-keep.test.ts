@@ -51,9 +51,7 @@ const fixture = () => {
         conversation_id: "chat",
         input_message_id: "question",
         input_message_revision: "1",
-        selection_digest: "selection",
-        messages: [{ id: "question", revision: "1" }],
-        originating_selection_revision: 1
+        selection_digest: "selection"
       }
     }
   }

@@ -982,7 +982,10 @@ def test_items_and_outputs_flow(client_with_user, monkeypatch):
         assert any(it["id"] == item_id for it in matches)
 
     # Mark reviewed
-    r = c.patch(f"/api/v1/watchlists/items/{item_id}", json={"reviewed": True})
+    r = c.patch(
+        f"/api/v1/watchlists/items/{item_id}",
+        json={"uid": item_detail["uid"], "review_version": item_detail["review_version"], "reviewed": True},
+    )
     assert r.status_code == 200, r.text
     updated = r.json()
     assert updated["reviewed"] is True

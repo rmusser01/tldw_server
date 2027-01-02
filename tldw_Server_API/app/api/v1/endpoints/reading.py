@@ -33,6 +33,7 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
 from tldw_Server_API.app.api.v1.endpoints.items import bulk_update_items as bulk_update_items_handler
+from tldw_Server_API.app.api.v1.endpoints.items import reader_conflict
 from tldw_Server_API.app.api.v1.schemas.audio_schemas import OpenAISpeechRequest
 from tldw_Server_API.app.api.v1.schemas.items_schemas import ItemsBulkRequest, ItemsBulkResponse
 from tldw_Server_API.app.api.v1.schemas.reading_schemas import (
@@ -91,6 +92,7 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     ContentItemRow,
     SavedSearchRow,
 )
+from tldw_Server_API.app.core.DB_Management.watchlist_reader_state import ReaderConflict
 from tldw_Server_API.app.core.feature_flags import (
     is_collections_reading_archive_controls_enabled,
     is_collections_reading_note_links_enabled,
@@ -116,6 +118,7 @@ from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSValidationError,
 )
 from tldw_Server_API.app.core.TTS.tts_validation import TTSInputValidator
+from tldw_Server_API.app.core.Watchlists.filing import attach_article_filings
 from tldw_Server_API.app.services.outputs_service import (
     _sanitize_title_for_filename,
 )
@@ -227,6 +230,10 @@ def _to_reading_item(row) -> ReadingItem:
     media_uuid = metadata.get("media_uuid")
     return ReadingItem(
         id=int(row.id),
+        uid=getattr(row, "uid", None) or None,
+        read_version=getattr(row, "read_version", 0),
+        is_read=row.read_at is not None,
+        read_result=getattr(row, "read_result", None),
         media_id=row.media_id,
         media_uuid=media_uuid if isinstance(media_uuid, str) else None,
         title=row.title or "Untitled",
@@ -540,7 +547,7 @@ async def save_reading_item(
 ) -> ReadingItem:
     if payload.archive_mode != "use_default":
         _ensure_reading_archive_controls_enabled()
-    service = _service_for_user(current_user)
+    service = await asyncio.to_thread(_service_for_user, current_user)
     try:
         result = await service.save_url(
             url=str(payload.url),
@@ -552,10 +559,15 @@ async def save_reading_item(
             content_override=payload.content,
             notes=payload.notes,
             archive_mode=payload.archive_mode,
+            selection_id=payload.selection_id,
+            operation_id=payload.operation_id,
         )
         item = _to_reading_item(result.item)
-        record_reading_item_saved(user_id=current_user.id, item=item)
+        await asyncio.to_thread(attach_article_filings, current_user.id, service.collections, [item])
+        await asyncio.to_thread(record_reading_item_saved, user_id=current_user.id, item=item)
         return item
+    except ReaderConflict as exc:
+        raise reader_conflict(exc) from exc
     except _READING_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("reading_save_failed")
         raise HTTPException(status_code=400, detail="reading_save_failed") from exc
@@ -585,7 +597,7 @@ async def list_reading_items(
     ),
     current_user: User = Depends(get_request_user),
 ) -> ReadingItemsListResponse:
-    service = _service_for_user(current_user)
+    service = await asyncio.to_thread(_service_for_user, current_user)
     date_from_iso = None
     date_to_iso = None
     try:
@@ -602,7 +614,8 @@ async def list_reading_items(
     if limit is not None:
         page = int(resolved_offset / resolved_limit) + 1 if resolved_limit else page
         size = resolved_limit
-    rows, total = service.list_items(
+    rows, total = await asyncio.to_thread(
+        service.list_items,
         status=status,
         tags=tags,
         favorite=favorite,
@@ -616,8 +629,10 @@ async def list_reading_items(
         limit=resolved_limit,
         sort=sort,
     )
+    items = [_to_reading_item(row) for row in rows]
+    await asyncio.to_thread(attach_article_filings, current_user.id, service.collections, items)
     return ReadingItemsListResponse(
-        items=[_to_reading_item(row) for row in rows],
+        items=items,
         total=total,
         page=page,
         size=size,
@@ -1002,15 +1017,17 @@ async def get_reading_item(
     item_id: int,
     current_user: User = Depends(get_request_user),
 ) -> ReadingItemDetail:
-    service = _service_for_user(current_user)
+    service = await asyncio.to_thread(_service_for_user, current_user)
     try:
-        row = service.get_item(item_id)
+        row = await asyncio.to_thread(service.get_item, item_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="reading_item_not_found") from None
     except _READING_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("reading_get_failed")
         raise HTTPException(status_code=400, detail="reading_get_failed") from exc
-    return _to_reading_detail(row)
+    item = _to_reading_detail(row)
+    await asyncio.to_thread(attach_article_filings, current_user.id, service.collections, [item])
+    return item
 
 
 @router.post(
@@ -1236,21 +1253,21 @@ async def update_reading_item(
     ),
     current_user: User = Depends(get_request_user),
 ) -> ReadingItem:
-    service = _service_for_user(current_user)
+    service = await asyncio.to_thread(_service_for_user, current_user)
     try:
-        row = service.update_item(
+        row = await asyncio.to_thread(
+            service.update_item,
             item_id=item_id,
-            status=payload.status,
-            favorite=payload.favorite,
-            tags=payload.tags,
-            notes=payload.notes,
-            title=payload.title,
+            **payload.model_dump(exclude_none=True),
         )
         item = _to_reading_item(row)
-        record_reading_item_updated(user_id=current_user.id, item=item)
+        await asyncio.to_thread(attach_article_filings, current_user.id, service.collections, [item])
+        await asyncio.to_thread(record_reading_item_updated, user_id=current_user.id, item=item)
         return item
     except KeyError:
         raise HTTPException(status_code=404, detail="reading_item_not_found") from None
+    except ReaderConflict as exc:
+        raise reader_conflict(exc) from exc
     except DatabaseError:
         logger.error("reading_update_failed")
         raise HTTPException(status_code=500, detail="reading_update_failed") from None
@@ -1270,15 +1287,15 @@ async def delete_reading_item(
     hard: bool = Query(False),
     current_user: User = Depends(get_request_user),
 ) -> ReadingDeleteResponse:
-    service = _service_for_user(current_user)
+    service = await asyncio.to_thread(_service_for_user, current_user)
     try:
         if hard:
-            service.delete_item(item_id)
-            record_reading_item_deleted(user_id=current_user.id, item_id=item_id)
+            await asyncio.to_thread(service.delete_item, item_id)
+            await asyncio.to_thread(record_reading_item_deleted, user_id=current_user.id, item_id=item_id)
             return ReadingDeleteResponse(status="deleted", item_id=item_id, hard=True)
-        row = service.update_item(item_id, status="archived")
+        row = await asyncio.to_thread(service.update_item, item_id, status="archived")
         item = _to_reading_item(row)
-        record_reading_item_archived(user_id=current_user.id, item=item)
+        await asyncio.to_thread(record_reading_item_archived, user_id=current_user.id, item=item)
         return ReadingDeleteResponse(status=row.status or "archived", item_id=item_id, hard=False)
     except KeyError:
         raise HTTPException(status_code=404, detail="reading_item_not_found") from None

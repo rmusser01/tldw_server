@@ -428,7 +428,7 @@ describe("VisualPackEditor", () => {
   it("previews native import fallbacks and a selected clip before reviewing and activating the draft", async () => {
     const { pack, assetResponses } = makeImportedVideoPack()
     vi.spyOn(URL, "createObjectURL").mockImplementation((blob) =>
-      blob.type === "video/webm" ? "blob:review-clip" : "blob:review-raster")
+      "type" in blob && blob.type === "video/webm" ? "blob:review-clip" : "blob:review-raster")
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined)
     vi.spyOn(personaVideoPlayback, "probePersonaVideoAlpha").mockResolvedValue(true)
     vi.spyOn(personaVideoPlayback, "waitForPersonaVideoFrame").mockResolvedValue(undefined)

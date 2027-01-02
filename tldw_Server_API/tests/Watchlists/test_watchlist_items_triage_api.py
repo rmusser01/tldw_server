@@ -9,8 +9,8 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints.watchlists import _row_to_output_preset
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
-
 
 pytestmark = pytest.mark.unit
 
@@ -79,7 +79,7 @@ def _create_job(client: TestClient, *, watchlist_id: int, source_ids: list[int])
     return response.json()
 
 
-def _seed_items_and_alert(client: TestClient) -> dict:
+def _seed_items_and_alert(client: TestClient, *, cutover: bool = True) -> dict:
     watchlist = _create_watchlist(client)
     first_source = _create_source(client, watchlist_id=int(watchlist["id"]), label="alpha")
     second_source = _create_source(client, watchlist_id=int(watchlist["id"]), label="beta")
@@ -89,6 +89,8 @@ def _seed_items_and_alert(client: TestClient) -> dict:
         source_ids=[int(first_source["id"]), int(second_source["id"])],
     )
     db = WatchlistsDatabase.for_user(779)
+    if cutover:
+        assert backfill_reader(db, limit=10) == 0
     run = db.create_run(int(job["id"]), status="finished")
     older = db.record_scraped_item(
         run_id=int(run.id),
@@ -156,6 +158,194 @@ def _seed_items_and_alert(client: TestClient) -> dict:
         "rule_id": int(rule.id),
         "alert_id": int(alert.id),
     }
+
+
+def test_reader_capabilities_exclude_diagnostic_rows(client_with_user: TestClient) -> None:
+    """Run and detail DTOs distinguish actionable entries from diagnostic rows with UIDs."""
+    client = client_with_user
+    seeded = _seed_items_and_alert(client)
+    db = WatchlistsDatabase.for_user(779)
+    row = db.get_item(seeded["newer_id"])
+    diagnostic = db.record_scraped_item(
+        run_id=row.run_id,
+        job_id=row.job_id,
+        source_id=row.source_id,
+        media_id=None,
+        media_uuid=None,
+        url="https://example.com/filtered",
+        title="Filtered",
+        summary=None,
+        content=None,
+        published_at=None,
+        tags=[],
+        status="filtered",
+    )
+    path = "/api/v1/watchlists/items"
+    rows = {item["id"]: item for item in client.get(path, params={"run_id": row.run_id}).json()["items"]}
+    assert rows[row.id]["reader_ready"] and rows[row.id]["reader_eligible"]
+    assert rows[diagnostic.id]["uid"] and not rows[diagnostic.id]["reader_eligible"]
+    assert not client.get(f"{path}/{diagnostic.id}").json()["reader_eligible"]
+
+
+def _versions(client: TestClient, *ids: int) -> dict[int, dict]:
+    """Use only version data returned by the reader for the copies the user inspected."""
+    versions = {}
+    for item_id in ids:
+        row = client.get(f"/api/v1/watchlists/items/{item_id}").json()
+        versions[item_id] = {key: row[key] for key in ("uid", "read_version", "review_version")}
+    return versions
+
+
+def test_reader_rejects_missing_versions_and_live_review(client_with_user: TestClient) -> None:
+    """Clients cannot silently certify arrivals or overwrite a newer decision."""
+    client = client_with_user
+    seeded = _seed_items_and_alert(client)
+    base = "/api/v1/watchlists/items"
+    older, newer = seeded["older_id"], seeded["newer_id"]
+    inspected = _versions(client, older, newer)
+    watchlist = {"watchlist_id": seeded["watchlist"]["id"]}
+    for patch in (
+        {"is_read": True},
+        {"uid": inspected[older]["uid"], "is_read": True},
+        {"review_version": 0, "reviewed": True},
+        {"uid": inspected[older]["uid"], "is_read": True, "read_version": 0, "reviewed": True},
+    ):
+        assert client.patch(f"{base}/{older}", json=patch).status_code == 409
+    assert client.patch(f"{base}/{older}", json={"queued_for_briefing": True}).status_code == 200
+    for patch in ({"is_read": True}, {"reviewed": True}):
+        missing = client.post(f"{base}/batch-update", json={**watchlist, "item_ids": [older], **patch})
+        assert missing.status_code == 409
+    for patch in ({"reviewed": True}, {"reviewed": True, "is_read": True}):
+        live = client.post(f"{base}/batch-update", json={**watchlist, "scope": {}, "versions": inspected, **patch})
+        assert live.status_code == 409
+    newer_decision = client.patch(
+        f"{base}/{newer}", json={"uid": inspected[newer]["uid"], "read_version": 0, "is_read": False}
+    )
+    assert newer_decision.status_code == 200
+    for target in ({"item_ids": [older, newer]}, {"scope": {"is_read": False}}):
+        stale = client.post(
+            f"{base}/batch-update", json={**watchlist, **target, "versions": inspected, "is_read": True}
+        )
+        assert stale.status_code == 409
+    assert _versions(client, older)[older] == inspected[older]
+    assert not client.get(f"{base}/{newer}").json()["is_read"]
+
+
+def test_legacy_review_capture_ends_at_cutover(client_with_user: TestClient) -> None:
+    """Pre-upgrade clients can still submit explicit review while migration is in progress."""
+    client = client_with_user
+    seeded = _seed_items_and_alert(client, cutover=False)
+    url = f"/api/v1/watchlists/items/{seeded['older_id']}"
+    assert client.patch(url, json={"reviewed": True}).status_code == 200
+    db = WatchlistsDatabase.for_user(779)
+    assert backfill_reader(db, limit=10) == 1
+    assert backfill_reader(db, limit=10) == 0
+    assert client.patch(url, json={"reviewed": False}).status_code == 409
+    item = client.get(url).json()
+    assert item["is_read"] and item["reviewed"]
+    updated = client.patch(url, json={"uid": item["uid"], "review_version": item["review_version"], "reviewed": False})
+    assert updated.status_code == 200 and updated.json()["is_read"] and not updated.json()["reviewed"]
+
+
+def test_live_read_rejects_added_or_removed_matches(client_with_user: TestClient) -> None:
+    """Any change to the filtered set invalidates the displayed read confirmation."""
+    client = client_with_user
+    seeded = _seed_items_and_alert(client)
+    older, newer = seeded["older_id"], seeded["newer_id"]
+    versions = _versions(client, older, newer)
+    base = "/api/v1/watchlists/items"
+    query = {"watchlist_id": seeded["watchlist"]["id"], "scope": {"queued_for_briefing": False}, "is_read": True}
+    added = client.post(f"{base}/batch-update", json={**query, "versions": {older: versions[older]}})
+    assert added.status_code == 409
+    assert client.patch(f"{base}/{newer}", json={"queued_for_briefing": True}).status_code == 200
+    removed = client.post(f"{base}/batch-update", json={**query, "versions": versions})
+    assert removed.status_code == 409
+    assert _versions(client, older, newer) == versions
+
+
+@pytest.mark.integration
+def test_reader_filters_pages_and_batch_actions(client_with_user: TestClient) -> None:
+    """Page, direct edit, ID and query batches must agree on read versus review."""
+    client = client_with_user
+    seeded = _seed_items_and_alert(client)
+    base = "/api/v1/watchlists/items"
+    older, newer = seeded["older_id"], seeded["newer_id"]
+    watchlist = {"watchlist_id": seeded["watchlist"]["id"]}
+    versions = _versions(client, older, newer)
+    read = client.patch(f"{base}/{newer}", json={**versions[newer], "is_read": True}).json()
+    assert read["is_read"] and not read["reviewed"] and read["uid"]
+    reviewed = client.patch(f"{base}/{older}", json={**versions[older], "reviewed": True}).json()
+    assert reviewed["reviewed"] and not reviewed["is_read"]
+    for page, expected in [(1, older), (2, newer)]:
+        body = client.get(base, params={**watchlist, "page": page, "size": 1, "sort": "unread_first"}).json()
+        assert body["total"] == 2 and body["items"][0]["id"] == expected
+    filtered = client.get(base, params={**watchlist, "is_read": False, "reviewed": True}).json()
+    assert [row["id"] for row in filtered["items"]] == [older]
+    counts = client.get(f"{base}/smart-counts", params=watchlist).json()
+    assert counts["unread"] == counts["reviewed"] == 1
+    response = client.post(
+        f"{base}/batch-update",
+        json={
+            **watchlist,
+            "item_ids": [newer],
+            "versions": _versions(client, newer),
+            "reviewed": True,
+        },
+    )
+    assert response.json()["changed_ids"] == [newer]
+    repeated = client.post(
+        f"{base}/batch-update",
+        json={
+            **watchlist,
+            "item_ids": [newer],
+            "versions": _versions(client, newer),
+            "is_read": True,
+        },
+    )
+    assert repeated.json()["unchanged_ids"] == [newer]
+    current = client.get(f"{base}/{newer}").json()
+    assert current["read_version"] > read["read_version"] and current["reviewed"]
+    stale = client.patch(
+        f"{base}/{newer}", json={"uid": read["uid"], "read_version": read["read_version"], "is_read": False}
+    )
+    assert stale.status_code == 409
+    assert client.get(f"{base}/{newer}").json()["is_read"]
+    response = client.post(
+        f"{base}/batch-update",
+        json={
+            **watchlist,
+            "scope": {"is_read": False},
+            "versions": _versions(client, older),
+            "is_read": True,
+        },
+    )
+    assert response.json()["changed_ids"] == [older]
+    assert client.get(f"{base}/smart-counts", params=watchlist).json()["unread"] == 0
+
+
+def test_push_entry_keeps_nullable_provenance(client_with_user: TestClient) -> None:
+    """Reader actions on push-only entries must not require or invent a run."""
+    seeded = _seed_items_and_alert(client_with_user)
+    db = WatchlistsDatabase.for_user(779)
+    row = db.record_scraped_item(
+        run_id=None,
+        job_id=None,
+        source_id=seeded["first_source_id"],
+        media_id=None,
+        media_uuid=None,
+        url="https://example.com/push-only",
+        title="push",
+        summary=None,
+        published_at=None,
+        tags=[],
+        status="ingested",
+    )
+    response = client_with_user.patch(
+        f"/api/v1/watchlists/items/{row.id}", json={"uid": row.uid, "read_version": row.read_version, "is_read": True}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["run_id"] is None and body["job_id"] is None and body["is_read"] and not body["reviewed"]
 
 
 def test_items_endpoint_sorts_filters_and_returns_optional_alert_summary(client_with_user):
@@ -261,6 +451,7 @@ def test_items_batch_update_endpoint_handles_ids_scope_and_caps(client_with_user
         json={
             "watchlist_id": watchlist_id,
             "item_ids": [seeded["older_id"], seeded["newer_id"], int(outsider.id), 999999],
+            "versions": _versions(client, seeded["older_id"], seeded["newer_id"]),
             "reviewed": True,
             "queued_for_briefing": True,
         },
@@ -278,14 +469,12 @@ def test_items_batch_update_endpoint_handles_ids_scope_and_caps(client_with_user
     assert client.get(f"/api/v1/watchlists/items/{seeded['older_id']}").json()["reviewed"] is True
     assert client.get(f"/api/v1/watchlists/items/{int(outsider.id)}").json()["queued_for_briefing"] is False
 
-    client.patch(f"/api/v1/watchlists/items/{seeded['older_id']}", json={"reviewed": False})
-    client.patch(f"/api/v1/watchlists/items/{seeded['newer_id']}", json={"reviewed": False})
     by_scope = client.post(
         "/api/v1/watchlists/items/batch-update",
         json={
             "watchlist_id": watchlist_id,
-            "scope": {"status": "ingested", "reviewed": False},
-            "reviewed": True,
+            "scope": {"status": "ingested", "reviewed": True},
+            "queued_for_briefing": False,
             "limit": 1,
         },
     )
@@ -528,8 +717,9 @@ def test_items_group_id_filtering_smart_counts_and_batch_update(client_with_user
         "/api/v1/watchlists/items/batch-update",
         json={
             "watchlist_id": watchlist_id,
-            "scope": {"group_id": group_a_id, "reviewed": False},
-            "reviewed": True,
+            "scope": {"group_id": group_a_id, "is_read": False},
+            "versions": _versions(client, newer_id),
+            "is_read": True,
         },
     )
     assert batch_resp.status_code == 200, batch_resp.text
@@ -537,10 +727,12 @@ def test_items_group_id_filtering_smart_counts_and_batch_update(client_with_user
 
     unread_after = client.get(
         "/api/v1/watchlists/items",
-        params={"watchlist_id": watchlist_id, "reviewed": False},
+        params={"watchlist_id": watchlist_id, "is_read": False},
     )
     assert unread_after.status_code == 200, unread_after.text
     assert [int(item["id"]) for item in unread_after.json()["items"]] == [older_id]
+
+    assert not client.get(f"/api/v1/watchlists/items/{newer_id}").json()["reviewed"]
 
     # 4. Saved item views accept and persist group_id
     saved_view = client.post(

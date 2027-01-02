@@ -9,7 +9,15 @@
 
 export type ReadingStatus = "saved" | "reading" | "read" | "archived"
 
-export interface ReadingItem {
+export interface ArticleReadState {
+  automatic_filings?: import("./smart-folders").FilingAttribution[]
+  uid?: string | null
+  is_read?: boolean
+  read_version?: number
+  read_at?: string | null
+}
+
+export interface ReadingItem extends ArticleReadState {
   id: string
   media_id?: string
   media_uuid?: string
@@ -29,7 +37,6 @@ export interface ReadingItem {
   tags: string[]
   created_at?: string
   updated_at?: string
-  read_at?: string
   text?: string
   clean_html?: string
   metadata?: Record<string, unknown>
@@ -37,7 +44,7 @@ export interface ReadingItem {
   tts_audio_url?: string
 }
 
-export interface ReadingItemSummary {
+export interface ReadingItemSummary extends ArticleReadState {
   id: string
   title: string
   url?: string

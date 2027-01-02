@@ -94,7 +94,7 @@ describe("useHomeTriageStream", () => {
           {
             id: "inbox-ref-1",
             entityId: "ref-1",
-            entityType: "reflection",
+            entityType: "note",
             source: "canonical_inbox",
             title: "Weekly synthesis ready",
             summary: "3 themes clustered",

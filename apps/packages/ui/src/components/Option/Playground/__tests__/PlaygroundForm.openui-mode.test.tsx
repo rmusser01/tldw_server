@@ -1188,7 +1188,7 @@ vi.mock("@/utils/onboarding-ingestion-telemetry", () => ({
 import { PlaygroundForm } from "../PlaygroundForm"
 
 const sourceFlowI18n = createInstance()
-void sourceFlowI18n.init({ lng: "en", resources: {}, initImmediate: false })
+void sourceFlowI18n.init({ lng: "en", resources: {}, initAsync: false })
 
 function useSourceFlowActions() {
   const state = useStoreMessageOption((value) => value)

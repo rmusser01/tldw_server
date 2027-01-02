@@ -18,7 +18,7 @@ type FiniteExports = {
 }
 
 const repo = resolve(import.meta.dirname, "../../../../../..")
-const realms: ReturnType<typeof createRealm>[] = []
+const realms: { close: () => void }[] = []
 
 const createRealm = (deferredImport = false) => {
   const dom = new JSDOM("<!doctype html><html><body></body></html>", {

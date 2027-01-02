@@ -21,7 +21,25 @@ const mocks = vi.hoisted(() => ({
 }))
 const nextNavigation = vi.hoisted(() => ({
   enabled: false,
-  router: { asPath: "", replace: vi.fn(async () => true), push: vi.fn(async () => true), back: vi.fn() }
+  router: {
+    route: "/research-workspace",
+    pathname: "/research-workspace",
+    query: {},
+    asPath: "",
+    basePath: "",
+    isLocaleDomain: false,
+    isFallback: false,
+    isReady: true,
+    isPreview: false,
+    replace: vi.fn(async () => true),
+    push: vi.fn(async () => true),
+    back: vi.fn(),
+    forward: vi.fn(),
+    reload: vi.fn(),
+    prefetch: vi.fn(async () => {}),
+    beforePopState: vi.fn(),
+    events: { on: vi.fn(), off: vi.fn(), emit: vi.fn() }
+  }
 }))
 vi.mock("react-router-dom", async (original) => {
   const actual = await original<typeof import("react-router-dom")>()
@@ -169,7 +187,7 @@ const mountResearchBrowserRouted = () => {
     state.setHistory(result.selected_content.map(row => ({ role: "assistant", content: row.message })))
   }}><ResearchRouteSurface /></HistorySelectionProvider>
 </BrowserRouter>
-  return render(nextNavigation.enabled ? <NextRouterContext.Provider value={nextNavigation.router as React.ComponentProps<typeof NextRouterContext.Provider>["value"]}>
+  return render(nextNavigation.enabled ? <NextRouterContext.Provider value={nextNavigation.router}>
     {content}
   </NextRouterContext.Provider> : content)
 }

@@ -102,10 +102,7 @@ describe("Horizon 2.3: Canvas Revision Workspace & Revision-Anchored Annotations
       expectedParentRevisionId: rev1Id,
       origin: "user_edit"
     })
-    expect(staleAttempt.ok).toBe(false)
-    if (!staleAttempt.ok) {
-      expect(staleAttempt.reason).toBe("stale_parent")
-    }
+    expect(staleAttempt).toMatchObject({ ok: false, reason: "stale_parent" })
 
     // Pin on v1 -> creating v3 keeps active pinned on v1 while incrementing unreadCount
     useArtifactsStore.getState().selectRevision("doc-1", rev1Id)

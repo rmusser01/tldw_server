@@ -259,9 +259,20 @@ def _select_suggestion_candidates(
     statuses = suggestions_config.get("status")
     if not isinstance(statuses, list):
         statuses = ["saved", "reading"]
+    # The legacy suggestion configuration includes "read" to permit read articles.
+    # It is only a required read filter when no placement was requested.
+    placements = [status for status in statuses if status in {"saved", "reading", "archived"}]
+    if not suggestions_config.get("include_archived"):
+        placements = [status for status in placements if status != "archived"]
+    if not placements:
+        placements = ["saved", "reading"]
+    if not suggestions_config.get("include_read"):
+        placements.append("unread")
+    elif statuses == ["read"]:
+        placements.append("read")
 
     rows, _total = service.list_items(
-        status=statuses,
+        status=placements,
         page=1,
         size=candidate_limit,
         offset=0,

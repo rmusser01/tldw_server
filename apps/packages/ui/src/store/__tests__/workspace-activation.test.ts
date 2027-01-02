@@ -119,7 +119,15 @@ describe("canonical server workspace activation (unit regression)", () => {
     useWorkspaceStore.getState().setCurrentNote({ title: "Private draft", content: "Owner A", keywords: [], isDirty: true,
       serverWorkspaceId: "server-research", serverScopeKey: "owner-a" })
     useWorkspaceStore.setState({ notes: "Owner A notes", workspaceBanner: {
-      ...useWorkspaceStore.getState().workspaceBanner, image: "data:image/png;base64,owner-a"
+      ...useWorkspaceStore.getState().workspaceBanner,
+      image: {
+        dataUrl: "data:image/png;base64,b3duZXItYQ==",
+        mimeType: "image/png",
+        width: 1,
+        height: 1,
+        bytes: 7,
+        updatedAt: new Date(0)
+      }
     } })
     const previous = useWorkspaceStore.getState()
     expect(useWorkspaceStore.getState().installServerWorkspace(hydrated, { scopeKey: "owner-b", expectedWorkspaceId: "server-research" })).toBe(false)

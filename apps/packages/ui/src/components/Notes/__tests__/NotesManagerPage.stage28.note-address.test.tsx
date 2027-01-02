@@ -457,7 +457,7 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
     mockGetCurrentUser.mockReturnValue(pendingUser)
     renderNotesRoute(["/notes"])
     const title = await screen.findByRole("textbox", { name: "Note title" })
-    fireEvent.click(screen.getByRole("button", { name: "New note", exact: true }))
+    fireEvent.click(screen.getByRole("button", { name: "New note" }))
 
     await act(async () => {
       releaseUser({ id: 7, is_active: true })
@@ -482,7 +482,7 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
     draftPreparation.confirm = () => pendingConfirmation
     renderNotesRoute(["/notes"])
     const title = await screen.findByRole("textbox", { name: "Note title" })
-    fireEvent.click(screen.getByRole("button", { name: "New note", exact: true }))
+    fireEvent.click(screen.getByRole("button", { name: "New note" }))
     await waitFor(() => expect(title).toBeDisabled())
     try {
       await act(async () => {
@@ -504,7 +504,7 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
     try {
       act(() => editor().focus())
       expect(title).not.toHaveFocus()
-      fireEvent.click(screen.getByRole("button", { name: "New note", exact: true }))
+      fireEvent.click(screen.getByRole("button", { name: "New note" }))
       await waitFor(() => expect(title).toHaveFocus())
       expect(title).toBeEnabled()
       expect(title).toHaveValue("")

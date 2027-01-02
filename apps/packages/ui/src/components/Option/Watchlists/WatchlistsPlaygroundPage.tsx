@@ -55,6 +55,8 @@ import { fetchWatchlistsOverviewData } from "@/services/watchlists-overview"
 import { useWatchlistsStore } from "@/store/watchlists"
 import { useHeldDocumentTitle } from "@/utils/document-title"
 import { useTutorialStore } from "@/store/tutorials"
+import { useReaderRefresh } from "./shared/ReaderActions"
+import { WatchlistsOwnerBoundary } from "./shared/WatchlistsOwnerBoundary"
 import type {
   PaginatedResponse,
   WatchlistContainer,
@@ -219,7 +221,9 @@ const toTags = (value: string): string[] =>
 
 /** Main container for the Watchlists module: pick a Watchlist, then work in its views. */
 export const WatchlistsPlaygroundPage: React.FC = () => (
-  <WatchlistsPage key={useWatchlistsAccountGeneration()} />
+  <WatchlistsOwnerBoundary>
+    <WatchlistsPage key={useWatchlistsAccountGeneration()} />
+  </WatchlistsOwnerBoundary>
 )
 
 const useSafeLocationSearch = (): string => {
@@ -267,6 +271,9 @@ const WatchlistsPage: React.FC = () => {
   const overviewHealth = overviewData?.health
   const setQueryData = useSetWatchlistsQueryData()
   const invalidate = useInvalidateWatchlists()
+  useReaderRefresh(useCallback(() => {
+    if (activeTab !== "items") void invalidate("items", "items-counts", "overview", "containers")
+  }, [activeTab, invalidate]))
   const isCurrentAccount = useIsCurrentWatchlistsAccount()
   const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const openRunDetail = useWatchlistsStore((s) => s.openRunDetail)

@@ -1,3 +1,4 @@
+import { FilingInspector, AutomaticFiling } from "@/components/Option/Watchlists/ItemsTab/FilingHistory"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Button,
@@ -11,6 +12,7 @@ import {
   Tag,
   message
 } from "antd"
+import type { ArticleReadState } from "@/types/collections"
 import type { MenuProps } from "antd"
 import { Filter, Inbox, RefreshCw, Search, Star, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -20,6 +22,11 @@ import { EmptyState } from "@/components/ui/feedback/EmptyState"
 import { StatePanel } from "@/components/ui/state"
 import { safeExternalUrl } from "@/utils/safe-external-url"
 import { dedupeTags } from "@/utils/tag-identity"
+import {
+  articleIdentifiers,
+  ArticleReadActions,
+  useReaderRefresh
+} from "@/components/Option/Watchlists/shared/ReaderActions"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
 import { describeUndoRequestError, UndoOutcomeError } from "@/utils/server-error-message"
@@ -31,7 +38,7 @@ import {
 
 type ItemStatus = "saved" | "reading" | "read" | "archived"
 
-type SharedItem = {
+type SharedItem = ArticleReadState & {
   id: string
   content_item_id?: string
   media_id?: string
@@ -74,13 +81,17 @@ const getBulkFailureLines = (response: SharedItemsBulkResponse, maxLines = 10): 
 }
 
 const normalizeItemStatus = (value: unknown): ItemStatus => {
-  if (value === "saved" || value === "reading" || value === "read" || value === "archived") {
+  if (value === "saved" || value === "reading" || value === "archived") {
     return value
   }
   return "saved"
 }
 
-export const ItemsWorkspace: React.FC = () => {
+export const ItemsWorkspace: React.FC = () => (
+  <FilingInspector><ItemsWorkspaceContent /></FilingInspector>
+)
+
+const ItemsWorkspaceContent: React.FC = () => {
   const { t } = useTranslation(["option", "collections", "common"])
   const api = useTldwApiClient()
   const { showUndoNotification } = useUndoNotification()
@@ -101,7 +112,7 @@ export const ItemsWorkspace: React.FC = () => {
   const [availableTags, setAvailableTags] = useState<string[]>([])
 
   const [selectionMode, setSelectionMode] = useState(false)
-  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([])
+  const [selectedUids, setSelectedUids] = useState<string[]>([])
   const [bulkActionLoading, setBulkActionLoading] = useState(false)
 
   const [tagModalOpen, setTagModalOpen] = useState(false)
@@ -115,8 +126,22 @@ export const ItemsWorkspace: React.FC = () => {
   const [outputTemplatesLoading, setOutputTemplatesLoading] = useState(false)
   const [outputGenerating, setOutputGenerating] = useState(false)
 
-  const selectedCount = selectedItemIds.length
-  const allPageSelected = items.length > 0 && selectedCount === items.length
+  // A media search hit may share a number with an unrelated Collections article.
+  const selectable = useMemo(() => items.filter(
+    (item): item is SharedItem & { uid: string; content_item_id: string } =>
+      Boolean(item.uid && item.content_item_id)
+  ), [items])
+  const selectedArticles = useMemo(
+    () => selectable.filter((item) => selectedUids.includes(item.uid)),
+    [selectable, selectedUids]
+  )
+  const selectedItemIds = useMemo(() => selectedArticles.map((item) => item.content_item_id), [selectedArticles])
+  const selectedCount = selectedArticles.length
+  const allPageSelected = selectable.length > 0 && selectedCount === selectable.length
+  const clearSucceeded = useCallback((ids: Set<string>) => {
+    const completed = new Set(selectedArticles.filter((item) => ids.has(item.id)).map((item) => item.uid))
+    setSelectedUids((prev) => prev.filter((uid) => !completed.has(uid)))
+  }, [selectedArticles])
 
   const itemsQuery = useMemo(
     () => ({
@@ -164,7 +189,9 @@ export const ItemsWorkspace: React.FC = () => {
     try {
       const response = await query.api.getItems({ ...query.params, signal })
       if (signal.aborted) return
-      const nextItems = Array.isArray(response?.items) ? response.items : []
+      const nextItems = Array.isArray(response?.items)
+        ? response.items.map((item: SharedItem) => ({ ...item, id: item.content_item_id ?? item.id }))
+        : []
       setItems(nextItems)
       setItemsTotal(Number(response?.total || nextItems.length))
       const tagSet = new Set<string>()
@@ -194,11 +221,12 @@ export const ItemsWorkspace: React.FC = () => {
       itemsRequestRef.current = null
     }
   }, [fetchItems, itemsQuery])
+  useReaderRefresh(fetchItems)
 
   useEffect(() => {
-    const pageIds = new Set(items.map((item) => item.id))
-    setSelectedItemIds((prev) => prev.filter((id) => pageIds.has(id)))
-  }, [items])
+    const pageUids = new Set(selectable.map((item) => item.uid))
+    setSelectedUids((prev) => prev.filter((uid) => pageUids.has(uid)))
+  }, [selectable])
 
   const applyBulkAction = useCallback(
     async (
@@ -219,7 +247,7 @@ export const ItemsWorkspace: React.FC = () => {
       setBulkActionLoading(true)
       try {
         const response = await api.bulkUpdateItems({
-          item_ids: selectedItemIds,
+          ...articleIdentifiers(selectedArticles, selectedItemIds),
           ...payload
         })
 
@@ -229,7 +257,7 @@ export const ItemsWorkspace: React.FC = () => {
             .map((entry) => entry.item_id)
         )
         if (succeededIds.size > 0) {
-          setSelectedItemIds((prev) => prev.filter((id) => !succeededIds.has(id)))
+          clearSucceeded(succeededIds)
           await fetchItems()
         }
 
@@ -267,7 +295,7 @@ export const ItemsWorkspace: React.FC = () => {
         setBulkActionLoading(false)
       }
     },
-    [api, fetchItems, selectedItemIds]
+    [api, clearSucceeded, fetchItems, selectedArticles, selectedItemIds]
   )
 
   const handleBulkStatus = useCallback(
@@ -335,7 +363,7 @@ export const ItemsWorkspace: React.FC = () => {
       let failed = 0
       try {
         for (const [status, itemIds] of grouped.entries()) {
-          const response = await api.bulkUpdateItems({ item_ids: itemIds, action: "set_status", status })
+          const response = await api.bulkUpdateItems({ ...articleIdentifiers(selectedArticles, itemIds), action: "set_status", status })
           restored += response.succeeded
           failed += response.failed
         }
@@ -357,7 +385,7 @@ export const ItemsWorkspace: React.FC = () => {
         )
       }
     },
-    [api, fetchItems, t]
+    [api, fetchItems, selectedArticles, t]
   )
 
   const executeBulkDelete = useCallback(
@@ -369,14 +397,14 @@ export const ItemsWorkspace: React.FC = () => {
 
       const previousStatusById = new Map<string, ItemStatus>()
       selectedItemIds.forEach((itemId) => {
-        const item = items.find((entry) => entry.id === itemId)
+        const item = selectedArticles.find((entry) => entry.id === itemId)
         previousStatusById.set(itemId, normalizeItemStatus(item?.status))
       })
 
       setBulkActionLoading(true)
       try {
         const response = await api.bulkUpdateItems({
-          item_ids: selectedItemIds,
+          ...articleIdentifiers(selectedArticles, selectedItemIds),
           action: "delete",
           hard: hardDelete
         })
@@ -388,7 +416,7 @@ export const ItemsWorkspace: React.FC = () => {
         )
 
         if (succeededIds.size > 0) {
-          setSelectedItemIds((prev) => prev.filter((id) => !succeededIds.has(id)))
+          clearSucceeded(succeededIds)
           await fetchItems()
         }
 
@@ -445,7 +473,7 @@ export const ItemsWorkspace: React.FC = () => {
         setBulkActionLoading(false)
       }
     },
-    [api, fetchItems, items, restoreDeletedItems, selectedItemIds, showUndoNotification]
+    [api, clearSucceeded, fetchItems, restoreDeletedItems, selectedArticles, selectedItemIds, showUndoNotification]
   )
 
   const handleBulkDelete = useCallback(() => {
@@ -545,7 +573,7 @@ export const ItemsWorkspace: React.FC = () => {
 
   const bulkStatusMenuItems = useMemo<MenuProps["items"]>(() => {
     return STATUS_OPTIONS
-      .filter((option) => option.value !== "all")
+      .filter((option) => option.value !== "all" && option.value !== "read")
       .map((option) => ({
         key: option.value,
         label: option.label,
@@ -626,7 +654,7 @@ export const ItemsWorkspace: React.FC = () => {
             onClick={() => {
               if (selectionMode) {
                 setSelectionMode(false)
-                setSelectedItemIds([])
+                setSelectedUids([])
               } else {
                 setSelectionMode(true)
               }
@@ -745,13 +773,14 @@ export const ItemsWorkspace: React.FC = () => {
           <div className="flex flex-wrap items-center gap-3">
             <Checkbox
               checked={allPageSelected}
+              disabled={!selectable.length}
               indeterminate={selectedCount > 0 && !allPageSelected}
               onChange={() => {
                 if (allPageSelected) {
-                  setSelectedItemIds([])
+                  setSelectedUids([])
                   return
                 }
-                setSelectedItemIds(items.map((item) => item.id))
+                setSelectedUids(selectable.map((item) => item.uid))
               }}
             >
               Select all on this page
@@ -761,7 +790,7 @@ export const ItemsWorkspace: React.FC = () => {
             </span>
             <Button
               size="small"
-              onClick={() => setSelectedItemIds([])}
+              onClick={() => setSelectedUids([])}
               disabled={selectedCount === 0 || bulkActionLoading}
             >
               Clear selection
@@ -770,6 +799,11 @@ export const ItemsWorkspace: React.FC = () => {
 
           {selectedCount > 0 && (
             <div className="mt-3 flex flex-wrap items-center gap-2">
+              <ArticleReadActions
+                articles={selectedArticles}
+                disabled={bulkActionLoading}
+                onComplete={() => setSelectedUids([])}
+              />
               <Dropdown menu={{ items: bulkStatusMenuItems }} trigger={["click"]}>
                 <Button size="small" loading={bulkActionLoading}>
                   Set status
@@ -853,28 +887,27 @@ export const ItemsWorkspace: React.FC = () => {
       ) : (
         <div className="space-y-3">
           {items.map((item) => {
-            const selected = selectedItemIds.includes(item.id)
+            const uid = item.content_item_id && item.uid
+            const selected = Boolean(uid && selectedUids.includes(uid))
             const publishedLabel = formatDateOnlyLabel(item.published_at)
             const itemSafeUrl = safeExternalUrl(item.url)
 
             return (
               <div
-                key={item.id}
+                key={uid || `media-${item.id}`}
                 className="rounded-lg border border-border bg-surface p-4"
               >
                 <div className="flex items-start gap-3">
                   {selectionMode && (
                     <Checkbox
                       checked={selected}
-                      onChange={(e) => {
-                        const checked = e.target.checked
-                        setSelectedItemIds((prev) => {
-                          if (checked) {
-                            if (prev.includes(item.id)) return prev
-                            return [...prev, item.id]
-                          }
-                          return prev.filter((id) => id !== item.id)
-                        })
+                      disabled={!uid}
+                      onChange={(event) => {
+                        if (!uid) return
+                        const checked = event.target.checked
+                        setSelectedUids((prev) => checked
+                          ? [...prev, uid]
+                          : prev.filter((key) => key !== uid))
                       }}
                       aria-label={`Toggle selection for ${item.title}`}
                     />
@@ -884,6 +917,8 @@ export const ItemsWorkspace: React.FC = () => {
                       <h3 className="text-base font-medium text-text">
                         {item.title || "Untitled"}
                       </h3>
+                      {uid && <AutomaticFiling filings={item.automatic_filings} />}
+                      {!selectionMode && uid && <ArticleReadActions articles={[item]} />}
                       {item.type && (
                         <Tag color="blue">{item.type}</Tag>
                       )}

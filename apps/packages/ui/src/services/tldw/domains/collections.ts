@@ -302,7 +302,7 @@ export const collectionsMethods = {
     const items = Array.isArray(data?.items)
       ? data.items.map((item: any) => ({
           ...item,
-          id: String(item?.id),
+          id: String(item?.content_item_id ?? item?.id),
           content_item_id:
             item?.content_item_id === null || typeof item?.content_item_id === "undefined"
               ? undefined
@@ -325,6 +325,7 @@ export const collectionsMethods = {
   },
 
   async bulkUpdateItems(data: {
+    item_uids?: Record<string, string>
     item_ids: string[]
     action: "set_status" | "set_favorite" | "add_tags" | "remove_tags" | "replace_tags" | "delete"
     status?: string
@@ -351,6 +352,7 @@ export const collectionsMethods = {
       headers: { "Content-Type": "application/json" },
       body: {
         item_ids: itemIds,
+        item_uids: data.item_uids,
         action: data.action,
         status: data.status,
         favorite: data.favorite,
@@ -411,6 +413,11 @@ export const collectionsMethods = {
     const items = Array.isArray(data?.items)
       ? data.items.map((item: any) => ({
           id: String(item.id),
+          uid: item.uid,
+          is_read: item.is_read,
+          read_at: item.read_at,
+          read_version: item.read_version,
+          automatic_filings: item.automatic_filings,
           title: item.title || item.url || "Untitled",
           url: item.url,
           canonical_url: item.canonical_url,
@@ -435,9 +442,9 @@ export const collectionsMethods = {
     }
   },
 
-  async getReadingItem(itemId: string): Promise<any> {
+  async getReadingItem(itemId: string, abortSignal?: AbortSignal): Promise<any> {
     const path = `/api/v1/reading/items/${encodeURIComponent(itemId)}` as const
-    const item = await bgRequest<any>({ path, method: "GET" })
+    const item = await bgRequest<any>({ path, method: "GET", abortSignal })
     return {
       ...item,
       id: String(item?.id),
@@ -486,6 +493,7 @@ export const collectionsMethods = {
   },
 
   async bulkUpdateReadingItems(data: {
+    item_uids?: Record<string, string>
     item_ids: string[]
     action: "set_status" | "set_favorite" | "add_tags" | "remove_tags" | "replace_tags" | "delete"
     status?: string
@@ -512,6 +520,7 @@ export const collectionsMethods = {
       headers: { "Content-Type": "application/json" },
       body: {
         item_ids: itemIds,
+        item_uids: data.item_uids,
         action: data.action,
         status: data.status,
         favorite: data.favorite,

@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.DB_Management.jobs_lifecycle_persistence import (
 from tldw_Server_API.app.core.DB_Management.jobs_sql_fragments import (
     fetch_slides_archive_collision_rows,
     job_event_filter_fragment,
+    lock_job_admission,
 )
 from tldw_Server_API.app.core.DB_Management.jobs_transaction_helpers import (
     _commit_postgres_transaction,
@@ -7178,6 +7179,8 @@ class JobManager:
         job_type: str | None = None,
         job_types: tuple[str, ...] | None = None,
         cooperative: bool = False,
+        owner_limit: int | None = None,
+        owner_after: str | None = None,
     ) -> dict[str, Any] | None:
         """Atomically acquire the next eligible job and start a lease.
 
@@ -7191,6 +7194,8 @@ class JobManager:
         When provided, `job_type` restricts acquisition to matching jobs in the
         selected domain and queue. Alternatively, `job_types` selects one job
         from an allowed tuple using the same atomic queue ordering.
+        An owner_limit caps active leases per owner in this domain.
+        With a cap, owner_after starts the next turn after the previous owner.
 
         Cooperative workers receive a local monotonic lease deadline sampled
         using database time, and a distinct error for a confirmed PostgreSQL
@@ -7198,6 +7203,8 @@ class JobManager:
         """
         job_types = normalize_acquire_job_types(job_type, job_types)
         type_filter = {"job_types": job_types} if job_types is not None else {}
+        if owner_limit is not None and (type(owner_limit) is not int or owner_limit < 1):
+            raise ValueError("invalid_owner_limit")
         # Honor global acquire gate for graceful shutdown
         _test_mode = _is_test_mode()
         if _test_mode:
@@ -7307,6 +7314,8 @@ class JobManager:
                         job_types=job_types,
                         excluded_owner_ids=excluded,
                         max_inflight_quota=max_inflight,
+                        owner_limit=owner_limit,
+                        owner_after=owner_after if owner_limit else None,
                         priority_direction=self._priority_dir_for(domain, backend="pg"),
                         tie_break=self._tie_break_for(domain, backend="pg"),
                         single_update=JobManager._is_truthy(
@@ -7335,6 +7344,8 @@ class JobManager:
                         job_types=job_types,
                         excluded_owner_ids=excluded,
                         max_inflight_quota=max_inflight,
+                        owner_limit=owner_limit,
+                        owner_after=owner_after if owner_limit else None,
                         priority_direction=self._priority_dir_for(domain, backend="sqlite"),
                         tie_break=self._tie_break_for(domain, backend="sqlite"),
                         single_update=JobManager._is_truthy(
@@ -7526,6 +7537,7 @@ class JobManager:
         try:
             if postgres:
                 with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
+                    lock_job_admission(cur, "smart_folders", renewing=int(job_id))
                     cur.execute(query, (seconds, int(job_id), lease_id))
                     return int(cur.rowcount) == 1
             with conn:

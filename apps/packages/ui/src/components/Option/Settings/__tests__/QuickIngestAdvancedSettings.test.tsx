@@ -14,7 +14,7 @@ vi.mock("@/services/tldw-server", () => ({
 }))
 
 const i18n = createInstance()
-void i18n.init({ lng: "en", resources: {}, initImmediate: false })
+void i18n.init({ lng: "en", resources: {}, initAsync: false })
 
 function renderAdvanced(values?: Record<string, unknown>) {
   const onChange = vi.fn()

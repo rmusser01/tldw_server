@@ -4,7 +4,10 @@ import json
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+from tldw_Server_API.app.core.Watchlists.delivery import DeliveryService
 
 pytestmark = pytest.mark.unit
 
@@ -14,6 +17,7 @@ class Feed:
 
     def __init__(self, db):
         self.db = db
+        backfill_reader(db, limit=10)
         self.lists = [db.create_watchlist(name=name).id for name in ("First", "Second")]
         self.source = db.create_source(
             name="Feed",
@@ -43,8 +47,24 @@ class Feed:
             for watchlist_id in self.lists
         ]
 
+    def deliver(self, article, watchlist=0):
+        """Poll the real delivery path so repeated observations share a source occurrence."""
+        service = DeliveryService(self.db, CollectionsDatabase.from_backend(self.db.user_id, self.db.backend))
+        job = self.jobs[watchlist]
+        run = self.db.create_run(job.id)
+        (work,) = service.stage_poll(
+            self.source,
+            [{"title": article, "url": f"https://example.test/{article}"}],
+            monitor_uid=job.uid,
+            run_id=run.id,
+            origin="feed",
+            require_include=False,
+            response={},
+        )
+        return service.consume(work)
+
     def run(self, *entries, watchlist=0):
-        """Record one run of (article, status) entries and return its items."""
+        """Record legacy rows or explicit diagnostics without deduplicating by URL."""
         job = self.jobs[watchlist]
         run = self.db.create_run(job.id)
         return [
@@ -75,7 +95,7 @@ def unread(feed, watchlist=0):
     """Every place that reports unread must agree."""
     watchlist_id = feed.lists[watchlist]
     counts = feed.db.get_item_smart_counts(watchlist_id=watchlist_id)
-    rows = len(feed.db.list_items(watchlist_id=watchlist_id, reviewed=False)[0])
+    rows = len(feed.db.list_items(watchlist_id=watchlist_id, is_read=False)[0])
     summary = feed.db.get_watchlist_summaries([watchlist_id])[watchlist_id]["unread"]
     assert counts["unread"] == counts["today_unread"] == rows == summary  # nosec B101 - pytest assertion
     assert counts["all"] == len(listed(feed, watchlist))  # nosec B101 - pytest assertion
@@ -83,42 +103,64 @@ def unread(feed, watchlist=0):
 
 
 def check_repeats(feed):
-    feed.run(("blocked", "error"), ("good", "ingested"))
-    for _ in range(3):
-        feed.run(("blocked", "error"), ("good", "duplicate"))
+    for _ in range(4):
+        feed.run(("blocked", "error"))
+        feed.deliver("good")
 
-    assert unread(feed) == 2  # nosec B101 - pytest assertion
-    assert listed(feed) == [("blocked", "error", False), ("good", "ingested", False)]  # nosec B101 - pytest assertion
+    assert unread(feed) == 1
+    assert listed(feed) == [("good", "ingested", False)]
+    assert listed(feed, status="error") == [("blocked", "error", False)] * 4
+    assert listed(feed, status="duplicate") == [("good", "duplicate", False)] * 3
 
 
 def check_read_state_survives(feed):
-    (blocked, good) = feed.run(("blocked", "error"), ("good", "ingested"))
-    feed.db.update_item_flags(blocked.id, reviewed=True)
+    feed.run(("blocked", "error"))
+    good = feed.deliver("good").item
     feed.db.update_item_flags(good.id, reviewed=True)
-    feed.run(("blocked", "error"), ("good", "duplicate"))
+    assert unread(feed) == 1
+    feed.db.update_item_flags(good.id, is_read=True)
+    feed.deliver("good")
     assert unread(feed) == 0  # nosec B101 - pytest assertion
-    assert listed(feed, reviewed=True) == [("blocked", "error", True), ("good", "ingested", True)]  # nosec B101 - pytest assertion
+    assert listed(feed, is_read=True, reviewed=True) == [("good", "ingested", True)]
 
-    # The full text is new even when its summary was read.
-    feed.run(("blocked", "ingested"))
+    # A successful delivery after an error is a new, unread article.
+    feed.deliver("blocked")
     assert listed(feed) == [("blocked", "ingested", False), ("good", "ingested", True)]  # nosec B101 - pytest assertion
     feed.run(("blocked", "error"))
     assert unread(feed) == 1  # nosec B101 - pytest assertion
 
 
 def check_each_watchlist_lists_the_article(feed):
-    feed.run(("story", "ingested"))
-    (seen,) = feed.run(("story", "duplicate"), watchlist=1)
-    feed.run(("story", "duplicate"), watchlist=1)
-
+    first = feed.deliver("story").item
+    second = feed.deliver("story", watchlist=1).item
+    assert first.uid == second.uid
+    assert first.run_id != second.run_id
+    for index, report in enumerate((first, second)):
+        rows, total = feed.db.list_items(run_id=report.run_id, job_id=feed.jobs[index].id)
+        assert total == 1 and rows[0].uid == first.uid
     assert unread(feed, 0) == unread(feed, 1) == 1  # nosec B101 - pytest assertion
-    feed.db.update_item_flags(feed.db.list_items(watchlist_id=feed.lists[1])[0][0].id, reviewed=True)
-    feed.run(("story", "duplicate"), watchlist=1)
-    assert (unread(feed, 0), unread(feed, 1)) == (1, 0)  # nosec B101 - pytest assertion
-    assert seen.status == "duplicate"  # nosec B101 - pytest assertion
+    feed.db.update_item_flags(second.id, is_read=True)
+    feed.deliver("story", watchlist=1)
+    assert unread(feed, 0) == unread(feed, 1) == 0
+    assert feed.db.get_item(first.id).is_read
+    assert listed(feed, 1, status="duplicate") == [("story", "duplicate", False)]
 
 
-CHECKS = [check_repeats, check_read_state_survives, check_each_watchlist_lists_the_article]
+def check_separate_legacy_entries(feed):
+    """The same URL alone does not prove two legacy rows describe one occurrence."""
+    (first,) = feed.run(("story", "ingested"))
+    (second,) = feed.run(("story", "ingested"), watchlist=1)
+    assert first.uid != second.uid
+    feed.db.update_item_flags(second.id, is_read=True)
+    assert (unread(feed, 0), unread(feed, 1)) == (1, 0)
+
+
+CHECKS = [
+    check_repeats,
+    check_read_state_survives,
+    check_each_watchlist_lists_the_article,
+    check_separate_legacy_entries,
+]
 
 
 @pytest.fixture
@@ -137,8 +179,8 @@ def test_filtered_articles_are_listed_but_not_unread(feed):
     feed.run(("left out", "filtered"))
 
     assert unread(feed) == 1  # nosec B101 - pytest assertion
-    assert ("left out", "filtered", False) in listed(feed)  # nosec B101 - pytest assertion
-    assert listed(feed, status="filtered", reviewed=False) == [("left out", "filtered", False)]  # nosec B101 - pytest assertion
+    assert listed(feed) == [("kept", "ingested", False)]
+    assert listed(feed, status="filtered", reviewed=False) == [("left out", "filtered", False)] * 2
 
 
 def test_a_run_and_its_monitor_still_list_everything_recorded(feed):
@@ -151,21 +193,22 @@ def test_a_run_and_its_monitor_still_list_everything_recorded(feed):
 
 
 def test_a_queued_article_stays_queued_when_it_is_recorded_again(feed):
-    (blocked,) = feed.run(("blocked", "error"))
+    blocked = feed.deliver("blocked").item
     feed.db.update_item_flags(blocked.id, queued_for_briefing=True)
-    feed.run(("blocked", "error"))
+    feed.deliver("blocked")
 
     assert [row.id for row in feed.db.list_items(queued_for_briefing=True)[0]] == [blocked.id]  # nosec B101 - pytest assertion
     assert feed.db.get_item_smart_counts(watchlist_id=feed.lists[0])["queued"] == 1  # nosec B101 - pytest assertion
 
 
 def test_items_without_an_address_are_never_merged(feed):
-    feed.run((None, "error"), (None, "error"))
+    feed.run((None, "ingested"), (None, "ingested"))
     assert feed.db.list_items(watchlist_id=feed.lists[0])[1] == 2  # nosec B101 - pytest assertion
 
 
 def test_long_addresses_that_differ_late_stay_apart(feed):
     long = "x" * 3000
-    feed.run((long + "1", "error"), (long + "2", "error"))
-    feed.run((long + "1", "error"))
+    feed.deliver(long + "1")
+    feed.deliver(long + "2")
+    feed.deliver(long + "1")
     assert unread(feed) == 2  # nosec B101 - pytest assertion

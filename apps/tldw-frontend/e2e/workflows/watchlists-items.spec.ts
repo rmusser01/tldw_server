@@ -8,6 +8,10 @@ import { stubWatchlistsShell } from "./watchlists-shell"
 import { seedAuth, stubNotificationsApi, waitForConnection } from "../utils/helpers"
 
 type MockScrapedItem = {
+  uid: string
+  reader_eligible: boolean
+  reader_ready: boolean
+  is_read: boolean
   id: number
   run_id: number
   job_id: number
@@ -79,6 +83,10 @@ const MOCK_SOURCES = [
 const buildMockItems = (): MockScrapedItem[] => [
   {
     id: 9001,
+    uid: "00000000-0000-4000-8000-000000009001",
+    reader_eligible: true,
+    reader_ready: true,
+    is_read: true,
     run_id: 500,
     job_id: 300,
     source_id: 101,
@@ -98,6 +106,10 @@ const buildMockItems = (): MockScrapedItem[] => [
   },
   {
     id: 9002,
+    uid: "00000000-0000-4000-8000-000000009002",
+    reader_eligible: true,
+    reader_ready: true,
+    is_read: false,
     run_id: 500,
     job_id: 300,
     source_id: 102,
@@ -171,6 +183,7 @@ const setupWatchlistsItemsRoutes = async (page: Page, splitRuns = false, initial
   let outputs: MockWatchlistOutput[] = []
   const counters = {
     patchCalls: 0,
+    actions: [] as string[],
     outputCreates: [] as CreateOutputPayload[]
   }
 
@@ -196,6 +209,44 @@ const setupWatchlistsItemsRoutes = async (page: Page, splitRuns = false, initial
       total: filtered.length,
       page: Number(url.searchParams.get("page") || "1"),
       size: Number(url.searchParams.get("size") || "200")
+    })
+  })
+
+  await page.route(/\/api\/v1\/watchlists\/overview(?:\?.*)?$/, route => jsonResponse(route, {
+    sources: { total: MOCK_SOURCES.length, healthy: MOCK_SOURCES.length },
+    jobs: { total: jobs.length, active: jobs.length },
+    items: { unread: items.filter(item => !item.is_read).length },
+    alerts: { unread: 0 },
+    runs: { total: runs.length, succeeded: runs.length },
+    outputs: { total: outputs.length }
+  }))
+
+  const snapshots = new Map<string, { action: string; ids: string[] }>()
+  await page.route("**/api/v1/watchlists/read-selections", async (route) => {
+    const { action, ids } = route.request().postDataJSON()
+    expect(ids.every((id: string) => items.some((item) => item.uid === id))).toBeTruthy()
+    const selection_id = crypto.randomUUID()
+    snapshots.set(selection_id, { action, ids })
+    await jsonResponse(route, {
+      selection_id, entry_count: ids.length, article_count: 0, skipped_count: 0, feeds: [],
+      expires_at: new Date(Date.now() + 600000).toISOString()
+    })
+  })
+  await page.route("**/api/v1/watchlists/read-actions", async (route) => {
+    const { selection_id, action, operation_id } = route.request().postDataJSON()
+    const snapshot = snapshots.get(selection_id)
+    expect(operation_id).toBeTruthy()
+    expect(snapshot?.action).toBe(action)
+    counters.actions.push(action)
+    for (const item of items) {
+      if (!snapshot?.ids.includes(item.uid)) continue
+      if (action === "read" || action === "read_and_review") item.is_read = true
+      if (action === "unread") item.is_read = false
+      if (action === "review" || action === "read_and_review") item.reviewed = true
+      if (action === "unreview") item.reviewed = false
+    }
+    await jsonResponse(route, {
+      changed: snapshot?.ids, unchanged: [], skipped: [], pending: [], failed: []
     })
   })
 
@@ -253,7 +304,7 @@ const setupWatchlistsItemsRoutes = async (page: Page, splitRuns = false, initial
       all: items.length,
       today: 0,
       today_unread: 0,
-      unread: items.filter((item) => !item.reviewed).length,
+      unread: items.filter((item) => !item.is_read).length,
       reviewed: items.filter((item) => item.reviewed).length,
       queued
     })
@@ -270,6 +321,7 @@ const setupWatchlistsItemsRoutes = async (page: Page, splitRuns = false, initial
     const size = Number(url.searchParams.get("size") || "25")
     const sourceId = Number(url.searchParams.get("source_id") || "0")
     const runId = Number(url.searchParams.get("run_id") || "0")
+    const isRead = url.searchParams.get("is_read")
     const reviewed = url.searchParams.get("reviewed")
     const status = url.searchParams.get("status")
     const queuedForBriefing = url.searchParams.get("queued_for_briefing")
@@ -296,6 +348,8 @@ const setupWatchlistsItemsRoutes = async (page: Page, splitRuns = false, initial
       filtered = filtered.filter((item) => !item.queued_for_briefing)
     }
 
+    if (isRead !== null) filtered = filtered.filter((item) => item.is_read === (isRead === "true"))
+
     if (reviewed === "true") {
       filtered = filtered.filter((item) => item.reviewed)
     } else if (reviewed === "false") {
@@ -320,7 +374,12 @@ const setupWatchlistsItemsRoutes = async (page: Page, splitRuns = false, initial
       })
     }
 
-    filtered.sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at))
+    filtered.sort((a, b) => {
+      if (url.searchParams.get("sort") === "unread_first" && a.is_read !== b.is_read) {
+        return Number(a.is_read) - Number(b.is_read)
+      }
+      return Date.parse(b.published_at) - Date.parse(a.published_at)
+    })
 
     const total = filtered.length
     const start = Math.max(0, (pageNum - 1) * size)
@@ -408,9 +467,13 @@ const setupWatchlistsItemsRoutes = async (page: Page, splitRuns = false, initial
 test.describe("Watchlists Items Reader", () => {
   test.beforeEach(async ({ page, serverInfo }) => {
     await seedAuth(page)
-    if (serverInfo.available) return
-    await stubWatchlistsShell(page)
-    await stubNotificationsApi(page)
+    if (!serverInfo.available) {
+      await stubWatchlistsShell(page)
+      await stubNotificationsApi(page)
+    }
+    // Keep the existing source reader usable when Smart Folders are disabled.
+    await page.route("**/api/v1/watchlists/smart-folders/capabilities", route =>
+      jsonResponse(route, { enabled: false, reader_ready: true }))
     const watchlist = { id: 42, name: "Reader demo", status: "active", domain: "news", tags: [] }
     await page.route(/\/api\/v1\/watchlists(?:\?.*)?$/, route =>
       jsonResponse(route, { items: [watchlist], total: 1, page: 1, size: 100 }))
@@ -428,10 +491,10 @@ test.describe("Watchlists Items Reader", () => {
     await authedPage.setViewportSize({ width: 1800, height: 1100 })
     await setupWatchlistsItemsRoutes(authedPage)
 
-    await authedPage.goto("/watchlists")
+    await authedPage.goto("/watchlists?watchlist=42")
     await waitForConnection(authedPage)
 
-    await authedPage.getByRole("tab", { name: /Updates/ }).click()
+    await authedPage.getByRole("tab", { name: /^Updates\b/ }).click()
     const layout = authedPage.getByTestId("watchlists-items-layout")
     await expect(layout).toBeVisible()
 
@@ -447,16 +510,16 @@ test.describe("Watchlists Items Reader", () => {
     await assertNoCriticalErrors(diagnostics)
   })
 
-  test("renders selected feed item content and supports reviewed toggle", async ({
+  test("keeps reading and human review separate in the selected feed", async ({
     authedPage,
     diagnostics
   }) => {
     const counters = await setupWatchlistsItemsRoutes(authedPage)
 
-    await authedPage.goto("/watchlists")
+    await authedPage.goto("/watchlists?watchlist=42")
     await waitForConnection(authedPage)
 
-    await authedPage.getByRole("tab", { name: /Updates/ }).click()
+    await authedPage.getByRole("tab", { name: /^Updates\b/ }).click()
 
     const row1 = authedPage.getByTestId("watchlists-item-row-9001")
     await expect(row1).toBeVisible()
@@ -465,13 +528,31 @@ test.describe("Watchlists Items Reader", () => {
     await expect(reader).toContainText("Woodland Creatures Waken from Branches and Twigs")
     await expect(reader).toContainText("Woodland sculpture is seeing a revival")
 
-    const reviewButton = authedPage.getByRole("button", { name: /Mark as read/i })
+    await authedPage.getByTestId("watchlists-items-smart-feed-unread").click()
+    await expect(row1).toHaveCount(0)
+    await expect(authedPage.getByTestId("watchlists-item-row-9002")).toBeVisible()
+    await authedPage.getByTestId("watchlists-items-smart-feed-needsReview").click()
+    await expect(row1).toBeVisible()
+    await expect(authedPage.getByTestId("watchlists-item-row-9002")).toHaveCount(0)
+    await authedPage.getByTestId("watchlists-items-smart-feed-all").click()
+    await expect(authedPage.getByTestId("watchlists-item-row-9002")).toBeVisible()
+    await row1.getByRole("button", { name: /^Open update:/ }).click()
+    const reviewButton = reader.getByRole("button", { name: "Mark reviewed", exact: true })
     await reviewButton.click()
 
-    await expect(authedPage.getByRole("button", { name: /Mark as unread/i })).toBeVisible()
-    expect(counters.patchCalls).toBe(1)
+    await expect(reader.getByRole("button", { name: "Remove review" })).toBeVisible()
+    await expect(authedPage.getByTestId("watchlists-item-row-review-state-9001")).toHaveText("Read · Reviewed")
+    expect(counters.patchCalls).toBe(0)
+    expect(counters.actions).toEqual(["review"])
 
-    await authedPage.getByTestId("watchlists-item-row-9002").click()
+    await reader.getByRole("button", { name: "Mark read", exact: true }).click()
+    await expect.poll(() => counters.actions).toEqual(["review", "read"])
+    await reader.getByRole("button", { name: "Mark unread", exact: true }).click()
+    await expect(authedPage.getByTestId("watchlists-item-row-review-state-9001")).toHaveText("Unread · Reviewed")
+    expect(counters.actions).toEqual(["review", "read", "unread"])
+    expect(counters.patchCalls).toBe(0)
+
+    await authedPage.getByTestId("watchlists-item-row-9002").getByRole("button", { name: /^Open update:/ }).click()
     await expect(reader).toContainText("RTX 5090D power draw reaches 1765W in stress test")
     await expect(reader).toContainText("Benchmarking reports an extremely high sustained draw")
 
@@ -483,7 +564,7 @@ test.describe("Watchlists Items Reader", () => {
     await page.emulateMedia({ colorScheme: "dark" })
     const base = buildMockItems()[0]
     const items = Array.from({ length: 14 }, (_, i) => ({
-      ...base, id: i + 1, title: "Article " + (i + 1), queued_for_briefing: i >= 12
+      ...base, id: i + 1, uid: crypto.randomUUID(), title: "Article " + (i + 1), queued_for_briefing: i >= 12
     }))
     const counters = await setupWatchlistsItemsRoutes(page, false, items)
     await page.goto("/watchlists?tab=items&watchlist=42")
@@ -527,20 +608,24 @@ test.describe("Watchlists Items Reader", () => {
       expect(ratio).toBeGreaterThanOrEqual(4.5)
     }
     await form.getByRole("combobox", { name: "Match mode" }).click()
-    const option = page.getByText("Entire combined text, case-sensitive", { exact: true }).last()
+    const exactLabel = "Whole word / exact token (ignores case)"
+    const option = page.getByRole("option", { name: exactLabel, exact: true })
     await expect(option).toBeVisible()
     expect(await option.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
     await option.click()
-    await expect(form.locator("#alert-match-description").filter({ hasText: /case-sensitive/ })).toBeVisible()
+    await expect(form.locator("#alert-match-description")).toHaveText(exactLabel)
+    await expect(form.locator("#alert-match-description")).toBeVisible()
     await page.setViewportSize({ width: 320, height: 800 })
     await expect.poll(() => form.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await form.getByRole("button", { name: "Cancel", exact: true }).click()
+    await expect(form).toBeHidden()
     const tabs = page.getByTestId("watchlists-alerts-subview-toggle")
     await expect.poll(() => tabs.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
     await tabs.scrollIntoViewIfNeeded()
     await expect(tabs.getByText("Tracked topics")).toBeInViewport({ ratio: 0.99 })
   })
 
-  test("keeps a rule in progress when visiting Reports on mobile", async ({ authedPage: page }) => {
+  test("resumes a saved rule draft after visiting Reports on mobile", async ({ authedPage: page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await setupWatchlistsItemsRoutes(page)
     await page.goto("/watchlists?tab=alerts&watchlist=42")
@@ -550,20 +635,23 @@ test.describe("Watchlists Items Reader", () => {
     const pattern = page.getByRole("textbox", { name: "Pattern", exact: true })
     await name.fill("Cedar releases")
     await pattern.fill("Cedar")
+    // The rule editor is now a modal drawer. Save explicitly before leaving it.
+    await page.getByRole("button", { name: "Save draft in this tab" }).click()
+    await page.getByRole("button", { name: "Cancel", exact: true }).click()
+    await expect(name).toBeHidden()
     for (const tab of [/^Reports\b/, /^Alerts\b/]) {
       await page.getByTestId("watchlists-constrained-nav-trigger").click()
       await page.getByTestId("watchlists-constrained-nav-drawer").getByRole("button", { name: tab }).click()
     }
+    await page.getByRole("button", { name: "Create rule" }).click()
+    await expect(name).toHaveValue("")
+    await page.getByRole("button", { name: "Resume draft" }).click()
     await expect(name).toHaveValue("Cedar releases")
     await expect(pattern).toHaveValue("Cedar")
   })
 
   test("reviews two runs and submits only the checked articles as a private report", async ({ authedPage: page }) => {
     const counters = await setupWatchlistsItemsRoutes(page, true)
-    await page.route(/\/api\/v1\/watchlists(?:\?.*)?$/, route => jsonResponse(route, {
-      items: [{ id: 42, name: "Reader demo", status: "active", domain: "news", tags: [] }],
-      total: 1, page: 1, size: 100
-    }))
     await page.goto("/watchlists?tab=items&watchlist=42")
     await waitForConnection(page)
     await page.getByTestId("watchlists-item-select-9001").check()
@@ -594,17 +682,17 @@ test.describe("Watchlists Items Reader", () => {
   }) => {
     const counters = await setupWatchlistsItemsRoutes(authedPage)
 
-    await authedPage.goto("/watchlists")
+    await authedPage.goto("/watchlists?watchlist=42")
     await waitForConnection(authedPage)
 
-    await authedPage.getByRole("tab", { name: /Updates/ }).click()
+    await authedPage.getByRole("tab", { name: /^Updates\b/ }).click()
 
     const row1 = authedPage.getByTestId("watchlists-item-row-9001")
     await expect(row1).toBeVisible()
-    await row1.click()
+    await row1.getByRole("button", { name: /^Open update:/ }).click()
 
     const queueButton = authedPage.getByTestId("watchlists-item-include-briefing")
-    await expect(queueButton).toContainText("Add to report queue")
+    await expect(queueButton).toContainText("Queue for report")
     await queueButton.click()
     await expect(queueButton).toContainText("Remove from report queue")
 

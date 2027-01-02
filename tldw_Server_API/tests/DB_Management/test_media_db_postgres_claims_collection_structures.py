@@ -89,6 +89,10 @@ def test_ensure_postgres_collections_tables_executes_representative_ddls() -> No
 
     assert any("CREATE TABLE IF NOT EXISTS output_templates" in query for query in queries)
     assert any("CREATE TABLE IF NOT EXISTS content_items" in query for query in queries)
+    items = next(query for query in queries if query.startswith("CREATE TABLE IF NOT EXISTS content_items ("))
+    assert "uid TEXT DEFAULT gen_random_uuid()::text NOT NULL," in items
+    assert "read_version BIGINT NOT NULL DEFAULT 0," in items
+    assert "filing_version BIGINT," in items
     assert any(
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_content_items_user_canonical" in query
         for query in queries

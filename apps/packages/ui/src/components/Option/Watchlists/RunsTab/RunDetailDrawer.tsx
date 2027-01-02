@@ -1,3 +1,4 @@
+import { useAntdModal } from "@/hooks/useAntdModal"
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import {
   Button,
@@ -42,7 +43,6 @@ import {
   getRunDetails,
   retryWatchlistBriefingStage,
   triggerWatchlistRun,
-  updateScrapedItem,
   updateWatchlistSource
 } from "@/services/watchlists"
 import {
@@ -54,6 +54,9 @@ import {
   buildWatchlistsRunWebSocketConnection,
   parseWatchlistsRunStreamPayload
 } from "@/services/watchlists-stream"
+import { canUseReader, ReaderActions, runReaderAction, useReaderRefresh } from "../shared/ReaderActions"
+import { AutomaticFiling, FilingInspector } from "../ItemsTab/FilingHistory"
+import type { ReaderAction } from "@/types/watchlists"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type {
@@ -167,6 +170,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   onClose
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const modal = useAntdModal()
   const message = useAntdMessage()
   const { isConstrained } = useWatchlistsViewport()
   const hostedMode = isHostedTldwDeployment()
@@ -264,6 +268,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const itemsQuery = useWatchlistsQuery("items", itemsParams, ({ signal }) => fetchScrapedItems(itemsParams, signal), {
     enabled: runOpen
   })
+  useReaderRefresh(useCallback(() => invalidateWatchlists("items", "overview"), [invalidateWatchlists]))
   const items = itemsQuery.data?.items ?? []
   const itemsTotal = itemsQuery.data?.total ?? 0
   const itemsLoading = itemsQuery.isFetching
@@ -698,23 +703,32 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     })
   }
 
-  const handleToggleReviewed = async (item: ScrapedItem, reviewed: boolean) => {
-    if (updatingItemIds.includes(item.id)) return
+  const handleReaderAction = async (item: ScrapedItem, action: ReaderAction) => {
+    if (updatingItemIds.includes(item.id) || !canUseReader(item)) return
     setUpdatingItemIds((prev) => [...prev, item.id])
     try {
-      const updated = await updateScrapedItem(item.id, { reviewed })
-      setQueryData<PaginatedResponse<ScrapedItem>>("items", itemsParams, (page) => page && {
-        ...page,
-        items: page.items.map((entry) => entry.id === item.id ? { ...entry, reviewed: updated.reviewed } : entry)
-      })
+      await runReaderAction(t, { action, origin: "run", ids: [item.uid] }, { modal })
       void invalidateWatchlists("items", "overview")
-    } catch (err) {
-      console.error("Failed to update item:", err)
-      message.error(t("watchlists:runs.detail.itemsUpdateError", "Failed to update item"))
     } finally {
       setUpdatingItemIds((prev) => prev.filter((id) => id !== item.id))
     }
   }
+
+  const renderReaderActions = (item: ScrapedItem) => !canUseReader(item) ? null : (
+    <div className="space-y-1" role="group" aria-label={readerLabel(item)}>
+      <div className="text-xs text-text-muted">
+        {item.is_read ? t("watchlists:reader.readState", "Read") : t("watchlists:items.rowStatusUnread", "Unread")}
+        {" · "}
+        {item.reviewed ? t("watchlists:items.reviewed", "Reviewed") : t("watchlists:reader.needsReview", "Needs review")}
+      </div>
+      <AutomaticFiling filings={item.automatic_filings} />
+      <ReaderActions
+        item={item}
+        busy={updatingItemIds.includes(item.id)}
+        onAction={(action) => void handleReaderAction(item, action)}
+      />
+    </div>
+  )
 
   const handleExportTalliesCsv = async () => {
     if (!runId) return
@@ -836,19 +850,10 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       render: (_status: string, record) => renderItemStatus(record)
     },
     {
-      title: t("watchlists:runs.detail.itemsColumns.reviewed", "Reviewed"),
-      dataIndex: "reviewed",
-      key: "reviewed",
-      width: 85,
-      render: (_: boolean, record) => (
-        <Switch
-          aria-label={reviewLabel(record)}
-          checked={record.reviewed}
-          onChange={(checked) => handleToggleReviewed(record, checked)}
-          loading={updatingItemIds.includes(record.id)}
-          size="small"
-        />
-      )
+      title: t("watchlists:reader.decisions", "Reading and review"),
+      key: "reading",
+      width: 245,
+      render: (_, record) => renderReaderActions(record)
     },
     {
       title: t("watchlists:runs.detail.itemsColumns.source", "Source"),
@@ -901,10 +906,10 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const getItemTitle = (item: ScrapedItem): string =>
     item.title || item.url || t("watchlists:runs.detail.itemsUntitled", "Untitled")
 
-  const reviewLabel = (item: ScrapedItem) => {
+  const readerLabel = (item: ScrapedItem) => {
     const title = getItemTitle(item)
     const ambiguous = !item.title || items.some(other => other.id !== item.id && other.title === item.title)
-    return t("watchlists:runs.detail.toggleReviewedAria", "Toggle reviewed for {{title}}", {
+    return t("watchlists:reader.runItemActions", "Reading and review for {{title}}", {
       title: ambiguous ? `${title} (#${item.id})` : title
     })
   }
@@ -970,20 +975,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             </div>
 
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2">
-                <Switch
-                  checked={item.reviewed}
-                  onChange={(checked) => handleToggleReviewed(item, checked)}
-                  loading={updatingItemIds.includes(item.id)}
-                  size="small"
-                  aria-label={reviewLabel(item)}
-                />
-                <span className="text-xs text-text-muted">
-                  {item.reviewed
-                    ? t("watchlists:runs.detail.reviewed", "Reviewed")
-                    : t("watchlists:runs.detail.needsReview", "Needs review")}
-                </span>
-              </span>
+              {renderReaderActions(item)}
               {itemSafeUrl ? (
                 <a href={itemSafeUrl} target="_blank" rel="noreferrer" className="text-sm text-primary hover:underline">
                   {t("watchlists:runs.detail.openSource", "Open source")}
@@ -2099,6 +2091,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       open={open}
       styles={{ wrapper: { width: isConstrained ? "100vw" : "min(760px, 100vw)" } }}
     >
+      <FilingInspector>
       {loading ? (
         <div className="flex items-center justify-center py-12">
           <Spin size="large" />
@@ -2132,6 +2125,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
           <Tabs items={tabItems} />
         </>
       ) : null}
+      </FilingInspector>
     </Drawer>
   )
 }

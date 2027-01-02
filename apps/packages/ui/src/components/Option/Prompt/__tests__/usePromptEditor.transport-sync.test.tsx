@@ -52,7 +52,7 @@ const original: Prompt = {
 }
 const changedText = "Keep this local revision after the server disconnects."
 const i18n = i18next.createInstance()
-void i18n.use(initReactI18next).init({ lng: "en", resources: {}, initImmediate: false })
+void i18n.use(initReactI18next).init({ lng: "en", resources: {}, initAsync: false })
 const t = (key: string, options?: Record<string, unknown>) =>
   String(options?.defaultValue || key).replace("{{error}}", String(options?.error || ""))
 

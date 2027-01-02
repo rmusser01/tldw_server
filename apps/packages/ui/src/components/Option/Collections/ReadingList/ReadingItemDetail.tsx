@@ -31,6 +31,9 @@ import { useTranslation } from "react-i18next"
 import { useCollectionsStore } from "@/store/collections"
 import { searchNotesByTitle } from "@/services/notes-workspace"
 import { safeExternalUrl } from "@/utils/safe-external-url"
+import { ArticleReadActions, useReaderRefresh } from "@/components/Option/Watchlists/shared/ReaderActions"
+import { AutomaticFiling, FilingInspector } from "@/components/Option/Watchlists/ItemsTab/FilingHistory"
+import { WatchlistsOwnerBoundary } from "@/components/Option/Watchlists/shared/WatchlistsOwnerBoundary"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
 import type { Highlight, HighlightColor, ReadingNoteLink, ReadingStatus } from "@/types/collections"
 import { TagSelector } from "../common/TagSelector"
@@ -43,11 +46,14 @@ interface ReadingItemDetailProps {
 }
 
 export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = (props) => {
+  const reset = useCollectionsStore((s) => s.resetStore)
   const selectedItemId = useCollectionsStore((s) => s.selectedItemId)
   const open = useCollectionsStore((s) => s.itemDetailOpen)
   const visit = useCollectionsStore((s) => s.itemDetailVisit)
   if (!open || !selectedItemId) return null
-  return <ReadingItemVisit key={visit} {...props} selectedItemId={selectedItemId} visit={visit} />
+  return <WatchlistsOwnerBoundary onOwnerChange={reset}>
+    <FilingInspector><ReadingItemVisit key={visit} {...props} selectedItemId={selectedItemId} visit={visit} /></FilingInspector>
+  </WatchlistsOwnerBoundary>
 }
 
 function ReadingItemVisit({
@@ -146,14 +152,34 @@ function ReadingItemVisit({
     return mounted.current && state.itemDetailOpen && state.itemDetailVisit === visit
   }, [visit])
 
+  const refreshRequest = useRef<AbortController>()
+
+  // Refresh just the canonical read fields so unsaved notes survive a sync or stale selection.
+  useReaderRefresh(useCallback(async () => {
+    if (!selectedItemId || !isCurrentVisit()) return
+    refreshRequest.current?.abort()
+    const controller = new AbortController()
+    refreshRequest.current = controller
+    try {
+      const { uid, is_read, read_version, read_at, automatic_filings } = await api.getReadingItem(selectedItemId, controller.signal)
+      if (isCurrentVisit() && !controller.signal.aborted && uid === currentItem?.uid) {
+        updateItemInList(selectedItemId, { uid, is_read, read_version, read_at, automatic_filings })
+      }
+    } catch {
+      if (controller.signal.aborted) return
+      message.error(t("collections:reading.refreshError", "Could not refresh the article. Reopen it to see the latest reading status."))
+    }
+  }, [api, currentItem?.uid, isCurrentVisit, selectedItemId, t, updateItemInList]))
+
   // Fetch item details
   useEffect(() => {
     let active = true
+    const controller = new AbortController()
 
     const fetchItem = async () => {
       setCurrentItemLoading(true)
       try {
-        const item = await api.getReadingItem(selectedItemId)
+        const item = await api.getReadingItem(selectedItemId, controller.signal)
         if (!active || !isCurrentVisit()) return
         setCurrentItem(item)
         setNotesValue(item.notes || "")
@@ -171,6 +197,8 @@ function ReadingItemVisit({
     fetchItem()
     return () => {
       active = false
+      controller.abort()
+      refreshRequest.current?.abort()
     }
   }, [
     selectedItemId,
@@ -1148,13 +1176,14 @@ function ReadingItemVisit({
 
               {/* Status & Tags Row */}
               <div className="mt-4 flex flex-wrap items-center gap-3">
+                <ArticleReadActions articles={[currentItem]} disabled={actionLoading} />
+                <AutomaticFiling filings={currentItem.automatic_filings} />
                 <Select
                   value={currentItem.status}
                   onChange={handleStatusChange}
                   options={[
                     { value: "saved", label: t("collections:status.saved", "Saved") },
                     { value: "reading", label: t("collections:status.reading", "Reading") },
-                    { value: "read", label: t("collections:status.read", "Read") },
                     { value: "archived", label: t("collections:status.archived", "Archived") }
                   ]}
                   size="small"

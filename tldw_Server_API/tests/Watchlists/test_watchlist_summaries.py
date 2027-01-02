@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
 pytestmark = pytest.mark.unit
@@ -27,6 +28,7 @@ def _job(db, watchlist_id, name, *, source_ids, active=True):
 
 def seed(db):
     """Two Watchlists sharing one broken feed; returns their ids and an empty one."""
+    backfill_reader(db, limit=10)
     busy = db.create_watchlist(name="Busy").id
     quiet = db.create_watchlist(name="Quiet").id
     empty = db.create_watchlist(name="Empty").id
@@ -60,6 +62,7 @@ def seed(db):
     recovered = _job(db, busy, "Recovered", source_ids=[feeds[0].id])
     off = _job(db, busy, "Off", source_ids=[feeds[0].id], active=False)
     calm = _job(db, quiet, "Calm", source_ids=[feeds[5].id])
+    latest_run_ids = {}
     for job, statuses in (
         (failing, ["succeeded", "failed"]),
         (recovered, ["failed", "succeeded"]),
@@ -69,15 +72,16 @@ def seed(db):
         for status in statuses:
             run = db.create_run(job.id)
             db.update_run(run.id, status=status)
+            latest_run_ids[job.id] = run.id
     db.set_job_history(job_id=failing.id, next_run_at="2026-12-02T08:00:00+00:00")
     db.set_job_history(job_id=recovered.id, next_run_at="2026-12-01T08:00:00+00:00")
     db.set_job_history(job_id=off.id, next_run_at="2026-11-01T08:00:00+00:00")
 
     items = [
         db.record_scraped_item(
-            run_id=run.id,
+            run_id=latest_run_ids[job.id],
             job_id=job.id,
-            source_id=feeds[0].id,
+            source_id=feed.id,
             media_id=None,
             media_uuid=None,
             url=f"https://example.test/item-{index}",
@@ -87,9 +91,12 @@ def seed(db):
             tags=[],
             status="ingested",
         )
-        for index, job in enumerate([failing, failing, recovered, calm])
+        for index, (job, feed) in enumerate(
+            [(failing, feeds[0]), (failing, feeds[0]), (recovered, feeds[0]), (calm, feeds[5])]
+        )
     ]
-    db.update_item_flags(items[0].id, reviewed=True)
+    # A read decision affects unread counts without approving the item for briefing.
+    db.update_item_flags(items[0].id, is_read=True)
     return busy, quiet, empty
 
 

@@ -649,10 +649,61 @@ export interface ScrapedItemAlertSummary {
   severities: WatchlistContentAlertSeverity[]
 }
 
-export interface ScrapedItem {
+export interface ReadingSync {
+  reader_ready: boolean
+  mode: "unified" | "watchlists_only"
+  version: number
+}
+
+export type ReaderAction = "read" | "unread" | "review" | "unreview" | "read_and_review"
+
+export type ReadSelectionRequest = import("./smart-folders").FolderSelection | {
+  action: ReaderAction
+  origin: "source" | "run" | "saved_view" | "collections"
+  ids: string[]
+}
+
+export interface ReadSelectionPreview {
+  selection_id: string
+  expires_at: string
+  group_count?: number | null
+  entry_count: number
+  article_count: number
+  skipped_count: number
+  feeds: Array<{ uid: string; name: string }>
+}
+
+export interface ReadCommand {
+  operation_id: string
+  selection_id: string
+  action: ReaderAction
+  folder_uid?: string | null
+}
+
+export interface ReadResult {
+  changed: string[]
+  unchanged: string[]
+  pending: string[]
+  skipped: string[]
+  failed: string[]
+}
+
+interface ScrapedItemVersion {
+  uid?: string | null
+  read_version?: number
+  review_version?: number
+}
+
+export interface ScrapedItem extends ScrapedItemVersion {
+  reader_eligible?: boolean
+  reader_ready?: boolean
+  is_read?: boolean
+  read_origin?: string | null
+  automatic_filings?: import("./smart-folders").FilingAttribution[]
+  read_result?: ReadResult | null
   id: number
-  run_id: number
-  job_id: number
+  run_id: number | null
+  job_id: number | null
   source_id: number
   media_id?: number | null
   media_uuid?: string | null
@@ -678,7 +729,8 @@ export interface ScrapedItemSmartCounts {
   queued: number
 }
 
-export interface ScrapedItemUpdate {
+export interface ScrapedItemUpdate extends ScrapedItemVersion {
+  is_read?: boolean
   reviewed?: boolean
   status?: ItemMutableStatus
   queued_for_briefing?: boolean
@@ -692,6 +744,7 @@ export interface ScrapedItemAlertFilterParams {
 }
 
 export interface ScrapedItemBatchScope extends ScrapedItemAlertFilterParams {
+  is_read?: boolean
   run_id?: number
   job_id?: number
   source_id?: number
@@ -706,6 +759,8 @@ export interface ScrapedItemBatchScope extends ScrapedItemAlertFilterParams {
 }
 
 export interface ScrapedItemBatchUpdateRequest {
+  versions?: Record<number, ScrapedItemVersion>
+  is_read?: boolean
   watchlist_id: number
   item_ids?: number[]
   scope?: ScrapedItemBatchScope
@@ -716,6 +771,7 @@ export interface ScrapedItemBatchUpdateRequest {
 }
 
 export interface ScrapedItemBatchUpdateResponse {
+  read_result?: ReadResult | null
   matched: number
   changed: number
   unchanged: number
@@ -739,6 +795,7 @@ export type WatchlistItemSavedViewSmartFilter =
   | "queued"
 
 export interface WatchlistItemSavedViewFilters extends ScrapedItemAlertFilterParams {
+  is_read?: boolean
   run_id?: number
   job_id?: number
   source_id?: number

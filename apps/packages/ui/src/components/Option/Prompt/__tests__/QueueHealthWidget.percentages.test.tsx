@@ -9,7 +9,7 @@ import { QueueHealthWidget } from "../Studio/QueueHealthWidget"
 
 const i18n = createInstance()
 void i18n.init({ lng: "en", fallbackLng: "en", resources: { en: { settings: {} } },
-  initImmediate: false, interpolation: { escapeValue: false } })
+  initAsync: false, interpolation: { escapeValue: false } })
 
 function mount(status?: PromptStudioStatus | null) {
   return render(<ConfigProvider theme={{ token: { motion: false } }}>

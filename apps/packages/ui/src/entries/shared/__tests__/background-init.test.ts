@@ -400,8 +400,7 @@ describe("background clipper rollout guard", () => {
       capabilities: {
         sendToTldw: false,
         processLocal: false,
-        transcribe: false,
-        openApiCheck: false
+        transcribe: false
       },
       onActionIconClickChange: vi.fn(),
       onContextMenuClickChange: vi.fn()
@@ -469,8 +468,7 @@ describe("background clipper rollout guard", () => {
       capabilities: {
         sendToTldw: false,
         processLocal: false,
-        transcribe: false,
-        openApiCheck: false
+        transcribe: false
       },
       onActionIconClickChange: vi.fn(),
       onContextMenuClickChange: vi.fn()

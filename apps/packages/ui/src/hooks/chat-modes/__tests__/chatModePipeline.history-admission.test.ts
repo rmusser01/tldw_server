@@ -521,9 +521,13 @@ describe("selected durable server settlement", () => {
         }
         records.set(operationId, JSON.stringify(record))
       }
-      const read = (operationId: string): HistoryTurnRecovery => JSON.parse(records.get(operationId)!)
+      const read = (operationId: string) => {
+        const record: HistoryTurnRecovery = JSON.parse(records.get(operationId)!)
+        if (record.persistence !== "server") throw new Error("Expected a server recovery record")
+        return record
+      }
       turn.beforeDispatch = async () => write("unknown-sibling", "unknown")
-      const persistedObservations: HistoryTurnRecovery[] = []
+      const persistedObservations: ReturnType<typeof read>[] = []
       turn.afterAdmission = async () => {
         write("selected-operation", "accepted_unsent")
         persistedObservations.push(read("selected-operation"))

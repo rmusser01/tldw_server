@@ -74,6 +74,11 @@ vi.mock("antd", async () => {
   }
 })
 
+const episodeMetadata = {
+  no_material_updates: false,
+  provenance: [1, 2, 3, 4, 5].map((source_id) => ({ source_id }))
+}
+
 const readyEpisode = (
   overrides: Partial<WatchlistBriefingProjection> = {}
 ): WatchlistBriefingProjection => ({
@@ -98,10 +103,7 @@ const readyEpisode = (
     id: 71,
     title: "Week 28: Summer League",
     created_at: "2026-07-10T19:20:00Z",
-    metadata: {
-      no_material_updates: false,
-      provenance: [1, 2, 3, 4, 5].map((source_id) => ({ source_id }))
-    }
+    metadata: episodeMetadata
   },
   audio: {
     run_id: 123,
@@ -205,7 +207,7 @@ describe("LatestBriefing", () => {
           output: {
             ...readyEpisode().output!,
             metadata: {
-              ...readyEpisode().output!.metadata,
+              ...episodeMetadata,
               summary: "Summer League standouts and roster updates from five beat feeds."
             }
           }

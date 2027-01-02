@@ -205,7 +205,7 @@ describe("ExportDialog accessibility", () => {
     expect(preview).not.toContain("- [2] D maps")
   })
 
-  it.each([undefined, [{ index: 2 }]])("does not choose an arbitrary duplicate source for a legacy citation list: %j", async (citations) => {
+  it.each([{ citations: undefined }, { citations: [{ index: 2 }] }])("does not choose an arbitrary duplicate source for a legacy citation list: %j", async ({ citations }) => {
     state.answer = "Ambiguous claim [2]."
     state.citations = citations
     state.results = [

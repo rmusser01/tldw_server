@@ -1,21 +1,18 @@
 // @vitest-environment jsdom
 import React from "react"
+import { createInstance } from "i18next"
 import { MemoryRouter } from "react-router-dom"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ChatHeader } from "../ChatHeader"
 
+const translations = createInstance()
+void translations.init({ lng: "en", resources: {}, initAsync: false })
+
 const createProps = (
   overrides: Partial<React.ComponentProps<typeof ChatHeader>> = {}
 ): React.ComponentProps<typeof ChatHeader> => ({
-  t: (_key: string, defaultValueOrOptions?: unknown) =>
-    typeof defaultValueOrOptions === "string"
-      ? defaultValueOrOptions
-      : typeof defaultValueOrOptions === "object" &&
-          defaultValueOrOptions !== null &&
-          "defaultValue" in defaultValueOrOptions
-        ? String((defaultValueOrOptions as { defaultValue?: unknown }).defaultValue || _key)
-        : _key,
+  t: translations.getFixedT("en"),
   temporaryChat: false,
   historyId: null,
   chatTitle: "",

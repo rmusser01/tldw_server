@@ -18,10 +18,8 @@ import hashlib
 import hmac
 import importlib
 import json
-import shutil
-from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from fastapi import HTTPException
@@ -29,7 +27,6 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.config import settings
-
 
 pytestmark = pytest.mark.unit
 
@@ -88,14 +85,14 @@ def _assert_sanitized_debug_log(logger_stub: _LoggerStub, expected_message: str)
 
 
 @pytest.fixture()
-def websub_app(monkeypatch):
-    monkeypatch.setenv("MINIMAL_TEST_APP", "0")
+def websub_app(monkeypatch, tmp_path):
+    # The minimal router catalog includes both the authenticated and callback routes.
+    monkeypatch.setenv("MINIMAL_TEST_APP", "1")
     monkeypatch.setenv("ULTRA_MINIMAL_APP", "0")
     monkeypatch.setenv("ROUTES_ENABLE", "collections-feeds,collections-websub")
     monkeypatch.setenv("WEBSUB_CALLBACK_BASE_URL", "https://test.example.com/api/v1")
 
-    base_dir = Path.cwd() / "Databases" / "test_websub_api"
-    shutil.rmtree(base_dir, ignore_errors=True)
+    base_dir = tmp_path / "test_websub_api"
     base_dir.mkdir(parents=True, exist_ok=True)
     prev_base_dir = settings.get("USER_DB_BASE_DIR")
     settings.USER_DB_BASE_DIR = str(base_dir)
@@ -120,23 +117,24 @@ def websub_app(monkeypatch):
 
 
 @pytest.fixture()
-def db_for_test():
+def db_for_test(tmp_path, monkeypatch):
     """Create a WatchlistsDatabase for testing."""
     import uuid
 
     from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
-    db = WatchlistsDatabase.for_user(user_id=999)
-    db.ensure_schema()
-    # Create a source with unique URL to avoid UNIQUE constraint conflicts
-    unique_url = f"https://example.com/feed-{uuid.uuid4().hex[:8]}.xml"
-    source = db.create_source(
-        name="WebSub Test Feed",
-        url=unique_url,
-        source_type="rss",
-        active=True,
-    )
-    return db, source
+    with _user_dbs_under(tmp_path, monkeypatch):
+        db = WatchlistsDatabase.for_user(user_id=999)
+        db.ensure_schema()
+        # Create a source with unique URL to avoid UNIQUE constraint conflicts
+        unique_url = f"https://example.com/feed-{uuid.uuid4().hex[:8]}.xml"
+        source = db.create_source(
+            name="WebSub Test Feed",
+            url=unique_url,
+            source_type="rss",
+            active=True,
+        )
+        yield db, source
 
 
 # ---------------------------------------------------------------------------
@@ -815,8 +813,8 @@ def test_push_notification_valid_signature(websub_app, monkeypatch):
         ) as mock_lookup, patch(
             "tldw_Server_API.app.api.v1.endpoints.collections_websub._process_push_items"
         ) as mock_process, patch(
-            "tldw_Server_API.app.core.DB_Management.Watchlists_DB.WatchlistsDatabase.update_websub_subscription"
-        ):
+            "tldw_Server_API.app.api.v1.endpoints.collections_websub._stage_push", return_value=["first", "second"]
+        ) as stage:
             mock_lookup.return_value = mock_sub
             mock_process.return_value = 2
 
@@ -828,12 +826,13 @@ def test_push_notification_valid_signature(websub_app, monkeypatch):
             assert r.status_code == 200
             # _process_push_items is called via _process_and_record_push background task;
             # TestClient runs background tasks synchronously before returning.
-            mock_process.assert_called_once()
+            stage.assert_called_once()
+            mock_process.assert_called_once_with(mock_sub, ["first", "second"])
 
 
 def test_push_notification_invalid_signature(websub_app, monkeypatch):
-    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WebSubRow
     from tldw_Server_API.app.api.v1.endpoints import collections_websub
+    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WebSubRow
 
     logger_stub = _LoggerStub()
 
@@ -904,7 +903,6 @@ def test_process_and_record_push_sanitizes_processing_failure_log(monkeypatch):
 
     monkeypatch.setattr(collections_websub, "logger", logger_stub)
     monkeypatch.setattr(collections_websub, "_process_push_items", _raise_processing_failure)
-    monkeypatch.setattr(collections_websub, "_record_push_timestamp", lambda sub: None)
 
     collections_websub._process_and_record_push(_Sub(), [{"url": "https://private.example/item"}])
 
@@ -912,9 +910,11 @@ def test_process_and_record_push_sanitizes_processing_failure_log(monkeypatch):
 
 
 def test_process_push_items_sanitizes_upsert_failure_log(monkeypatch):
+    from contextlib import nullcontext
+
     from tldw_Server_API.app.api.v1.endpoints import collections_websub
     from tldw_Server_API.app.core.DB_Management import Collections_DB as collections_db_module
-    from tldw_Server_API.app.core.DB_Management import Watchlists_DB as watchlists_db_module
+    from tldw_Server_API.app.core.Watchlists import delivery
 
     logger_stub = _LoggerStub()
 
@@ -922,33 +922,16 @@ def test_process_push_items_sanitizes_upsert_failure_log(monkeypatch):
         user_id = 706
         source_id = 100
 
-    class _FailingCollectionsDB:
-        def upsert_content_item(self, *args, **kwargs):
-            raise RuntimeError("websub upsert leaked /private/websub-item.db")
-
-    class _WatchlistsDB:
-        def __init__(self, user_id):
-            self.user_id = user_id
-
-        def has_seen_item(self, *args, **kwargs):
-            return False
-
-        def mark_seen_item(self, *args, **kwargs):
-            return None
+    def fail(*args, **kwargs):
+        raise RuntimeError("websub upsert leaked /private/websub-item.db")
 
     monkeypatch.setattr(collections_websub, "logger", logger_stub)
     monkeypatch.setattr(
-        collections_db_module.CollectionsDatabase,
-        "for_user",
-        staticmethod(lambda user_id: _FailingCollectionsDB()),
+        collections_db_module.CollectionsDatabase, "for_user", staticmethod(lambda user_id: nullcontext(_Sub()))
     )
-    monkeypatch.setattr(watchlists_db_module, "WatchlistsDatabase", _WatchlistsDB)
-
-    count = collections_websub._process_push_items(
-        _Sub(),
-        [{"url": "https://private.example/item", "summary": "<p>body</p>", "guid": "guid-1"}],
-    )
-
+    monkeypatch.setattr(collections_websub, "WatchlistsDatabase", lambda user_id: _Sub())
+    monkeypatch.setattr(delivery.DeliveryService, "consume", fail)
+    count = collections_websub._process_push_items(_Sub(), ["staged"])
     assert count == 0
     _assert_sanitized_debug_log(logger_stub, "WebSub: upsert failed")
 
@@ -1071,35 +1054,41 @@ async def test_renewal_skips_a_blocked_owner_until_the_unlock(tmp_path, monkeypa
         assert sent == [sub.topic_url] and db.get_websub_subscription(sub.id).state == "pending"
 
 
-def test_process_push_items_does_not_mark_watchlists_source_seen_items(tmp_path, monkeypatch):
+def test_process_push_items_preserves_scheduled_ingestion(tmp_path, monkeypatch):
+    """A staged push cannot skip the first poll or create a second reader entry."""
     from tldw_Server_API.app.api.v1.endpoints import collections_websub
     from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+    from tldw_Server_API.app.core.Watchlists.delivery import DeliveryService
 
     with _user_dbs_under(tmp_path, monkeypatch):
-        wdb, sub = _verified_subscription(
-            711,
-            token="tok-unpoison",
-            secret="sec-unpoison",
-            expires_at="2027-01-01T00:00:00+00:00",
-        )
-        pushed = collections_websub._process_push_items(
-            sub,
-            [
-                {
-                    "guid": "guid-websub-1",
-                    "url": "https://example.test/articles/1",
-                    "title": "Pushed Article",
-                    "summary": "<p>Hello WebSub</p>",
-                    "published": "2026-12-21T08:00:00Z",
-                }
-            ],
-        )
-        assert pushed == 1
-        # Collections still receives the pushed item...
-        cdb = CollectionsDatabase.for_user(711)
-        items, total = cdb.list_content_items(limit=10, offset=0)
-        assert total == 1 and items[0].url == "https://example.test/articles/1"
-        # ...but Watchlists source_seen_items MUST NOT be poisoned so scheduled runs still ingest it.
-        assert wdb.has_seen_item(int(sub.source_id), "guid-websub-1") is False
-        assert wdb.has_seen_item(int(sub.source_id), "https://example.test/articles/1") is False
+        wdb, sub = _verified_subscription(711, token="tok-unpoison", secret="sec-unpoison")
+        source = wdb.get_source(sub.source_id)
+        candidate = {
+            "guid": "guid-websub-1",
+            "url": "https://example.test/articles/1",
+            "title": "Pushed Article",
+            "summary": "<p>Hello WebSub</p>",
+            "published": "2026-12-21T08:00:00Z",
+        }
+        work = collections_websub._stage_push(sub, [candidate], require_include=False)
+        assert not wdb.has_seen_item(source.id, candidate["guid"])
+        assert not wdb.has_seen_item(source.id, candidate["url"])
+        assert collections_websub._process_push_items(sub, work) == 1
+        with CollectionsDatabase.for_user(711) as cdb:
+            items, total = cdb.list_content_items(limit=10, offset=0)
+            assert total == 1 and items[0].url == candidate["url"]
+            # Acknowledged delivery evidence is shared. The monitor's history and output are its own.
+            job = wdb.create_job(
+                name="Scheduled", description=None, scope_json=json.dumps({"sources": [source.id]}),
+                schedule_expr=None, schedule_timezone="UTC", active=True, max_concurrency=1,
+                per_host_delay_ms=0, retry_policy_json=None, output_prefs_json=None,
+            )
+            run = wdb.create_run(job.id, status="running")
+            delivery = DeliveryService(wdb, cdb)
+            assert not delivery.seen_keys(source.uid, job.uid, 1)
+            pending = delivery.stage_poll(
+                source, [candidate], monitor_uid=job.uid, run_id=run.id, origin="feed",
+                require_include=False, response={},
+            )
+            assert delivery.consume(pending[0]).item.run_id == run.id
+            assert wdb.list_items()[1] == 1

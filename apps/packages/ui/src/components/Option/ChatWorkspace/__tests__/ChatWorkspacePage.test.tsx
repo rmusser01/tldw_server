@@ -193,14 +193,8 @@ describe("ChatWorkspacePage", () => {
   it("selects narrow-screen panes without remounting the workspace chat", () => {
     render(<ChatWorkspacePage />)
     const panels = screen.getByRole("navigation", { name: "Workspace panels" })
-    const chat = within(panels).getByRole("button", {
-      name: "Chat",
-      exact: true
-    })
-    const sources = within(panels).getByRole("button", {
-      name: "Sources",
-      exact: true
-    })
+    const chat = within(panels).getByRole("button", { name: "Chat" })
+    const sources = within(panels).getByRole("button", { name: "Sources" })
     const mountedPanel = screen.getByTestId("workspace-chat-panel")
     expect(chat).toHaveAttribute("aria-pressed", "true")
     fireEvent.click(sources)
@@ -557,9 +551,9 @@ describe("ChatWorkspacePage", () => {
     ).toBeInTheDocument()
 
     connectionState.value = {
+      ...connectionState.value,
       phase: "error",
-      isConnected: false,
-      serverUrl: "http://127.0.0.1:8000"
+      isConnected: false
     }
     rerender(<ChatWorkspacePage />)
 

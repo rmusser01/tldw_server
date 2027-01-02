@@ -511,7 +511,7 @@ it("sends and reopens separate Document Workspace conversations without a Chat h
     { client: queryClient },
     createElement(
       MemoryRouter,
-      { future: { v7_startTransition: true, v7_relativeSplatPath: true } },
+      null,
       createElement(App, null, createElement(DocumentChat, { operation }))
     )
   )

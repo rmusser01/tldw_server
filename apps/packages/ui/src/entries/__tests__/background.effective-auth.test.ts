@@ -169,6 +169,7 @@ import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { browser, type Browser } from "wxt/browser"
 
 const contextMenuTab: Browser.tabs.Tab = {
+  lastAccessed: 0,
   id: 8,
   index: 0,
   pinned: false,

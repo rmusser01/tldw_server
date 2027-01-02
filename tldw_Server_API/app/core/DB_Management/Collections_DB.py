@@ -23,10 +23,11 @@ import threading
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from loguru import logger
 from sqlglot import exp, parse_one
@@ -96,6 +97,8 @@ from .watchlist_output_versions import (
     ensure_output_versions,
     output_versions_ready,
 )
+from .watchlist_reader_schema import ensure_collection_reader_schema
+from .watchlist_reader_state import ReaderConflict
 
 
 class FileExportChanged(DatabaseError):
@@ -454,6 +457,14 @@ class ContentItemRow:
     tags: list[str]
     is_new: bool = False
     content_changed: bool = False
+    uid: str = ""
+    read_version: int = 0
+    read_result: dict[str, Any] | None = None
+
+    @property
+    def is_read(self) -> bool:
+        """Read state is independent of saved, reading or archived placement."""
+        return self.read_at is not None
 
 
 class AudiobookProjectOwnershipConflict(ValueError):
@@ -3660,6 +3671,7 @@ class CollectionsDatabase:
                 for name, (table, column) in _COLLECTIONS_MIGRATED_INDEXES.items()
             )
         )
+        ensure_collection_reader_schema(self.backend)
         # Backfill user_notifications columns
         notif_columns: set[str] = set()
         if self.backend.table_exists("user_notifications"):
@@ -4087,6 +4099,7 @@ class CollectionsDatabase:
         notes: str | None = None,
         tags: list[str] | None = None,
         metadata_json: str | None = None,
+        connection: Any = None,
     ) -> None:
         if not self._fts_available:
             return
@@ -4095,6 +4108,7 @@ class CollectionsDatabase:
                 self.backend.execute(
                     "DELETE FROM content_items_fts WHERE rowid = ?",
                     (item_id,),
+                    connection=connection,
                 )
                 return
 
@@ -4110,6 +4124,7 @@ class CollectionsDatabase:
                 VALUES('delete', ?, ?, ?, ?)
                 """,
                 (item_id, title or "", summary or "", metadata_text),
+                connection=connection,
             )
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"Collections FTS delete failed for item {item_id}: {exc}")
@@ -4124,6 +4139,8 @@ class CollectionsDatabase:
     ) -> ContentItemRow:
         return ContentItemRow(
             id=int(row.get("id")),
+            uid=str(row["uid"]),
+            read_version=int(row["read_version"]),
             user_id=str(row.get("user_id")),
             origin=str(row.get("origin")),
             origin_type=row.get("origin_type"),
@@ -4151,6 +4168,52 @@ class CollectionsDatabase:
             is_new=is_new,
             content_changed=content_changed,
         )
+
+    def mutation_uids(
+        self, ids: list[int], *, observed: dict[int, UUID] | None = None, confirmed: bool = False
+    ) -> dict[int, UUID]:
+        """Reject a legacy ID that also names a different article through its Media ID."""
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        rows = self.backend.execute(
+            f"""SELECT id, uid, media_id FROM content_items
+                WHERE user_id=? AND (id IN ({marks}) OR media_id IN ({marks}))""",  # nosec B608
+            (self.user_id, *ids, *ids),
+        ).rows
+        requested = set(ids)
+        resolved = {row["id"]: UUID(row["uid"]) for row in rows if row["id"] in requested}
+        if observed:
+            if set(observed) != requested or resolved != observed:
+                raise ReaderConflict("stale_collection_article")
+        elif not confirmed and any(row["media_id"] in requested and row["media_id"] != row["id"] for row in rows):
+            raise ReaderConflict("ambiguous_collection_item")
+        return resolved
+
+    def reader_articles(self, uids: tuple[str, ...], *, connection: Any) -> list[dict[str, Any]]:
+        """Lock the article identities and provenance used by this reading decision."""
+        if not uids:
+            return []
+        marks = ",".join("?" for _ in uids)
+        query = f"""SELECT uid, url, canonical_url, read_version, read_at, filing_version FROM content_items
+                    WHERE user_id=? AND uid IN ({marks}) ORDER BY uid"""  # nosec B608
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        return self.backend.execute(query, (self.user_id, *uids), connection=connection).rows
+
+    def apply_article_read(self, uid: str, version: int, is_read: bool, *, connection: Any) -> None:
+        """Record even a same-value decision without changing tags, placement or review."""
+        now = _utcnow_iso()
+        changed = self.backend.execute(
+            """UPDATE content_items SET read_version=read_version+1, updated_at=?,
+                   read_at=CASE WHEN ? THEN COALESCE(read_at, ?) ELSE NULL END,
+                   status=CASE WHEN status IN ('read','unread') THEN 'saved' ELSE status END
+               WHERE user_id=? AND uid=? AND read_version=? RETURNING uid""",
+            (now, is_read, now, self.user_id, uid, version),
+            connection=connection,
+        ).scalar
+        if changed is None:
+            raise ReaderConflict("stale_collection_article")
 
     def get_content_item(self, item_id: int, *, connection: Any | None = None) -> ContentItemRow:
         if connection is not None:
@@ -4202,9 +4265,9 @@ class CollectionsDatabase:
         with self._read_snapshot() as conn:
             row = self.backend.execute(
                 """
-                SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
+                SELECT id, uid, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
                        title, summary, notes, content_hash, word_count, published_at, status, favorite,
-                       metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
+                       metadata_json, media_id, job_id, run_id, source_id, read_at, read_version, created_at, updated_at
                 FROM content_items
                 WHERE media_id = ? AND user_id = ?
                 """,
@@ -4223,9 +4286,9 @@ class CollectionsDatabase:
         with self._read_snapshot() as conn:
             row = self.backend.execute(
                 """
-                SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
+                SELECT id, uid, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
                        title, summary, notes, content_hash, word_count, published_at, status, favorite,
-                       metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
+                       metadata_json, media_id, job_id, run_id, source_id, read_at, read_version, created_at, updated_at
                 FROM content_items
                 WHERE user_id = ? AND (canonical_url = ? OR url = ?)
                 ORDER BY updated_at DESC, id DESC
@@ -5319,6 +5382,200 @@ class CollectionsDatabase:
             )
             return result
 
+    def upsert_feed_item(
+        self,
+        *,
+        connection: Any,
+        source_id: int,
+        source_uid: str,
+        origin: str,
+        url: str,
+        canonical: str,
+        candidate: dict[str, Any],
+        tags: list[str],
+        job_id: int | None,
+        run_id: int | None,
+        preserve_content: bool = False,
+        expected_article_uid: str | None = None,
+    ) -> ContentItemRow | None:
+        """Insert by canonical URL, or refresh verified feed fields only.
+
+        Do not participate in hash deduplication. Conflict losers lock and check
+        the current row, including its original URL, before changing anything.
+        A poll reusing an enriched item updates provenance without replacing its text.
+        """
+        from tldw_Server_API.app.core.Watchlists.delivery import article_key
+
+        reading_bookmark_store.writer_barrier(self, connection)
+        execute = partial(self.backend.execute, connection=connection)
+        now = _utcnow_iso()
+        summary = (candidate.get("summary") or "")[:600]
+        title = candidate.get("title") or "Untitled"
+        media_id = candidate.get("media_id")
+        metadata = json.dumps(
+            {
+                "origin": origin,
+                "source_id": source_id,
+                "source_uid": source_uid,
+                "tags": tags,
+                "feed_owned": True,
+                "media_uuid": candidate.get("media_uuid"),
+            }
+        )
+        lookup = """SELECT * FROM content_items WHERE user_id = ?
+                    AND (canonical_url IN (?, ?) OR url IN (?, ?)) LIMIT 2"""
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            lookup += " FOR UPDATE"
+        params = (self.user_id, canonical, url, canonical, url)
+        existing = execute(lookup, params).rows
+        if expected_article_uid and (len(existing) != 1 or existing[0]["uid"] != expected_article_uid):
+            # A deleted or replaced personal article cannot be recreated or rebound on retry.
+            return None
+        if not existing:
+            uid = str(uuid4())
+            row = execute(
+                """INSERT INTO content_items (uid,user_id,origin,origin_type,origin_id,url,canonical_url,
+                       title,summary,word_count,published_at,status,metadata_json,media_id,job_id,run_id,
+                       source_id,created_at,updated_at)
+                   VALUES(?,?,?,'rss',?,?,?,?,?,?,?,'new',?,?,?,?,?,?,?)
+                   ON CONFLICT DO NOTHING RETURNING *""",
+                (
+                    uid,
+                    self.user_id,
+                    origin,
+                    source_id,
+                    url,
+                    canonical,
+                    title,
+                    summary,
+                    len(summary.split()),
+                    candidate.get("published"),
+                    metadata,
+                    media_id,
+                    job_id,
+                    run_id,
+                    source_id,
+                    now,
+                    now,
+                ),
+            ).first
+            if row:
+                item = self._finish_content_item_edit(connection, row["id"], None, tags, "add_tags")
+                item.is_new = item.content_changed = True
+                return item
+            existing = execute(lookup, params).rows
+        if len(existing) != 1:
+            return None
+        previous = existing[0]
+        if article_key(previous["url"]) != canonical or article_key(previous["canonical_url"]) != canonical:
+            return None
+        try:
+            prior_meta = json.loads(previous["metadata_json"] or "{}")
+        except (TypeError, ValueError):
+            prior_meta = {}
+        if (
+            previous["origin_type"] != "rss"
+            or previous["content_hash"] is not None
+            or not isinstance(prior_meta, dict)
+            or not prior_meta.get("feed_owned")
+        ):
+            # User saves are eligible counterparts, never feed edit targets.
+            return self._row_to_content_item(previous)
+        same_source = prior_meta.get("source_uid") == source_uid
+        row = execute(
+            """UPDATE content_items SET title=COALESCE(NULLIF(?,''),title),
+                  summary=COALESCE(NULLIF(?,''),summary),published_at=COALESCE(?,published_at),
+                  media_id=COALESCE(media_id,?),job_id=COALESCE(?,job_id),run_id=COALESCE(?,run_id),
+                  updated_at=?
+               WHERE user_id=? AND uid=? AND url=? AND canonical_url=? RETURNING *""",
+            (
+                None if preserve_content else candidate.get("title"),
+                None if preserve_content else summary,
+                candidate.get("published"),
+                media_id,
+                job_id if same_source else None,
+                run_id if same_source else None,
+                now,
+                self.user_id,
+                previous["uid"],
+                previous["url"],
+                previous["canonical_url"],
+            ),
+        ).first
+        if not row:
+            return None
+        tags = [
+            t["name"]
+            for t in execute(
+                """SELECT t.name FROM collection_tags t JOIN content_item_tags c ON c.tag_id=t.id
+               WHERE t.user_id=? AND c.item_id=? ORDER BY t.name""",
+                (self.user_id, row["id"]),
+            ).rows
+        ]
+        changed = previous.get("summary") != row["summary"] or previous.get("title") != row["title"]
+        if changed:
+            self._update_content_fts_entry(
+                row["id"],
+                title=row["title"],
+                summary=row["summary"],
+                notes=row["notes"],
+                tags=sorted(tags),
+                metadata_json=row["metadata_json"],
+                previous_title=previous.get("title"),
+                previous_summary=previous.get("summary"),
+                previous_notes=previous.get("notes"),
+                previous_metadata_json=previous.get("metadata_json"),
+                previous_tags=sorted(tags),
+                has_previous_entry=True,
+                connection=connection,
+            )
+        return self._row_to_content_item(row, tags, content_changed=changed)
+
+    def expire_feed_item(self, uid: str, canonical: str, *, connection: Any) -> None:
+        """Drop an unreferenced feed-owned projection only if no independent save exists."""
+        from tldw_Server_API.app.core.Watchlists.delivery import article_key
+
+        execute = partial(self.backend.execute, connection=connection)
+        sql = """SELECT * FROM content_items WHERE user_id=? AND uid=? AND canonical_url=?
+                 AND origin_type='rss' AND favorite=0 AND status IN ('new','read','unread')
+                 AND notes IS NULL AND content_hash IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM media_collection_items m
+                                 WHERE m.user_id=content_items.user_id AND m.content_item_id=content_items.id)
+                 AND NOT EXISTS (SELECT 1 FROM reading_highlights h
+                                 WHERE h.user_id=content_items.user_id AND h.item_id=content_items.id)
+                 AND NOT EXISTS (SELECT 1 FROM content_item_note_links l
+                                 WHERE l.user_id=content_items.user_id AND l.item_id=content_items.id)"""
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            sql += " FOR UPDATE"
+        row = execute(sql, (self.user_id, uid, canonical)).first
+        if not row or article_key(row["url"]) != canonical:
+            return
+        tags = [
+            t["name"]
+            for t in execute(
+                """SELECT t.name FROM collection_tags t JOIN content_item_tags c ON c.tag_id=t.id
+               WHERE t.user_id=? AND c.item_id=? ORDER BY t.name""",
+                (self.user_id, row["id"]),
+            ).rows
+        ]
+        try:
+            meta = json.loads(row["metadata_json"] or "{}")
+        except (TypeError, ValueError):
+            return
+        if not isinstance(meta, dict) or not meta.get("feed_owned") or sorted(meta.get("tags", [])) != tags:
+            return
+        execute("DELETE FROM content_item_tags WHERE item_id=?", (row["id"],))
+        execute("DELETE FROM content_items WHERE user_id=? AND uid=?", (self.user_id, uid))
+        self._delete_content_fts_entry(
+            row["id"],
+            title=row["title"],
+            summary=row["summary"],
+            notes=row["notes"],
+            tags=tags,
+            metadata_json=row["metadata_json"],
+            connection=connection,
+        )
+
     def upsert_content_item(
         self,
         *,
@@ -5345,10 +5602,16 @@ class CollectionsDatabase:
         tags: Iterable[str] | None = None,
         merge_tags: bool = False,
         preserve_existing_on_null: bool = False,
-        connection: Any | None = None,
+        selected_article_uid: str | None = None,
+        connection: Any = None,
     ) -> ContentItemRow:
         """Upsert the item and its scoped tag/search state in one writer transaction."""
         now = _utcnow_iso()
+        alias = (status or "").strip().lower()
+        if alias in {"read", "unread"}:
+            # Imports may seed a new article, but redelivery cannot override a decision.
+            read_at = (read_at or now) if alias == "read" else None
+            status = "saved"
         fields = {
             "origin_type": origin_type,
             "origin_id": origin_id,
@@ -5411,6 +5674,9 @@ class CollectionsDatabase:
         with (contextlib.nullcontext(connection) if connection is not None else self.transaction()) as conn:
             reading_bookmark_store.writer_barrier(self, conn)
             existing = lookup(conn)
+            # An empty selection is an explicit create-only intent, distinct from an unguarded upsert.
+            if selected_article_uid is not None and (existing["uid"] if existing else "") != selected_article_uid:
+                raise ReaderConflict("stale_collection_article")
             if existing is None:
                 data = values(None)
                 # A competing insert of the same canonical URL or hash can win while
@@ -5426,6 +5692,9 @@ class CollectionsDatabase:
                     row = self._finish_content_item_edit(conn, int(result["id"]), None, tags, "add_tags")
                     row.is_new = row.content_changed = True
                     return row
+                if selected_article_uid == "":
+                    # A competing insert won after lookup. Never transfer the reader's intent to it.
+                    raise ReaderConflict("stale_collection_article")
                 existing = lookup(conn)
                 if existing is None:
                     raise DatabaseError("Conflicting content item could not be resolved")
@@ -5433,7 +5702,17 @@ class CollectionsDatabase:
             item_id = int(existing["id"])
             old_tags = self._fetch_tags_for_item_ids([item_id], connection=conn)
             previous = self._row_to_content_item(existing, old_tags.get(item_id, []))
+            if origin_type in {"site", "forum"} and preserve_existing_on_null and (
+                existing["origin"] != origin or existing["origin_type"] != origin_type
+                or existing["source_id"] != source_id or existing["url"] != url
+            ):
+                # A matching URL or hash does not transfer ownership of a personal article.
+                return previous
             data = values(existing)
+            # Only explicit reader actions may replace the current read decision.
+            data.pop("read_at", None)
+            if (origin == "reading" or alias in {"read", "unread"}) and existing["status"] in {"saved", "archived", "reading"}:
+                data["status"] = existing["status"]
             assignments = ", ".join(f"{column} = ?" for column in data)
             self.backend.execute(
                 f"UPDATE content_items SET {assignments} WHERE id = ? AND user_id = ?",  # nosec B608 -- fixed field names.
@@ -5505,9 +5784,17 @@ class CollectionsDatabase:
         if status:
             status_filters = [status.lower()] if isinstance(status, str) else [str(s).lower() for s in status if s]
         if status_filters:
-            placeholders = ",".join("?" for _ in status_filters)
-            where.append(f"LOWER(ci.status) IN ({placeholders})")
-            params.extend(status_filters)
+            # Read state constrains the allowed placements before LIMIT and total count.
+            reads = {"read", "unread"}.intersection(status_filters)
+            if reads == {"read"}:
+                where.append("ci.read_at IS NOT NULL")
+            elif reads == {"unread"}:
+                where.append("ci.read_at IS NULL")
+            placements = [status for status in status_filters if status not in {"read", "unread"}]
+            if placements:
+                placeholders = ",".join("?" for _ in placements)
+                where.append(f"LOWER(ci.status) IN ({placeholders})")
+                params.extend(placements)
 
         if favorite is not None:
             where.append("ci.favorite = ?")
@@ -5570,10 +5857,10 @@ class CollectionsDatabase:
                 order_by = "bm25(content_items_fts) ASC, ci.updated_at DESC, ci.id DESC"
             rows_sql = f"""
                 SELECT
-                    ci.id, ci.user_id, ci.origin, ci.origin_type, ci.origin_id, ci.url, ci.canonical_url,
+                    ci.id, ci.uid, ci.user_id, ci.origin, ci.origin_type, ci.origin_id, ci.url, ci.canonical_url,
                     ci.domain, ci.title, ci.summary, ci.notes, ci.content_hash, ci.word_count, ci.published_at,
                     ci.status, ci.favorite, ci.metadata_json, ci.media_id, ci.job_id, ci.run_id,
-                    ci.source_id, ci.read_at, ci.created_at, ci.updated_at
+                    ci.source_id, ci.read_at, ci.read_version, ci.created_at, ci.updated_at
                 {base_from}
                 WHERE {where_sql}
                 ORDER BY {order_by}
@@ -5674,7 +5961,7 @@ class CollectionsDatabase:
                 updates.append("notes = ?")
                 params.append(notes)
             if read_at is not None or clear_read_at:
-                updates.append("read_at = ?")
+                updates.extend(("read_at = ?", "read_version = read_version + 1"))
                 params.append(read_at)
 
             metadata_json = None

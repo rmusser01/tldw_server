@@ -316,7 +316,7 @@ async def fetch_rss_items(urls: list[str], *, limit: int = 10, tenant_id: str = 
         return [{"title": "Test Item", "url": "https://example.com/x", "summary": "Test", "published": None}][:limit]
 
     try:
-        from tldw_Server_API.app.core.Workflows.adapters import run_rss_fetch_adapter  # reuse existing parser
+        from tldw_Server_API.app.core.Workflows.adapters.rag import run_rss_fetch_adapter
         cfg = {"urls": urls, "limit": limit, "include_content": True}
         ctx = {"tenant_id": tenant_id}
         res = await run_rss_fetch_adapter(cfg, ctx)
@@ -991,8 +991,15 @@ async def fetch_rss_feed_history(
             return items
         return items[: per_page_limit]
 
-    if status == 304 and not on_304:
-        return {"status": 304, "items": [], "etag": etag_out, "last_modified": last_mod_out, "pages_fetched": 0, "strategy_used": strategy}
+    if status == 304 and (not on_304 or max_pages == 1):
+        return {
+            "status": 304,
+            "items": [],
+            "etag": etag_out,
+            "last_modified": last_mod_out,
+            "pages_fetched": 0,
+            "strategy_used": strategy,
+        }
 
     if status == 429:
         # Pass through rate-limit signal
@@ -1000,7 +1007,7 @@ async def fetch_rss_feed_history(
         out.update({"items": [], "pages_fetched": 0})
         return out
 
-    if status // 100 != 2:
+    if status // 100 != 2 and not (status == 304 and on_304):
         return {"status": status, "items": [], "pages_fetched": 0, "strategy_used": strategy, "error": first.get("error")}
 
     base_items = list(first.get("items") or [])
@@ -1020,17 +1027,30 @@ async def fetch_rss_feed_history(
             "stop_on_seen_triggered": False,
         }
 
-    # Helper: follow Atom RFC5005 prev-archive links
+    # Only already committed decisions form a boundary. In-memory duplicates
+    # (including those on another page) are not evidence of completed work.
+    from .delivery import history_key
+
+    decided = set(seen_keys or [])
+
+    gathered = {history_key(item) for item in agg_items}
+
+    def _new_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        nonlocal stop_triggered
+        keys = [history_key(item) for item in items]
+        if stop_on_seen and keys and all(key and key in decided for key in keys):
+            stop_triggered = True
+            return []
+        new = []
+        for key, item in zip(keys, items, strict=True):
+            if not key or key not in gathered:
+                new.append({**item, "is_history": True})
+                gathered.add(key)
+        return _trim(new)
+
     async def _follow_atom_prev(href: str, remaining: int) -> int:
         nonlocal agg_items, pages_fetched
         current_url = href
-        # Track aggregate keys and DB-seen keys separately
-        agg_seen: set[str] = set()
-        for it in agg_items:
-            key = (it.get("guid") or it.get("url") or it.get("link") or "").strip()
-            if key:
-                agg_seen.add(key)
-        db_seen: set[str] = {k.strip() for k in (seen_keys or []) if isinstance(k, str)}
         fetched_here = 0
         while remaining > 0 and current_url:
             try:
@@ -1040,29 +1060,10 @@ async def fetch_rss_feed_history(
             if int(res.get("status", 0) or 0) // 100 != 2:
                 break
             items = list(res.get("items") or [])
-            # Dedup across pages and check DB-seen condition
-            new: list[dict[str, Any]] = []
-            for it in items:
-                key = (it.get("guid") or it.get("url") or it.get("link") or "").strip()
-                if not key or key in agg_seen:
-                    continue
-                agg_seen.add(key)
-                new.append(it)
-            if not new:
+            new = _new_items(items)
+            if stop_triggered:
                 break
-            if stop_on_seen:
-                # If none of the items on this page are new relative to DB-seen keys, stop
-                page_new_vs_db = [it for it in new if ((it.get("guid") or it.get("url") or it.get("link") or "").strip()) not in db_seen]
-                if not page_new_vs_db:
-                    nonlocal stop_triggered
-                    stop_triggered = True
-                    break
-                # Update db_seen with truly-new keys so that further pages respect boundary condition
-                for it in page_new_vs_db:
-                    k = (it.get("guid") or it.get("url") or it.get("link") or "").strip()
-                    if k:
-                        db_seen.add(k)
-            agg_items.extend(_trim(new))
+            agg_items.extend(new)
             pages_fetched += 1
             fetched_here += 1
             remaining -= 1
@@ -1124,9 +1125,6 @@ async def fetch_rss_feed_history(
     # Then try WordPress style when auto/wordpress and still have budget
     if used_strategy in {"auto", "wordpress"} and pages_left > 0 and not stop_triggered:
         wp_urls = _wp_paged_urls(url, pages_left + 1)
-        # Track DB-seen and aggregate keys
-        prior_keys = {(it.get("guid") or it.get("url") or it.get("link") or "").strip() for it in agg_items}
-        db_seen_wp: set[str] = {k.strip() for k in (seen_keys or []) if isinstance(k, str)}
         for u in wp_urls:
             if pages_left <= 0:
                 break
@@ -1139,36 +1137,21 @@ async def fetch_rss_feed_history(
             items = list(res.get("items") or [])
             if not items:
                 continue
-            # Dedup vs aggregate and check DB-seen boundary condition
-            new: list[dict[str, Any]] = []
-            for it in items:
-                key = (it.get("guid") or it.get("url") or it.get("link") or "").strip()
-                if not key or key in prior_keys:
-                    continue
-                prior_keys.add(key)
-                new.append(it)
-            if not new:
-                continue
-            if stop_on_seen:
-                page_new_vs_db = [it for it in new if ((it.get("guid") or it.get("url") or it.get("link") or "").strip()) not in db_seen_wp]
-                if not page_new_vs_db:
-                    stop_triggered = True
-                    break
-                for it in page_new_vs_db:
-                    k = (it.get("guid") or it.get("url") or it.get("link") or "").strip()
-                    if k:
-                        db_seen_wp.add(k)
-            agg_items.extend(_trim(new))
+            new = _new_items(items)
+            if stop_triggered:
+                break
+            agg_items.extend(new)
             pages_fetched += 1
             pages_left -= 1
         if pages_fetched > 1:
             strategy_used = "wordpress" if strategy_used == "auto" else strategy_used
 
     return {
-        "status": 200,
+        "status": 304 if status == 304 and not agg_items else 200,
+        "first_page_status": status,
         "items": agg_items,
-        "etag": etag_out,
-        "last_modified": last_mod_out,
+        "etag": etag_out or (etag if status == 304 else None),
+        "last_modified": last_mod_out or (last_modified if status == 304 else None),
         "pages_fetched": pages_fetched,
         "strategy_used": strategy_used,
         "stop_on_seen_triggered": stop_triggered,

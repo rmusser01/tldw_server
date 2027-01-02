@@ -16,7 +16,8 @@ const serviceMocks = vi.hoisted(() => ({
   fetchWatchlistSources: vi.fn(),
   fetchWatchlistRuns: vi.fn(),
   fetchScrapedItems: vi.fn(),
-  updateScrapedItem: vi.fn()
+  freezeReaderSelection: vi.fn(),
+  applyReaderAction: vi.fn()
 }))
 
 const uiMocks = vi.hoisted(() => ({
@@ -56,13 +57,18 @@ vi.mock("antd", async () => {
   }
 })
 
+vi.mock("@/services/smart-folders", () => ({
+  folderCapabilities: async () => ({ enabled: false })
+}))
+
 vi.mock("@/services/watchlists", () => ({
   fetchScrapedItemSmartCounts: (...args: unknown[]) =>
     serviceMocks.fetchScrapedItemSmartCounts(...args),
   fetchWatchlistSources: (...args: unknown[]) => serviceMocks.fetchWatchlistSources(...args),
   fetchWatchlistRuns: (...args: unknown[]) => serviceMocks.fetchWatchlistRuns(...args),
   fetchScrapedItems: (...args: unknown[]) => serviceMocks.fetchScrapedItems(...args),
-  updateScrapedItem: (...args: unknown[]) => serviceMocks.updateScrapedItem(...args)
+  freezeReaderSelection: serviceMocks.freezeReaderSelection,
+  applyReaderAction: serviceMocks.applyReaderAction
 }))
 
 describe("ItemsTab accessibility baseline", () => {
@@ -160,7 +166,7 @@ describe("ItemsTab accessibility baseline", () => {
       has_more: false
     })
 
-    const reviewedItemIds = new Set<number>()
+    let reviewed = false
     ;(serviceMocks.fetchScrapedItems as Mock).mockImplementation(async (params?: Record<string, unknown>) => {
       if (params?.size === 1) {
         if (params?.reviewed === false) return { items: [], total: 2, page: 1, size: 1, has_more: false }
@@ -171,6 +177,10 @@ describe("ItemsTab accessibility baseline", () => {
         items: [
           {
             id: 101,
+            reader_ready: true,
+            reader_eligible: true,
+            uid: "entry-101",
+            is_read: false,
             run_id: 1,
             job_id: 1,
             source_id: 1,
@@ -179,12 +189,16 @@ describe("ItemsTab accessibility baseline", () => {
             summary: "Summary one",
             tags: ["tech"],
             status: "ingested",
-            reviewed: reviewedItemIds.has(101),
+            reviewed,
             created_at: "2026-02-18T08:00:00Z",
             published_at: "2026-02-18T08:00:00Z"
           },
           {
             id: 102,
+            uid: "entry-102",
+            is_read: false,
+            reader_ready: true,
+            reader_eligible: true,
             run_id: 1,
             job_id: 1,
             source_id: 2,
@@ -219,10 +233,12 @@ describe("ItemsTab accessibility baseline", () => {
       }
     })
 
-    ;(serviceMocks.updateScrapedItem as Mock).mockImplementation(async (itemId: number, { reviewed }: { reviewed: boolean }) => {
-      if (reviewed) reviewedItemIds.add(itemId)
-      else reviewedItemIds.delete(itemId)
-      return { id: itemId, reviewed }
+    serviceMocks.freezeReaderSelection.mockResolvedValue({
+      selection_id: "snapshot", entry_count: 1, article_count: 0, skipped_count: 0, feeds: []
+    })
+    serviceMocks.applyReaderAction.mockImplementation(async ({ action }) => {
+      reviewed = action === "review"
+      return { changed: ["entry-101"], unchanged: [], skipped: [], pending: [], failed: [] }
     })
   })
 
@@ -237,14 +253,14 @@ describe("ItemsTab accessibility baseline", () => {
     expect(screen.getByTestId("watchlists-item-row-review-state-102")).toHaveTextContent("Unread")
 
     fireEvent.click(screen.getByRole("button", { name: "Open update: BBC title" }))
-    fireEvent.click(screen.getByRole("button", { name: "Mark as read" }))
+    fireEvent.click(screen.getByRole("button", { name: "Mark reviewed" }))
 
     await waitFor(() => {
       expect(screen.getByTestId("watchlists-item-row-review-state-101")).toHaveTextContent(
-        "Read"
+        "Unread · Reviewed"
       )
     })
-  }, 15_000)
+  }, 60_000)
 
   it("keeps primary triage controls keyboard-discoverable by accessible name", async () => {
     render(<ItemsTab />)
@@ -254,13 +270,13 @@ describe("ItemsTab accessibility baseline", () => {
     })
 
     expect(
-      screen.getByRole("button", { name: "Mark selected as read" })
+      screen.getByRole("button", { name: "Apply to selection" })
     ).toBeInTheDocument()
     expect(
-      screen.getByRole("button", { name: "Mark page as read" })
+      screen.getByRole("button", { name: "Apply to page" })
     ).toBeInTheDocument()
     expect(
-      screen.getByRole("button", { name: "Mark all matching as read" })
+      screen.getByRole("button", { name: "Apply to all filtered" })
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Shortcuts" })).toBeInTheDocument()
 

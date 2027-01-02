@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.Watchlists import websub
 
 # How long a hub is asked to wait before it sends a locked or deactivated owner's push again (TASK-15852).
 _BLOCKED_OWNER_RETRY_AFTER_SECONDS = 3600
+from tldw_Server_API.app.core.Watchlists.delivery import DELIVERY_ERRORS
 
 _WEBSUB_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -144,6 +145,7 @@ async def websub_subscribe(
     sub = await asyncio.to_thread(
         db.create_websub_subscription,
         source_id=feed_id,
+        source_uid=getattr(source, "uid", None),
         hub_url=hub_url,
         topic_url=topic_url,
         callback_token=token,
@@ -261,20 +263,19 @@ async def websub_push_callback(
     user_id: int = Path(..., ge=1),
     callback_token: str = Path(...),
 ) -> Response:
-    """Receive a push notification from a WebSub hub.
+    """Acknowledge only after committing authenticated input for durable replay."""
+    from tldw_Server_API.app.core.Watchlists.delivery import MAX_PUSH_BYTES
+    from tldw_Server_API.app.core.Watchlists.websub import parse_push_items, verify_hub_signature
 
-    Validates HMAC signature, parses feed XML, and upserts items into Collections.
-    Item processing runs in a background task so the hub gets a fast 200 ack.
-    """
     sub = await asyncio.to_thread(_active_subscription_by_token, callback_token, user_id)
 
-    body = await request.body()
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_PUSH_BYTES:
+            raise HTTPException(status_code=413, detail="push_too_large")
+        body.extend(chunk)
 
-    # Validate HMAC signature
-    from tldw_Server_API.app.core.Watchlists.websub import verify_hub_signature
-
-    signature_header = request.headers.get("X-Hub-Signature")
-    if not verify_hub_signature(body, signature_header, sub.secret):
+    if not verify_hub_signature(bytes(body), request.headers.get("X-Hub-Signature"), sub.secret):
         logger.warning("WebSub: invalid signature")
         raise HTTPException(status_code=403, detail="invalid_signature")
 
@@ -292,25 +293,30 @@ async def websub_push_callback(
     # Unsubscribe may have committed while the signed request body or owner check was pending.
     sub = await asyncio.to_thread(_active_subscription_by_token, callback_token, user_id)
 
-    # Parse items from push XML
-    from tldw_Server_API.app.core.Watchlists.websub import parse_push_items
+    items = await asyncio.to_thread(parse_push_items, bytes(body))
+    try:
+        from tldw_Server_API.app.core.Watchlists.pipeline import owner_require_include_default
 
-    items = parse_push_items(body)
-    logger.debug(f"WebSub: received {len(items)} items for source {sub.source_id}")
-
-    # Schedule item processing + last_push_at update as a background task so
-    # the 200 is returned immediately (hubs expect a fast ack).
-    if items:
-        background_tasks.add_task(_process_and_record_push, sub, items)
-    else:
-        background_tasks.add_task(_record_push_timestamp, sub)
-
+        require_include = await owner_require_include_default(int(sub.user_id))
+        work = await asyncio.to_thread(_stage_push, sub, items, require_include)
+    except KeyError as exc:
+        raise HTTPException(status_code=410, detail="subscription_not_active") from exc
+    except ValueError as exc:
+        if str(exc) == "push_too_large":
+            raise HTTPException(status_code=413, detail="push_too_large") from exc
+        raise HTTPException(status_code=503, detail="delivery_unavailable") from exc
+    except Exception as exc:
+        logger.warning("WebSub: failed to persist delivery")
+        raise HTTPException(status_code=503, detail="delivery_unavailable") from exc
+    if work:
+        background_tasks.add_task(_process_and_record_push, sub, work)
     return Response(status_code=200)
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _lookup_subscription_by_token(callback_token: str, *, user_id: int):
     """Look up a WebSub subscription by its unique callback token.
@@ -334,93 +340,33 @@ def _active_subscription_by_token(callback_token: str, user_id: int):
     return sub
 
 
-def _record_push_timestamp(sub) -> None:
-    """Update ``last_push_at`` for a subscription (runs in background)."""
-    from datetime import datetime, timezone
+def _stage_push(sub: Any, items: list[dict[str, Any]], require_include: bool) -> list[str]:
+    """Persist candidates and the push timestamp in the same transaction."""
+    from tldw_Server_API.app.core.Watchlists.delivery import stage_push
 
+    return stage_push(WatchlistsDatabase(user_id=sub.user_id), sub, items, require_include=require_include)
+
+
+def _process_and_record_push(sub: Any, work: list[str]) -> None:
+    """Attempt immediate processing. The recovery worker owns failures."""
     try:
-        db = WatchlistsDatabase(user_id=sub.user_id)
-        db.update_websub_subscription(sub.id, {"last_push_at": datetime.now(timezone.utc).isoformat()})
-    except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-        pass
-
-
-def _process_and_record_push(sub, items: list[dict[str, Any]]) -> None:
-    """Process push items and update timestamp (runs in background)."""
-
-    try:
-        _process_push_items(sub, items)
-    except _WEBSUB_NONCRITICAL_EXCEPTIONS:
+        _process_push_items(sub, work)
+    except DELIVERY_ERRORS:
         logger.warning("WebSub: error processing push items")
 
-    _record_push_timestamp(sub)
 
-
-def _process_push_items(sub, items: list[dict[str, Any]]) -> int:
-    """Upsert push items into the Collections content_items table.
-
-    Reuses the same sanitize -> dedupe -> upsert path as polled items.
-    """
-    from tldw_Server_API.app.core.Collections.utils import hash_text_sha256, truncate_text, word_count
+def _process_push_items(sub: Any, work: list[str]) -> int:
+    """Drain staged IDs through the same service used for polls."""
     from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
-
-    collections_db = CollectionsDatabase.for_user(int(sub.user_id))
-    watchlists_db = WatchlistsDatabase(user_id=sub.user_id)
+    from tldw_Server_API.app.core.Watchlists.delivery import DeliveryService
 
     count = 0
-    for item in items:
-        url = item.get("url") or ""
-        title = item.get("title") or "Untitled"
-        summary = item.get("summary") or ""
-        published = item.get("published")
-        guid = item.get("guid")
-
-        # Dedupe: check if we've seen this item
-        dedupe_key = guid or url
-        if dedupe_key and watchlists_db.has_seen_item(sub.source_id, dedupe_key):
-            continue
-
-        # Sanitize HTML
-        try:
-            from tldw_Server_API.app.core.Watchlists.pipeline import _sanitize_feed_html
-            summary = _sanitize_feed_html(summary) or ""
-        except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-            pass
-
-        metadata = {
-            "source_id": sub.source_id,
-            "origin": "feed",
-            "websub_push": True,
-        }
-
-        try:
-            collections_db.upsert_content_item(
-                origin="feed",
-                origin_type="rss",
-                origin_id=sub.source_id,
-                url=url,
-                canonical_url=url,
-                domain=None,
-                title=title,
-                summary=truncate_text(summary, 600),
-                content_hash=hash_text_sha256(summary),
-                word_count=word_count(summary),
-                published_at=published,
-                status="new",
-                favorite=False,
-                metadata=metadata,
-                source_id=sub.source_id,
-            )
-            count += 1
-        except _WEBSUB_NONCRITICAL_EXCEPTIONS:
-            logger.debug("WebSub: upsert failed")
-            continue
-
-        # Intentionally do NOT mark Watchlists source_seen_items here:
-        # WebSub push currently writes only to Collections (Reading List) and
-        # does not populate Watchlists scraped_items, content alerts, or briefings.
-        # Marking source_seen_items would cause the next Watchlists poll to skip
-        # pushed items as duplicates.
-
+    with CollectionsDatabase.for_user(int(sub.user_id)) as collections:
+        delivery = DeliveryService(WatchlistsDatabase(user_id=sub.user_id), collections)
+        for uid in work:
+            try:
+                if delivery.consume(uid).entry_uid:
+                    count += 1
+            except DELIVERY_ERRORS:
+                logger.debug("WebSub: upsert failed")
     return count

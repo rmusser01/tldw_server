@@ -3,29 +3,466 @@ from __future__ import annotations
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
 pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_full_fixtures"]
 
 
-def _pg_backend(db_name: str):
-    return DatabaseBackendFactory.create_backend(
-        DatabaseConfig(
-            backend_type=BackendType.POSTGRESQL,
-            pg_host=os.getenv("TEST_DB_HOST", "localhost"),
-            pg_port=int(os.getenv("TEST_DB_PORT", "5432")),
-            pg_database=db_name,
-            pg_user=os.getenv("TEST_DB_USER", "tldw_user"),
-            pg_password=os.getenv("TEST_DB_PASSWORD", "TestPassword123!"),
-            pg_sslmode=os.getenv("TEST_DB_SSLMODE", "prefer"),
+def _pg_backend(db_name: str) -> DatabaseBackend:
+    """Follow the exact cluster and temporary database chosen by isolated_test_environment."""
+    config = DatabaseConfig.from_env()
+    if config.backend_type != BackendType.POSTGRESQL or config.pg_database != db_name:
+        raise AssertionError("missing isolated PostgreSQL fixture")
+    config.pg_sslmode = os.getenv("TEST_DB_SSLMODE", "prefer")
+    return DatabaseBackendFactory.create_backend(config)
+
+
+@pytest.fixture
+def folder_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep Jobs in a separate temporary store when testing a PostgreSQL content database."""
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+
+
+@pytest.mark.usefixtures("folder_jobs")
+def test_monitor_restore_during_head_refresh(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serialize a two-connection refresh with the restoration of a legacy monitor."""
+    from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
+    from tldw_Server_API.tests.Watchlists.test_folder_recovery import test_monitor_restore_serializes_with_refresh
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase("124", backend=_pg_backend(db_name))
+    backfill_reader(db, limit=1)
+    test_monitor_restore_serializes_with_refresh(db, monkeypatch)
+
+
+@pytest.mark.usefixtures("folder_jobs")
+def test_smart_folder_upgrade_and_restore(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use only the isolated PostgreSQL fixture, with a separate disposable Collections store."""
+    from tldw_Server_API.tests.Watchlists.test_folder_recovery import exercise_upgrade
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    exercise_upgrade(_pg_backend(db_name), tmp_path, monkeypatch)
+
+
+@pytest.mark.usefixtures("folder_jobs")
+def test_smart_folder_scale_and_replay(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise real PostgreSQL plans, 50,000 rows, restart, and bounded warm pages."""
+    from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
+    from tldw_Server_API.tests.Watchlists.test_folder_recovery import test_cancel_restart_and_rebuild_match_incremental
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase("124", backend=_pg_backend(db_name))
+    backfill_reader(db, limit=1)
+    test_cancel_restart_and_rebuild_match_incremental(db, monkeypatch)
+
+
+@pytest.mark.parametrize("single_update", ["0", "1"])
+def test_smart_folder_owner_capacity(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, single_update: str
+) -> None:
+    """Exercise the worker admission transaction and the independent HTTP slot on real PostgreSQL."""
+    import asyncio
+    from uuid import uuid4
+
+    from tldw_Server_API.app.core.DB_Management.folder_grants import GrantStore
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.tests.Watchlists.test_folder_recovery import test_worker_capacity_is_atomic_and_fair
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase("124", backend=_pg_backend(db_name))
+    monkeypatch.setenv("JOBS_DB_URL", os.environ["DATABASE_URL"])
+    monkeypatch.setenv("JOBS_PG_SINGLE_UPDATE_ACQUIRE", single_update)
+    assert JobManager(enforce_leases=True).backend == "postgres"
+    asyncio.run(test_worker_capacity_is_atomic_and_fair(db))
+    first = GrantStore(db, None)
+    second = GrantStore(WatchlistsDatabase("124", backend=db.backend), None)
+    a, b = uuid4(), uuid4()
+    assert first.reserve_transport(a)
+    assert not second.reserve_transport(b)
+    first.release_transport(a)
+    assert second.reserve_transport(b)
+    first.release_transport(a)
+    assert not first.reserve_transport(uuid4())
+    second.release_transport(b)
+
+
+@pytest.mark.parametrize("single_update", ["0", "1"])
+def test_smart_folder_admission_skips_locked_expiry(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, single_update: str
+) -> None:
+    """Another owner's locked expired row must not consume a waiting worker's new lease."""
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import timedelta
+    from typing import Any
+
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.tests.DB_Management._folder_rehearsal import delay_admission, locked_expired_job
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    _pg_backend(db_name)
+    monkeypatch.setenv("JOBS_DB_URL", os.environ["DATABASE_URL"])
+    monkeypatch.setenv("JOBS_PG_SINGLE_UPDATE_ACQUIRE", single_update)
+    monkeypatch.setenv("JOBS_LEASE_MAX_SECONDS", "120")
+    manager = JobManager(enforce_leases=True)
+    assert manager.backend == "postgres"
+
+    def acquire() -> dict[str, Any] | None:
+        return manager.acquire_next_job(
+            domain="smart_folders", queue="default", worker_id="waiting", lease_seconds=60, owner_limit=2
         )
+
+    manager.create_job(domain="smart_folders", queue="default", job_type="scan", owner_user_id="124", payload={})
+    expired = acquire()
+    assert expired and expired["owner_user_id"] == "124"
+    manager.create_job(domain="smart_folders", queue="default", job_type="scan", owner_user_id="125", payload={})
+    with ThreadPoolExecutor(max_workers=1) as pool, locked_expired_job(manager, expired):
+        observed, job = delay_admission(manager, pool, acquire)
+        assert job and job["owner_user_id"] == "125"
+        assert job["leased_until"] >= observed + timedelta(seconds=60)
+        observed, renewed = delay_admission(
+            manager,
+            pool,
+            lambda: manager.renew_job_lease(
+                job["id"], worker_id=job["worker_id"], lease_id=job["lease_id"], seconds=90
+            ),
+        )
+        assert renewed
+        assert manager.get_job(job["id"])["leased_until"] >= observed + timedelta(seconds=90)
+
+
+@pytest.mark.parametrize("single_update", ["0", "1"])
+@pytest.mark.parametrize("expire", [False, True])
+def test_smart_folder_blocked_renewal_allows_another_owner(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, single_update: str, expire: bool
+) -> None:
+    """Owner B can acquire and renew while owner A waits for its row, even if A later expires."""
+    from concurrent.futures import ThreadPoolExecutor
+    from typing import Any
+
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.tests.DB_Management._folder_rehearsal import blocked_renewal
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    _pg_backend(db_name)
+    monkeypatch.setenv("JOBS_DB_URL", os.environ["DATABASE_URL"])
+    monkeypatch.setenv("JOBS_PG_SINGLE_UPDATE_ACQUIRE", single_update)
+    monkeypatch.setenv("JOBS_LEASE_MAX_SECONDS", "120")
+    manager = JobManager(enforce_leases=True)
+    assert manager.backend == "postgres"
+
+    def acquire(worker: str) -> dict[str, Any] | None:
+        return manager.acquire_next_job(
+            domain="smart_folders", queue="default", worker_id=worker, lease_seconds=60, owner_limit=2
+        )
+
+    manager.create_job(domain="smart_folders", queue="default", job_type="scan", owner_user_id="124", payload={})
+    first = acquire("first")
+    assert first and first["owner_user_id"] == "124"
+    manager.create_job(domain="smart_folders", queue="default", job_type="scan", owner_user_id="125", payload={})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with blocked_renewal(manager, pool, first, expire=expire) as pending:
+            other = pool.submit(acquire, "other").result(timeout=5)
+            assert other and other["owner_user_id"] == "125"
+            renewal = pool.submit(
+                manager.renew_job_lease, other["id"], worker_id="other", lease_id=other["lease_id"], seconds=90
+            )
+            assert renewal.result(timeout=5)
+            assert not pending.done()
+        assert pending.result(timeout=5) is (not expire)
+
+
+def test_smart_folder_owner_rotation(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two normal PostgreSQL consumers rotate eligible owners even as each completion releases a slot."""
+    import asyncio
+
+    from tldw_Server_API.tests.Watchlists.test_folder_recovery import test_worker_rotates_backlogged_owners
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase("124", backend=_pg_backend(db_name))
+    monkeypatch.setenv("JOBS_DB_URL", os.environ["DATABASE_URL"])
+    asyncio.run(test_worker_rotates_backlogged_owners(db, 2))
+
+
+@pytest.mark.usefixtures("folder_jobs")
+def test_smart_folder_scope(request: pytest.FixtureRequest) -> None:
+    """Use the repository PostgreSQL fixture for the same boundary and re-entry scenarios."""
+    from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
+    from tldw_Server_API.tests.Watchlists.test_folder_scope import (
+        test_cutoffs_immutable_revisions_and_optimistic_save,
+        test_empty_scope_is_not_global,
+        test_rejoin_between_scans,
     )
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase("1", backend=_pg_backend(db_name))
+    backfill_reader(db, limit=1)
+    test_empty_scope_is_not_global(db)
+    test_rejoin_between_scans(db)
+    test_cutoffs_immutable_revisions_and_optimistic_save(db)
+
+
+@pytest.mark.usefixtures("folder_jobs")
+def test_smart_folder_reader(request: pytest.FixtureRequest) -> None:
+    """Check navigation, publication and a frozen page on the fixture's PostgreSQL store."""
+    from uuid import uuid4
+
+    from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import FolderSelectionRequest, ReadCommand
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+    from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
+    from tldw_Server_API.app.core.Watchlists.folders import FolderService
+    from tldw_Server_API.app.core.Watchlists.reading_sync import ReadingSync
+    from tldw_Server_API.tests.Watchlists.test_folder_api import _selection, _topic
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase("1", backend=_pg_backend(db_name))
+    backfill_reader(db, limit=1)
+    uid = _topic(db)
+    folders = FolderService(db)
+    first = folders.page(uid, None, True, 2)
+    second = folders.page(uid, first.next_cursor, True, 2)
+    assert len(first.groups) == 2 and len(second.groups) == 1
+    sync = ReadingSync(db, CollectionsDatabase.from_backend(db.user_id, db.backend))
+    target = FolderSelectionRequest.model_validate(_selection(uid, selection="page", page_token=first.page_token))
+    snapshot = sync.freeze_folder(target)
+    sync.apply(ReadCommand(operation_id=uuid4(), selection_id=snapshot.selection_id, action="read", folder_uid=uid))
+    assert folders.summary(uid).unread == 1
+
+
+@pytest.mark.usefixtures("folder_jobs")
+def test_smart_folder_groups(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use the same exact copies and one-hop decision against PostgreSQL."""
+    from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
+    from tldw_Server_API.tests.Watchlists.test_folder_groups import test_exact_group_uses_the_original_visible_copies
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase("1", backend=_pg_backend(db_name))
+    backfill_reader(db, limit=1)
+    test_exact_group_uses_the_original_visible_copies(db, monkeypatch)
+
+
+@pytest.mark.usefixtures("folder_jobs")
+def test_smart_folder_jobs(request: pytest.FixtureRequest) -> None:
+    """Exercise durable scope fencing against the PostgreSQL owner lock and a temporary Jobs store."""
+    from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.tests.Watchlists.test_folder_jobs import test_rejoining_source_rejects_old_work
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase("1", backend=_pg_backend(db_name))
+    backfill_reader(db, limit=1)
+    test_rejoining_source_rejects_old_work(db, JobManager(enforce_leases=True))
+
+
+@pytest.mark.usefixtures("folder_jobs")
+def test_smart_folder_grants(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use the standard PostgreSQL fixture for pending, bound and revoked permissions."""
+    from tldw_Server_API.app.api.v1.schemas.smart_folders import Scope
+    from tldw_Server_API.app.core.DB_Management.smart_folders import FolderConflict
+    from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
+    from tldw_Server_API.app.core.Embeddings import simplified_config
+    from tldw_Server_API.app.core.Watchlists import folder_embeddings
+    from tldw_Server_API.app.core.Watchlists.folders import FolderService
+    from tldw_Server_API.tests.Watchlists.test_folder_grants import ENDPOINT, _approval, _claim, _draft
+    from tldw_Server_API.tests.Watchlists.test_folder_scan import _add
+    from tldw_Server_API.tests.Watchlists.test_reader_identity import _source
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase("1", backend=_pg_backend(db_name))
+    backfill_reader(db, limit=1)
+    monkeypatch.setenv("WATCHLISTS_SMART_FOLDER_USERS", db.user_id)
+    provider = simplified_config.ProviderConfig(name="local", api_url=ENDPOINT, models=["tiny"], api_key="fixture")
+    config = simplified_config.EmbeddingsConfig(providers=[provider])
+    monkeypatch.setattr(simplified_config, "get_config", lambda: config)
+    monkeypatch.setattr(folder_embeddings, "settings", {})
+    # An empty batch needs no provider access. Exercise revocation with an eligible title.
+    _add(db, _source(db, "news"), "private item")
+    draft = _draft(Scope(mode="all"))
+    uid = _approval(db, draft)
+    service = FolderService(db)
+    folder = service.save(draft, None, grant_uid=uid)
+    assert service.summary(folder.uid).grant_uid == uid
+    claim = _claim(db)
+    folder_embeddings.FolderPermissions(db).revoke(uid)
+    assert service.summary(folder.uid).grant_uid is None
+    with pytest.raises(FolderConflict, match="folder_permission_required"):
+        claim.batch()
+
+
+@pytest.mark.usefixtures("folder_jobs")
+def test_smart_folder_semantics(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Persist the same direct cluster and independent read through the PostgreSQL backend."""
+    from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
+    from tldw_Server_API.tests.Watchlists.test_folder_semantics import test_similarity_is_not_read_equivalence
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase("1", backend=_pg_backend(db_name))
+    backfill_reader(db, limit=1)
+    monkeypatch.setenv("WATCHLISTS_SMART_FOLDER_USERS", db.user_id)
+    test_similarity_is_not_read_equivalence(db, monkeypatch)
+
+
+@pytest.mark.usefixtures("folder_jobs")
+def test_smart_folder_filing(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise overlap, explicit protection and duplicate undo on the repository PostgreSQL fixture."""
+    from uuid import UUID
+
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+    from tldw_Server_API.app.core.Watchlists import delivery
+    from tldw_Server_API.tests.Watchlists.test_folder_filing import test_overlapping_filings_protect_newer_manual_unread
+    from tldw_Server_API.tests.Watchlists.test_reader_delivery import _feed
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase("1", backend=_pg_backend(db_name))
+    collections = CollectionsDatabase.from_backend(db.user_id, db.backend)
+    monkeypatch.setenv("WATCHLISTS_SMART_FOLDER_USERS", db.user_id)
+    monkeypatch.setattr(delivery, "_direct_default", lambda owner: False)
+    feed = _feed(db, "first")
+    service = delivery.DeliveryService(db, collections)
+    assert service.migrate()
+    test_overlapping_filings_protect_newer_manual_unread((db, collections, service, UUID(feed.uid)))
+
+
+@pytest.mark.usefixtures("folder_jobs")
+def test_smart_folder_exceptions(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify targeted restoration, scope, optimistic versions and exact copies on PostgreSQL."""
+    from uuid import UUID
+
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+    from tldw_Server_API.app.core.Watchlists import delivery
+    from tldw_Server_API.tests.Watchlists.test_folder_exceptions import test_group_and_targeted_corrections
+    from tldw_Server_API.tests.Watchlists.test_reader_delivery import _feed
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase("1", backend=_pg_backend(db_name))
+    collections = CollectionsDatabase.from_backend(db.user_id, db.backend)
+    monkeypatch.setenv("WATCHLISTS_SMART_FOLDER_USERS", db.user_id)
+    monkeypatch.setattr(delivery, "_direct_default", lambda owner: False)
+    feed = _feed(db, "first")
+    service = delivery.DeliveryService(db, collections)
+    assert service.migrate()
+    test_group_and_targeted_corrections((db, collections, service, UUID(feed.uid)))
+
+
+@pytest.mark.usefixtures("folder_jobs")
+def test_smart_folder_scan(request: pytest.FixtureRequest) -> None:
+    """Exercise preview, publication and changes to arrival metadata on the fixture database."""
+    from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader
+    from tldw_Server_API.tests.Watchlists.test_folder_scan import (
+        test_preview_matches_incremental_and_rebuild,
+        test_targeted_restore_and_late_metadata,
+    )
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    backend = _pg_backend(db_name)
+    for owner, scenario in (
+        ("1", test_preview_matches_incremental_and_rebuild),
+        ("2", test_targeted_restore_and_late_metadata),
+    ):
+        db = WatchlistsDatabase(owner, backend=backend)
+        backfill_reader(db, limit=1)
+        scenario(db)
+
+
+@pytest.mark.parametrize("delete_group", [False, True])
+def test_concurrent_source_group_replacements(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, delete_group: bool
+) -> None:
+    """Competing replacements and group deletion must serialize without merging or deadlocking."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, local
+    from typing import Any
+
+    from tldw_Server_API.tests.Watchlists.test_reader_identity import _source
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    backend = _pg_backend(db_name)
+    db = WatchlistsDatabase("1", backend=backend)
+    source = _source(db, "group-replacements")
+    groups = [db.create_group(f"Group {index}", None, None).id for index in range(4)]
+    choices = [groups[:2], groups[2:]]
+    assert db.get_source_group_ids(source.id) == []
+    if delete_group:
+        db.set_source_groups(source.id, choices[0])
+    execute = backend.execute
+    ready = Barrier(2)
+    worker = local()
+    connections = []
+
+    def overlap(query: str, params: Any = None, connection: Any = None) -> Any:
+        """Start together at the owner lock, or after both empty deletes on the unguarded path."""
+        if connection is not None and not getattr(worker, "started", False):
+            if "watchlist_reader_owners" in query or "INSERT INTO source_groups" in query:
+                worker.started = True
+                connections.append(connection)
+                ready.wait(timeout=10)
+        return execute(query, params, connection=connection)
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+        patch.setattr(backend, "execute", overlap)
+        if delete_group:
+            deletion = pool.submit(db.delete_group, groups[0])
+            replacement = pool.submit(db.set_source_groups, source.id, choices[1])
+            assert deletion.result(timeout=20)
+            assert replacement.result(timeout=20) == choices[1]
+        else:
+            futures = [pool.submit(db.set_source_groups, source.id, choice) for choice in choices]
+            assert [future.result(timeout=20) for future in futures] == choices
+    assert len(connections) == 2 and connections[0] is not connections[1]
+    assert db.get_source_group_ids(source.id) in (choices[1:] if delete_group else choices)
+
+
+def test_concurrent_push_poll_registration(request: pytest.FixtureRequest) -> None:
+    """A push and poll on independent connections create exactly one occurrence."""
+    from concurrent.futures import ThreadPoolExecutor
+    from uuid import UUID
+
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+    from tldw_Server_API.app.core.Watchlists.delivery import DeliveryService
+    from tldw_Server_API.tests.Watchlists.test_reader_delivery import ARTICLE, _feed, _monitor
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    backend = _pg_backend(db_name)
+    db = WatchlistsDatabase("1", backend=backend)
+    collections = CollectionsDatabase.from_backend(db.user_id, backend)
+    service = DeliveryService(db, collections)
+    feed = _feed(db, "concurrent")
+    job = _monitor(db, feed, "reader", "include")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [
+            pool.submit(service.register, UUID(feed.uid), ARTICLE, monitor_uid=monitor)
+            for monitor in (None, UUID(job.uid))
+        ]
+    assert results[0].result() is not None
+    assert results[0].result() == results[1].result()
+    assert db.list_items(source_id=feed.id)[1] == 1
+
+
+def test_cutover_replays_late_insert_and_legacy_review(request: pytest.FixtureRequest) -> None:
+    """Verify the owner cutover against the isolated PostgreSQL database."""
+    from tldw_Server_API.tests.Watchlists.test_reader_identity import exercise_cutover
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    exercise_cutover(WatchlistsDatabase(user_id="1", backend=_pg_backend(db_name)))
+
+
+def test_cutover_fences_concurrent_legacy_writers(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use independent connections during the final PostgreSQL handoff."""
+    from tldw_Server_API.tests.Watchlists.test_reader_identity import exercise_handoff
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    exercise_handoff(WatchlistsDatabase(user_id="1", backend=_pg_backend(db_name)), monkeypatch)
 
 
 def test_watchlists_postgres_round_trip(request: pytest.FixtureRequest):
@@ -430,5 +867,44 @@ def test_watchlists_postgres_counts_articles_once(request: pytest.FixtureRequest
     for user, check in enumerate(CHECKS, start=1):
         check(Feed(WatchlistsDatabase(user_id=str(user), backend=_pg_backend(db_name))))
     feed = Feed(WatchlistsDatabase(user_id="9", backend=_pg_backend(db_name)))
-    feed.run(("x" * 3000 + "1", "error"), ("x" * 3000 + "2", "error"))
+    feed.run(("x" * 3000 + "1", "ingested"), ("x" * 3000 + "2", "ingested"))
     assert unread(feed) == 2
+
+
+def test_postgres_shared_reader_commit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Apply a three-copy selection to the same PostgreSQL transaction."""
+    from uuid import uuid4
+
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+    from tldw_Server_API.app.core.Watchlists.reader_state import SelectionIntent
+    from tldw_Server_API.app.core.Watchlists.reading_sync import ReadingSync
+    from tldw_Server_API.tests.Watchlists.test_reader_sync import three_copies
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = WatchlistsDatabase("1", backend=_pg_backend(db_name))
+    collections = CollectionsDatabase.from_backend(db.user_id, db.backend)
+    _, _, ids, article = three_copies(db, collections, monkeypatch)
+    sync = ReadingSync(db, collections)
+    snapshot = sync.freeze(SelectionIntent(action="read", origin="source"), ids[:2])
+    sync.apply_linked(snapshot, True, uuid4())
+    assert {row.uid for row in db.list_items(is_read=True)[0]} == {str(uid) for uid in ids[:2]}
+    assert collections.get_content_item(article.id).read_version == 1
+
+
+@pytest.mark.usefixtures("folder_jobs")
+def test_pre_reader_owner_reconciliation(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the populated pre-reader upgrade through the repository's PostgreSQL fixture."""
+    from tldw_Server_API.app.api.v1.schemas.watchlist_upgrade import GroupDecision, HistoryDecision
+    from tldw_Server_API.app.core.DB_Management.watchlist_reader_schema import backfill_reader, reader_ready
+    from tldw_Server_API.app.core.DB_Management.watchlist_upgrade import inventory, reconcile
+    from tldw_Server_API.tests.Watchlists.test_reader_upgrade import pre_reader
+
+    _, db_name = request.getfixturevalue("isolated_test_environment")
+    db = pre_reader(_pg_backend(db_name), monkeypatch)
+    assert backfill_reader(db, limit=20) == 1
+    assert backfill_reader(db, limit=20) == 0 and not reader_ready(db)
+    pair = inventory(db).groups[0]
+    reconcile(db, GroupDecision(decision="bind", source_uid=pair.source_uid, group_uid=pair.group_uid))
+    reconcile(db, HistoryDecision(decision="acknowledge_history", count=1))
+    assert backfill_reader(db, limit=20) == 0 and reader_ready(db)
+    assert db.list_sources_by_group_ids([2])[0].id == 1

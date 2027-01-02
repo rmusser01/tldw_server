@@ -9,6 +9,11 @@ import type { ClientPathRuntimeWithQuery } from "@/services/tldw/openapi-guard"
 import { getTldwTTSSelection } from "@/services/tts"
 import type {
   ClaimCluster,
+  ReadCommand,
+  ReadingSync,
+  ReadResult,
+  ReadSelectionPreview,
+  ReadSelectionRequest,
   JobPreviewResult,
   PaginatedResponse,
   RunDetailResponse,
@@ -1011,6 +1016,66 @@ export const exportRunTalliesCsv = async (runId: number): Promise<string> => {
 // Scraped Items API
 // ─────────────────────────────────────────────────────────────────────────────
 
+export const getReadingSync = (abortSignal?: AbortSignal): Promise<ReadingSync> =>
+  bgRequest<ReadingSync>({ path: "/api/v1/watchlists/reading-sync", method: "GET", abortSignal })
+
+export const setReadingSync = (
+  mode: ReadingSync["mode"],
+  version: number
+): Promise<ReadingSync> =>
+  bgRequest<ReadingSync>({
+    path: "/api/v1/watchlists/reading-sync",
+    method: "PUT",
+    body: { mode, version }
+  })
+
+export interface ReaderUpgradeInventory {
+  blocked: boolean
+  unresolved_watchlists: number
+  watchlists: Array<{ source_uid: string; watchlist_uid: string; source_url: string | null; watchlist_name: string | null }>
+  unresolved_groups: number
+  unresolved_items: number
+  history_acknowledged: boolean
+  groups: Array<{ source_uid: string; group_uid: string; source_url: string | null; group_name: string | null }>
+  history: Array<{ uid: string; title: string | null; url: string | null; created_at: string; status: string; reviewed: boolean }>
+}
+
+export type ReaderUpgradeDecision =
+  | { decision: "bind" | "discard"; source_uid: string; group_uid: string }
+  | { decision: "bind" | "discard"; source_uid: string; watchlist_uid: string }
+  | { decision: "acknowledge_history"; count: number }
+
+export const fetchReaderUpgrade = (offset: number, limit: number, abortSignal: AbortSignal) =>
+  bgRequest<ReaderUpgradeInventory>({
+    path: `/api/v1/watchlists/reader-upgrade${buildQuery({ offset, limit })}`,
+    method: "GET",
+    abortSignal
+  })
+
+export const reviewReaderUpgrade = (body: ReaderUpgradeDecision, abortSignal: AbortSignal) =>
+  bgRequest<ReaderUpgradeInventory>({
+    path: "/api/v1/watchlists/reader-upgrade",
+    method: "POST",
+    body,
+    abortSignal
+  })
+
+export const freezeReaderSelection = (request: ReadSelectionRequest, abortSignal?: AbortSignal): Promise<ReadSelectionPreview> =>
+  bgRequest<ReadSelectionPreview>({
+    abortSignal,
+    path: "/api/v1/watchlists/read-selections",
+    method: "POST",
+    body: request
+  })
+
+export const applyReaderAction = (command: ReadCommand, abortSignal?: AbortSignal): Promise<ReadResult> =>
+  bgRequest<ReadResult>({
+    abortSignal,
+    path: "/api/v1/watchlists/read-actions",
+    method: "POST",
+    body: command
+  })
+
 export interface FetchItemsParams extends ScrapedItemAlertFilterParams {
   /** Admin-only: inspect another user's data (backend-gated). */
   target_user_id?: number
@@ -1021,6 +1086,7 @@ export interface FetchItemsParams extends ScrapedItemAlertFilterParams {
   watchlist_id?: number
   status?: string
   reviewed?: boolean
+  is_read?: boolean
   queued_for_briefing?: boolean
   sort?: ScrapedItemSortMode
   include_alert_summary?: boolean

@@ -17,6 +17,7 @@
     "saved": "Saved",
     "reading": "Reading",
     "read": "Read",
+    "unread": "Unread",
     "archived": "Archived"
   },
 
@@ -43,6 +44,7 @@
   },
 
   "reading": {
+    "refreshError": "Could not refresh the article. Reopen it to see the latest reading status.",
     "addUrl": "Add URL",
     "addUrlTitle": "Add to Reading List",
     "addFirst": "Add your first article",

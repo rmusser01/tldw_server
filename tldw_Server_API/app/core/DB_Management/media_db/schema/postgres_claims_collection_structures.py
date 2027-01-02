@@ -112,10 +112,12 @@ def ensure_postgres_collections_tables(
         backend.execute(
             (
                 "CREATE TABLE IF NOT EXISTS content_items ("
-                "id BIGSERIAL PRIMARY KEY, user_id TEXT NOT NULL, origin TEXT NOT NULL, origin_type TEXT, "
+                "id BIGSERIAL PRIMARY KEY, uid TEXT DEFAULT gen_random_uuid()::text NOT NULL, "
+                "user_id TEXT NOT NULL, origin TEXT NOT NULL, origin_type TEXT, "
                 "origin_id BIGINT, url TEXT, canonical_url TEXT, domain TEXT, title TEXT, summary TEXT, notes TEXT, "
                 "content_hash TEXT, word_count INTEGER, published_at TEXT, status TEXT, favorite INTEGER NOT NULL DEFAULT 0, "
                 "metadata_json TEXT, media_id BIGINT, job_id BIGINT, run_id BIGINT, source_id BIGINT, read_at TEXT, "
+                "read_version BIGINT NOT NULL DEFAULT 0, filing_version BIGINT, "
                 "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
             ),
             connection=conn,

@@ -30,18 +30,20 @@ const capture = (clipId: string, workspaceId = "workspace-a"): ResearchWebCaptur
   sourceId: "original-source",
   body: {
     clip_id: clipId,
+    clip_type: "article",
     source_url: "https://article.example/story",
     source_title: "Article",
-    content: { html: "", text: "Accepted article" },
+    content: { full_extract: "Accepted article" },
     workspace: { workspace_id: workspaceId },
     enhancements: {}
-  } as ResearchWebCapture["body"]
+  }
 })
 const pin = {
   clipId: "clip-a",
   requestedUrl: "https://article.example/story",
   capturedAt: "2026-10-08T00:00:00Z",
   contentSha256: "a".repeat(64),
+  refreshOf: null,
   mediaId: 71,
   versionNumber: 9,
   versionUuid: "version-nine"
@@ -120,7 +122,7 @@ it("keeps accepted body, destination and exact pin immutable", async () => {
   const accepted = { ...capture("clip-a"), pin, attached: true }
   await context.saveResearchWebCapture(accepted)
   await expect(context.saveResearchWebCapture({
-    ...capture("clip-a"), body: { ...capture("clip-a").body, content: { html: "", text: "Changed" } }
+    ...capture("clip-a"), body: { ...capture("clip-a").body, content: { full_extract: "Changed" } }
   })).rejects.toThrow(/cannot change/)
   await expect(context.saveResearchWebCapture(capture("clip-a", "workspace-b")))
     .rejects.toThrow(/cannot change/)

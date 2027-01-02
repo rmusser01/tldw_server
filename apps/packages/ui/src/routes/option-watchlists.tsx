@@ -99,6 +99,7 @@ const OptionWatchlists = () => {
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
   const setSelectedWatchlistId = useWatchlistsStore((s) => s.setSelectedWatchlistId)
   const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
+  const setReaderContext = useWatchlistsStore((s) => s.setReaderContext)
   const setItemsSelectedSourceId = useWatchlistsStore((s) => s.setItemsSelectedSourceId)
   const setItemsSelectedItemId = useWatchlistsStore((s) => s.setItemsSelectedItemId)
   const setItemsSmartFilter = useWatchlistsStore((s) => s.setItemsSmartFilter)
@@ -127,26 +128,29 @@ const OptionWatchlists = () => {
     }
 
     const sourceId = parsePositiveIntegerParam(params, ["source_id", "sourceId"])
+    const itemSmartFilter = parseStringParam(params, ["item_smart", "itemSmart"])
+    const itemStatusFilter = parseStringParam(params, ["item_status", "itemStatus"])
+    const itemSearchQuery = parseStringParam(params, ["item_q", "itemQuery", "q"])
+    const itemId = parsePositiveIntegerParam(params, ["item_id", "itemId"])
+    if ([itemId, sourceId, itemSmartFilter, itemStatusFilter, itemSearchQuery].some((value) => value !== undefined)) {
+      setReaderContext({ kind: "source" })
+    }
     if (sourceId !== undefined) {
       setItemsSelectedSourceId(sourceId)
     }
 
-    const itemId = parsePositiveIntegerParam(params, ["item_id", "itemId"])
     if (itemId !== undefined) {
       setItemsSelectedItemId?.(itemId)
     }
 
-    const itemSmartFilter = parseStringParam(params, ["item_smart", "itemSmart"])
     if (itemSmartFilter !== undefined) {
       setItemsSmartFilter(itemSmartFilter)
     }
 
-    const itemStatusFilter = parseStringParam(params, ["item_status", "itemStatus"])
     if (itemStatusFilter !== undefined) {
       setItemsStatusFilter(itemStatusFilter)
     }
 
-    const itemSearchQuery = parseStringParam(params, ["item_q", "itemQuery", "q"])
     if (itemSearchQuery !== undefined) {
       setItemsSearchQuery(itemSearchQuery)
     }
@@ -179,6 +183,7 @@ const OptionWatchlists = () => {
     openOutputPreview,
     openRunDetail,
     setActiveTab,
+    setReaderContext,
     setItemsSearchQuery,
     setItemsSelectedItemId,
     setItemsSelectedSourceId,

@@ -97,6 +97,7 @@ export interface WatchlistsOverviewData {
   }
   items: {
     unread: number
+    reviewRequired?: boolean
   }
   alerts: {
     unread: number
@@ -651,7 +652,7 @@ const tryFetchServerOverviewSummary = async (
     return summary
   } catch (error) {
     const status = (error as { status?: number } | null)?.status
-    if (status === 404 || status === 405 || status === 501) {
+    if (status === 404 || status === 405 || status === 409 || status === 501) {
       return null
     }
     throw error
@@ -688,7 +689,10 @@ export const fetchWatchlistsOverviewData = async (
   ] = await Promise.all([
     fetchAllPages((pageParams) => fetchWatchlistSources({ ...scopedParams, ...pageParams }, signal)),
     fetchAllPages((pageParams) => fetchWatchlistJobs({ ...scopedParams, ...pageParams }, signal)),
-    fetchScrapedItems({ ...scopedParams, reviewed: false, page: 1, size: 1 }, signal),
+    fetchScrapedItems({ ...scopedParams, is_read: false, page: 1, size: 1 }, signal).catch((error) => {
+      if (error?.status === 409) return null
+      throw error
+    }),
     unreadAlertsRequest,
     fetchWatchlistRuns({ ...scopedParams, q: "running", page: 1, size: 1 }, signal),
     fetchWatchlistRuns({ ...scopedParams, q: "pending", page: 1, size: 1 }, signal),
@@ -727,7 +731,7 @@ export const fetchWatchlistsOverviewData = async (
       parseEpochMs(job.next_run_at) == null
   ).length
 
-  const unreadTotal = asFiniteNumber(unreadResult.total, 0)
+  const unreadTotal = asFiniteNumber(unreadResult?.total, 0)
   const unreadAlertsTotal = asFiniteNumber(unreadAlertsResult.total, 0)
   const runningTotal = asFiniteNumber(runningResult.total, 0)
   const pendingTotal = asFiniteNumber(pendingResult.total, 0)
@@ -816,7 +820,8 @@ export const fetchWatchlistsOverviewData = async (
       attention: jobsWithoutSchedule
     },
     items: {
-      unread: unreadTotal
+      unread: unreadTotal,
+      reviewRequired: unreadResult == null
     },
     alerts: {
       unread: unreadAlertsTotal

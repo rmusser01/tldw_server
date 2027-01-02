@@ -6,6 +6,8 @@ import { SettingsTab } from "../SettingsTab"
 import { WATCHLISTS_HELP_DOCS } from "../../shared/help-docs"
 import { setViewport } from "../../__tests__/test-utils/viewport"
 
+const setReadingPreference = vi.fn()
+
 const createLocalStorageMock = (): Storage => {
   const values = new Map<string, string>()
 
@@ -191,12 +193,15 @@ vi.mock("@/store/watchlists", () => ({
         temporary_output_ttl_seconds: 3600
       },
       settingsLoading: false,
+      readingPreference: null,
+      setReadingPreference,
       setSettings: vi.fn(),
       setSettingsLoading: vi.fn()
     })
 }))
 
 vi.mock("@/services/watchlists", () => ({
+  getReadingSync: async () => ({ mode: "unified", version: 1, reader_ready: true }),
   fetchClaimClusters: (...args: any[]) => mocks.fetchClaimClustersMock(...args),
   fetchJobClaimClusters: (...args: any[]) => mocks.fetchJobClaimClustersMock(...args),
   fetchWatchlistJobs: (...args: any[]) => mocks.fetchWatchlistJobsMock(...args),

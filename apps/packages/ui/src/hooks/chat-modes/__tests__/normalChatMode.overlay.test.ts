@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import type { ChatHistory } from "@/store/option"
 import { SystemMessage } from "@/types/messages"
 
 const mocks = vi.hoisted(() => ({
@@ -215,7 +216,7 @@ describe("normalChatMode overlay prompt ordering", () => {
   })
 
   it.each([true, false])("keeps prior history out of server-owned request context only: %s", async serverOwned => {
-    const history = [
+    const history: ChatHistory = [
       { role: "user", content: "Prior question" },
       { role: "assistant", content: "Prior answer" }
     ]

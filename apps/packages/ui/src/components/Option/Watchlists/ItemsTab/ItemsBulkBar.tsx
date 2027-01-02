@@ -1,14 +1,16 @@
 import React from "react"
-import { Button, Checkbox, Progress } from "antd"
+import { Button, Checkbox, Progress, Select } from "antd"
 import { ChevronRight, MessageSquare } from "lucide-react"
 import type { TFunction } from "i18next"
 import { Badge } from "@/components/ui/primitives"
+import type { ReaderAction } from "@/types/watchlists"
+import { readerLabels } from "../shared/ReaderActions"
 
 export interface ItemsBulkProgressState {
   phase: "running" | "complete" | "partial" | "failed"
   processed: number
   total: number
-  failedItemIds: number[]
+  failedItemIds: string[]
 }
 
 export interface ItemsBulkBarProps {
@@ -20,22 +22,23 @@ export interface ItemsBulkBarProps {
   isConstrained: boolean
   reportAction: React.ReactNode
   canReport: boolean
-  selectedUnreviewedCount: number
-  selectedReviewedCount: number
+  batchAction: ReaderAction
+  onBatchAction: (action: ReaderAction) => void
+  readerAvailable: boolean
+  selectedTargetCount: number
   selectedUnqueuedCount: number
-  pageUnreviewedCount: number
-  allFilteredUnreadEstimate: number
+  pageTargetCount: number
+  itemsTotal: number
   batchReviewScope: "selected" | "page" | "allFiltered" | null
   collectingAllFiltered: boolean
   batchReviewProgress: ItemsBulkProgressState | null
   batchProgressPercent: number
-  batchProgressSummary: string
+  batchProgressSummary: string | null
   onToggleSelectPage: (checked: boolean) => void
-  onMarkSelectedReviewed: () => void
-  onMarkSelectedUnread: () => void
+  onApplySelected: () => void
   onQueueSelectedForBriefing: () => void
-  onMarkPageReviewed: () => void
-  onMarkAllFilteredReviewed: () => void
+  onApplyPage: () => void
+  onApplyAllFiltered: () => void
   onChatAboutSelected: () => void
   onRetryFailedBatchReview: () => void
   onDismissBatchProgress: () => void
@@ -51,22 +54,23 @@ export const ItemsBulkBar: React.FC<ItemsBulkBarProps> = ({
   isConstrained,
   reportAction,
   canReport,
-  selectedUnreviewedCount,
-  selectedReviewedCount,
+  batchAction,
+  onBatchAction,
+  readerAvailable,
+  selectedTargetCount,
   selectedUnqueuedCount,
-  pageUnreviewedCount,
-  allFilteredUnreadEstimate,
+  pageTargetCount,
+  itemsTotal,
   batchReviewScope,
   collectingAllFiltered,
   batchReviewProgress,
   batchProgressPercent,
   batchProgressSummary,
   onToggleSelectPage,
-  onMarkSelectedReviewed,
-  onMarkSelectedUnread,
+  onApplySelected,
   onQueueSelectedForBriefing,
-  onMarkPageReviewed,
-  onMarkAllFilteredReviewed,
+  onApplyPage,
+  onApplyAllFiltered,
   onChatAboutSelected,
   onRetryFailedBatchReview,
   onDismissBatchProgress,
@@ -132,25 +136,25 @@ export const ItemsBulkBar: React.FC<ItemsBulkBarProps> = ({
           </p>
         )}
         <div className="flex flex-wrap items-center gap-1.5">
+          <Select<ReaderAction>
+            aria-label={t("watchlists:reader.batchAction", "Batch action")}
+            size="small"
+            className="min-w-44"
+            value={batchAction}
+            disabled={!readerAvailable || batchReviewScope !== null || collectingAllFiltered}
+            onChange={onBatchAction}
+            options={Object.entries(readerLabels(t)).map(([value, label]) => ({ value, label }))}
+            data-testid="watchlists-items-batch-action"
+          />
           <Button
             size="small"
-            onClick={onMarkSelectedReviewed}
-            disabled={selectedUnreviewedCount === 0 || batchReviewScope !== null || collectingAllFiltered}
+            onClick={onApplySelected}
+            disabled={!selectedTargetCount || batchReviewScope !== null || collectingAllFiltered}
             loading={batchReviewScope === "selected"}
             data-testid="watchlists-items-mark-selected"
           >
-            {t("watchlists:items.batch.markSelected", "Mark selected as reviewed")}
+            {t("watchlists:reader.selected", "Apply to selection")}
           </Button>
-
-          <Button
-            size="small"
-            onClick={onMarkSelectedUnread}
-            disabled={selectedReviewedCount === 0 || batchReviewScope !== null || collectingAllFiltered}
-            data-testid="watchlists-items-mark-selected-unread"
-          >
-            {t("watchlists:items.batch.markSelectedUnread", "Mark selected unread")}
-          </Button>
-
           <Button
             size="small"
             onClick={onQueueSelectedForBriefing}
@@ -164,29 +168,22 @@ export const ItemsBulkBar: React.FC<ItemsBulkBarProps> = ({
         <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-1.5">
           <Button
             size="small"
-            onClick={onMarkPageReviewed}
-            disabled={pageUnreviewedCount === 0 || batchReviewScope !== null || collectingAllFiltered}
+            onClick={onApplyPage}
+            disabled={!pageTargetCount || batchReviewScope !== null || collectingAllFiltered}
             loading={batchReviewScope === "page"}
             data-testid="watchlists-items-mark-page"
           >
-            {t("watchlists:items.batch.markPage", "Mark page as reviewed")}
+            {t("watchlists:reader.page", "Apply to page")}
           </Button>
-
           <Button
             size="small"
-            type="text"
-            onClick={onMarkAllFilteredReviewed}
-            disabled={
-              (allFilteredUnreadEstimate === 0 && pageUnreviewedCount === 0) ||
-              batchReviewScope !== null ||
-              collectingAllFiltered
-            }
+            onClick={onApplyAllFiltered}
+            disabled={!readerAvailable || batchReviewScope !== null || collectingAllFiltered || !itemsTotal}
             loading={batchReviewScope === "allFiltered" || collectingAllFiltered}
             data-testid="watchlists-items-mark-all-filtered"
           >
-            {t("watchlists:items.batch.markAllFiltered", "Mark all filtered updates")}
+            {t("watchlists:reader.all", "Apply to all filtered")}
           </Button>
-
           <Button
             size="small"
             type="text"
@@ -208,8 +205,8 @@ export const ItemsBulkBar: React.FC<ItemsBulkBarProps> = ({
           data-testid="watchlists-items-batch-collecting-all-filtered"
         >
           {t(
-            "watchlists:items.batch.collectingAllFiltered",
-            "Collecting unread items that match current filters..."
+          "watchlists:reader.collecting",
+          "Collecting updates that match the current filters..."
           )}
         </p>
       )}
@@ -273,12 +270,12 @@ export const ItemsBulkBar: React.FC<ItemsBulkBarProps> = ({
         data-testid="watchlists-items-batch-scope-summary"
       >
         {t(
-          "watchlists:items.batch.scopeSummary",
-          "Selected: {{selected}} unread • This page: {{page}} unread • All filtered: {{allFiltered}} unread.",
+          "watchlists:reader.scopeSummary",
+          "Selected targets {{selected}} · Page targets {{page}} · Filtered updates {{allFiltered}}",
           {
-            selected: selectedUnreviewedCount,
-            page: pageUnreviewedCount,
-            allFiltered: allFilteredUnreadEstimate
+            selected: selectedTargetCount,
+            page: pageTargetCount,
+            allFiltered: itemsTotal
           }
         )}
       </p>

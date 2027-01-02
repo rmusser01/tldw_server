@@ -265,7 +265,7 @@ describe("Horizon 3.6 Zone 3 Agent Controls & Hyphenated Slash Grammar", () => {
           handleImageUpload: vi.fn(),
           imageBackendDefaultTrimmed: "",
           imageBackendLabel: "",
-          setOpenModelSettings: vi.fn(),
+          onNewChat: vi.fn(),
           currentMessage,
           onSteer,
           onToggleDispatchHold,

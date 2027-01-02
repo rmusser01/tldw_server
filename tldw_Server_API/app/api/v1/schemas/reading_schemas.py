@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, HttpUrl, field_validator, model_validator, validator
 
 from tldw_Server_API.app.api.v1.schemas._compat import Field
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+from tldw_Server_API.app.api.v1.schemas.smart_folders import FilingAttribution
+from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import ReadResult
 from tldw_Server_API.app.core.Utils.reading_saved_search import (
     _normalize_nonempty_string,
     _normalize_saved_search_query,
@@ -33,10 +36,12 @@ def _default_offset_pagination_aliases(response):
 
 
 class ReadingSaveRequest(BaseModel):
+    selection_id: UUID | None = None
+    operation_id: UUID | None = None
     url: HttpUrl = Field(example="https://example.com/article")
     title: str | None = Field(default=None, example="Example Article")
     tags: list[str] = Field(default_factory=list, example=["ai", "reading"])
-    status: str | None = Field(default="saved", description="saved|reading|read|archived", example="saved")
+    status: str | None = Field(default="saved", description="saved|reading|read|unread|archived", example="saved")
     archive_mode: Literal["use_default", "always", "never"] = Field(
         default="use_default",
         description="Archive policy override for this save request.",
@@ -57,6 +62,11 @@ class ReadingSaveRequest(BaseModel):
 
 
 class ReadingItem(BaseModel):
+    uid: UUID | None = None
+    is_read: bool = False
+    read_version: int = 0
+    automatic_filings: list[FilingAttribution] = Field(default_factory=list)
+    read_result: ReadResult | None = None
     id: int
     media_id: int | None = Field(default=None, example=42)
     media_uuid: str | None = None
@@ -508,9 +518,14 @@ class ReadingTTSRequest(BaseModel):
 
 
 class ReadingUpdateRequest(BaseModel):
+    is_read: bool | None = None
+    uid: UUID | None = None
+    read_version: int | None = Field(default=None, ge=0)
+    selection_id: UUID | None = None
+    operation_id: UUID | None = None
     status: str | None = Field(
         default=None,
-        description="saved|reading|read|archived",
+        description="saved|reading|read|unread|archived",
         example="read",
     )
     favorite: bool | None = None
