@@ -921,6 +921,15 @@ Notes:
   - `CLAIMS_JOBS_MAX_RETRIES_REVIEW_METRICS`: Shared Jobs execution retry budget (default `3`, valid range `0..100`). Independent of the producer's three transient-only admission attempts.
   - The producer uses `CLAIMS_JOBS_QUEUE` (default `default`) and does not require a local worker: `CLAIMS_JOBS_WORKER_ENABLED` only controls local worker startup. Deploy a Claims worker on the same Jobs database and queue before cutover. See [Claims monitoring rollout](https://github.com/rmusser01/tldw_server/blob/dev/Docs/Product/Claims_Module/Claims_Monitoring_Implementation.md#review-metrics-aggregation).
   - Email delivery uses `EMAIL_PROVIDER` (default `mock`) and SMTP settings when enabled.
+- Claims falsification and verification (FVA) defaults (`[Claims]` section overrides):
+  - `FVA_ENABLED`: Enable FVA counterevidence verification by default (`true|false`, default `true`).
+  - `FVA_CONFIDENCE_THRESHOLD`: Minimum initial verification confidence before triggering falsification (default `0.7`).
+  - `FVA_CONTESTED_THRESHOLD`: Contestation score threshold above which a claim is marked contested (default `0.4`).
+  - `FVA_MAX_CONCURRENT`: Maximum concurrent claim falsifications per batch (minimum `1`, default `5`).
+  - `FVA_TIMEOUT_SECONDS`: Per-claim falsification timeout in seconds (default `30.0`).
+  - `FVA_MAX_BUDGET_RATIO`: Maximum fraction of verification job budget allocated to FVA counterevidence (default `0.3`).
+  - `FVA_MIN_CONFIDENCE_FOR_SKIP`: Minimum verification confidence above which FVA falsification can be skipped (default `0.9`).
+  - `FVA_FORCE_CLAIM_TYPES`: Comma-separated claim types that always trigger falsification (default empty; set to an empty value to clear config defaults).
 
 ## Watchlists Module
 - `WATCHLIST_OUTPUT_DEFAULT_TTL_SECONDS`: Default retention (seconds) applied to persisted outputs. `0` keeps outputs indefinitely. Defaults to `0`.

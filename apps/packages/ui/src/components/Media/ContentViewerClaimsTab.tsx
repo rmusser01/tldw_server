@@ -226,8 +226,13 @@ export const ContentViewerClaimsTab: React.FC<ContentViewerClaimsTabProps> = ({
         (Array.isArray(res?.results) ? res.results[0] : null) ||
         (Array.isArray(res?.verifications) ? res.verifications[0] : null) ||
         res
+      if (firstResult?.error === 'verification_failed') {
+        message.error(t('review:claims.verifyFailed', 'Claim verification failed.'))
+        return
+      }
       const verdict = String(
-        firstResult?.status ||
+        firstResult?.final_status ||
+          firstResult?.status ||
           firstResult?.verdict ||
           firstResult?.verification_status ||
           'checked'
