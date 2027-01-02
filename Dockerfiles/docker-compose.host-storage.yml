@@ -4,6 +4,10 @@
 # want Docker-managed data to live under ../docker-data instead of named volumes.
 # It intentionally preserves the same service names and mount targets so the
 # runtime behavior stays aligned with the default quickstart.
+# On Linux, create the API's three folders for its user (uid 10001) before the first start, or Docker creates them as
+# root and the API cannot write to them:
+#   mkdir -p docker-data/app docker-data/user_data docker-data/models
+#   sudo chown 10001:10001 docker-data/app docker-data/user_data docker-data/models
 # WARNING: Default credentials in this file are for local development only.
 # Override SINGLE_USER_API_KEY, POSTGRES_PASSWORD, and configure Redis
 # authentication (requirepass or ACLs) before using this compose stack anywhere
@@ -31,6 +35,7 @@ services:
     volumes:
       - ../docker-data/app:/app/Databases
       - ../docker-data/user_data:/app/Databases/user_databases
+      - ../docker-data/models:/app/models  # downloaded models
     depends_on:
       redis:
         condition: service_healthy

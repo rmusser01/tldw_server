@@ -98,6 +98,18 @@ jobs:
             --entrypoint python "$image_id" -I -c \
             "import mcp_unified; import tldw_profile_core"
 
+      - name: Check that the API's user can write to fresh volumes
+        if: matrix.name == 'app'
+        env:
+          IMAGE_REF: tldw-container-check:${{ matrix.name }}
+        run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --mount type=volume,target=/app/Databases \
+            --mount type=volume,target=/app/Databases/user_databases \
+            --mount type=volume,target=/app/models \
+            --entrypoint mkdir "$IMAGE_REF" \
+            /app/Databases/probe /app/Databases/user_databases/1 /app/models/embedding_models_data
+
       - name: Smoke embedding worker commands
         if: matrix.name == 'worker'
         timeout-minutes: 5

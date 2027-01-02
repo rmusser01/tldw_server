@@ -61,7 +61,7 @@ make show-api-key
 
 ### Data storage
 
-By default, application data lives in Docker named volumes (`app-data`, `redis_data`). No nested named volume is mounted under `/app/Databases/user_databases`. `docker compose down` preserves named volumes; `docker compose down -v` deletes them.
+By default, application data lives in Docker named volumes (`app-data`, `redis_data`, and `models-data` for downloaded models). No nested named volume is mounted under `/app/Databases/user_databases`. `docker compose down` preserves named volumes; `docker compose down -v` deletes them.
 
 For host-visible storage instead, see the `docker-compose.host-storage.yml` variant in the Docker Single-User guide.
 

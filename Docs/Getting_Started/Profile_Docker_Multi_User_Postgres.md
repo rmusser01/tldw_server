@@ -60,6 +60,7 @@ Default persistence uses Docker named volumes:
 - `app-data` backs `/app/Databases`, including per-user databases, uploads, first-run markers, and vector stores.
 - `postgres_data` backs the bundled Postgres database.
 - `redis_data` backs the bundled Redis container.
+- `models-data` backs `/app/models`, where local embedding models, FlashRank and Whisper are downloaded.
 - No nested named volume is mounted under /app/Databases/user_databases.
 
 `docker compose down` keeps named volumes. `docker compose down -v` deletes the named volumes and removes persisted data.

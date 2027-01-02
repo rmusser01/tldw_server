@@ -52,6 +52,7 @@ Default persistence uses Docker named volumes:
 
 - `app-data` backs `/app/Databases`, including the default SQLite AuthNZ DB, per-user databases, uploads, first-run markers, and vector stores.
 - `redis_data` backs the bundled Redis container.
+- `models-data` backs `/app/models`, where local embedding models, FlashRank and Whisper are downloaded.
 - No nested named volume is mounted under /app/Databases/user_databases.
 
 `docker compose down` keeps named volumes. `docker compose down -v` deletes them and removes persisted databases, user files, and vector stores.

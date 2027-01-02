@@ -237,7 +237,7 @@ pip install "numpy<2"
 
 **Fix:**
 1. Ensure the `Databases/` directory is writable: `chmod -R 755 Databases/`
-2. In Docker, check volume mount ownership. Add `user: "1000:1000"` in the compose file passed with `-f` for your stack, such as `Dockerfiles/docker-compose.yml`, or in your own root-level `docker-compose.yml` if you maintain one.
+2. In Docker, the API runs as uid 10001 and must own the folders mounted under `/app/Databases`. Rebuild the image, then see "Permission denied under `/app/Databases/user_databases`" in `Dockerfiles/README.md`. For bind mounts on Linux, run `sudo chown -R 10001:10001` on the API's host folders.
 
 ### 20. Docker build fails on chromadb
 

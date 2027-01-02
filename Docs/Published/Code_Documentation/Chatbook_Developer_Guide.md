@@ -1120,10 +1120,11 @@ Override `USER_DB_BASE_DIR` via environment variable or `Config_Files/config.txt
 volumes:
   - app-data:/app/Databases
   - chroma-data:/app/Databases/user_databases
+  - models-data:/app/models
 ```
 
-Volume setup is environment-specific (dev vs prod). `Dockerfiles/Dockerfile.prod` copies `Databases/` into
-`/app/Databases`, while `Dockerfiles/Dockerfile.worker` runs `mkdir -p /app/Databases`. See
+Volume setup is environment-specific (dev vs prod). `Dockerfiles/Dockerfile.prod` creates these folders for the API's
+user (uid 10001), while `Dockerfiles/Dockerfile.worker` runs `mkdir -p /app/Databases`. See
 `Dockerfiles/docker-compose.yml` and `Dockerfiles/docker-compose.embeddings.yml` for the current volume mappings.
 
 ### Backup Strategy
