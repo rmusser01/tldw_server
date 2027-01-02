@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -14,7 +15,10 @@ from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._commo
     is_unique_violation,
     json_or_none,
 )
-from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.lineage import inherited_family
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.lineage import (
+    history_families,
+    inherited_family,
+)
 from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.signatures import SignaturesRepository
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
@@ -32,8 +36,26 @@ _INSERT_VERSION_SQL = """
 _SELECT_LIVE_PROMPT_SQL = "SELECT * FROM prompt_studio_prompts WHERE id = ? AND deleted = FALSE LIMIT 1"
 
 
-class _SourceVersionChanged(ConflictError):
-    """The immutable source being improved is no longer the latest live version."""
+class _VersionConflict(ConflictError):
+    """The requested source or target cannot be used for this version change."""
+
+
+@dataclass(frozen=True)
+class _History:
+    """One project and its verified family IDs. Only placeholder count varies in SQL."""
+
+    project_id: int
+    families: tuple[str, ...]
+    family: str = ""
+
+    @property
+    def where(self) -> str:
+        slots = ", ".join("?" for _ in self.families)
+        return f"project_id = ? AND lineage_error IS NULL AND family_uuid IN ({slots})"
+
+    @property
+    def params(self) -> tuple[Any, ...]:
+        return (self.project_id, *self.families)
 
 
 class PromptVersionsRepository:
@@ -110,48 +132,127 @@ class PromptVersionsRepository:
             return self._load_live_prompt(conn, prompt_id)
 
     def _load_live_prompt(
-        self, conn: Any, prompt_id: int, *, expected_version: int | None = None,
+        self,
+        conn: Any,
+        prompt_id: int,
+        *,
+        expected_version: int | None = None,
     ) -> dict[str, Any]:
         db = self.session
-        if expected_version is None:
-            cursor = db._cursor_exec(conn, _SELECT_LIVE_PROMPT_SQL, (prompt_id,))
-        else:
-            query = """
-                SELECT p.* FROM prompt_studio_prompts p
-                WHERE p.id = ? AND p.version_number = ? AND p.deleted = FALSE
-                  AND NOT EXISTS (
-                    SELECT 1 FROM prompt_studio_prompts v
-                    WHERE v.project_id = p.project_id AND v.name = p.name AND v.version_number > p.version_number
-                  )
-            """
-            if db.backend_type == BackendType.POSTGRESQL:
-                query += " FOR SHARE OF p"
-            cursor = db._cursor_exec(conn, query, (prompt_id, expected_version))
+        cursor = db._cursor_exec(conn, _SELECT_LIVE_PROMPT_SQL, (prompt_id,))
         row = cursor.fetchone()
-        if not row:
-            if expected_version is not None:
-                raise _SourceVersionChanged("The source prompt changed. Reopen the latest version and reapply your changes.")
-            raise InputError(f"Prompt {prompt_id} not found or already deleted")  # noqa: TRY003
-        return db._row_to_dict(cursor, row) or {}
+        current: dict[str, Any] | None = db._row_to_dict(cursor, row) if row else None
+        if expected_version is not None and (not current or current["version_number"] != expected_version):
+            raise _VersionConflict("The source prompt changed. Reopen the latest version and reapply your changes.")
+        if not current:
+            raise InputError(f"Prompt {prompt_id} not found or already deleted")
+        return current
 
-    def _next_history_version(self, conn: Any, project_id: int, name: str) -> int:
-        """Allocate the next number when explicitly deriving from a historical version."""
+    def _lock_history(self, conn: Any, current: dict[str, Any]) -> _History:
+        """Serialize allocation before reading the latest number, even across renames."""
         db = self.session
+        project_id = current["project_id"]
         if db.backend_type == BackendType.POSTGRESQL:
-            # Serialize competing allocations, including conversions from different parents.
             db._cursor_exec(
                 conn, "SELECT id FROM prompt_studio_projects WHERE id = ? FOR NO KEY UPDATE", (project_id,)
-            )
-        cursor = db._cursor_exec(
-            conn,
-            "SELECT COALESCE(MAX(version_number), 0) FROM prompt_studio_prompts WHERE project_id = ? AND name = ?",
-            (project_id, name),
-        )
-        return int(cursor.fetchone()[0]) + 1
+            ).fetchone()
+        family = inherited_family(db, conn, project_id, current["id"])
+        return _History(project_id, history_families(db, conn, project_id, family), family)
 
-    def _insert(self, conn: Any, *, source: dict[str, Any], version: int, fields: dict[str, Any],
-                few_shot_examples: Any, modules_config: Any, parent_id: int, change_description: str,
-                client_id: str, name: str | None = None) -> dict[str, Any]:
+    def _next_history_version(self, conn: Any, scope: _History) -> int:
+        """Keep deleted versions reserved, as required by the storage uniqueness constraint."""
+        row = self.session._cursor_exec(
+            conn,
+            f"SELECT MAX(version_number) FROM prompt_studio_prompts WHERE {scope.where}",  # nosec B608 # Fixed predicate and bound UUIDs.
+            scope.params,
+        ).fetchone()
+        return int(row[0]) + 1
+
+    def _next_named_branch_version(self, conn: Any, project_id: int, target_name: str) -> int:
+        """Allocate a fresh version number for an explicit named side branch."""
+        row = self.session._cursor_exec(
+            conn,
+            "SELECT MAX(version_number) FROM prompt_studio_prompts WHERE project_id = ? AND name = ?",
+            (project_id, target_name),
+        ).fetchone()
+        return int(row[0]) + 1 if row and row[0] is not None else 1
+
+    def _next_branch_version(self, conn: Any, scope: _History, current: dict[str, Any]) -> int:
+        """Allocate on current's linear branch without colliding with named side-branch variants."""
+        rows = self.session._cursor_exec(
+            conn,
+            f"SELECT id, parent_version_id, version_number FROM prompt_studio_prompts WHERE {scope.where}",  # nosec B608 # Fixed predicate and bound UUIDs.
+            scope.params,
+        ).fetchall()
+        by_id: dict[int, tuple[int | None, int]] = {}
+        children: dict[int, list[int]] = {}
+        roots: list[int] = []
+        for row in rows:
+            pid = int(row[0])
+            parent_id = int(row[1]) if row[1] is not None else None
+            ver = int(row[2])
+            by_id[pid] = (parent_id, ver)
+            if parent_id is None:
+                roots.append(pid)
+            else:
+                children.setdefault(parent_id, []).append(pid)
+        orphans = [
+            pid for pid, (parent_id, ver) in by_id.items() if parent_id is not None and parent_id not in by_id and ver > 1
+        ]
+        cur_id = int(current["id"])
+        branch_root = cur_id
+        visited: set[int] = set()
+        on_root_branch = False
+        while branch_root not in visited:
+            visited.add(branch_root)
+            entry = by_id.get(branch_root)
+            if entry is None:
+                on_root_branch = True
+                break
+            parent_id, ver = entry
+            if parent_id is None:
+                on_root_branch = True
+                break
+            if ver <= 1:
+                break
+            if parent_id not in by_id:
+                on_root_branch = True
+                break
+            branch_root = parent_id
+        stack = [*roots, *orphans] if on_root_branch else [branch_root]
+        if branch_root not in stack:
+            stack.append(branch_root)
+        seen: set[int] = set()
+        max_ver = int(current["version_number"])
+        while stack:
+            node = stack.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            entry = by_id.get(node)
+            if entry is not None:
+                max_ver = max(max_ver, entry[1])
+            for child_id in children.get(node, ()):
+                child_entry = by_id.get(child_id)
+                if child_entry is not None and child_entry[1] > 1:
+                    stack.append(child_id)
+        return max_ver + 1
+
+    def _insert(
+        self,
+        conn: Any,
+        *,
+        source: dict[str, Any],
+        version: int,
+        fields: dict[str, Any],
+        few_shot_examples: Any,
+        modules_config: Any,
+        parent: dict[str, Any],
+        family_uuid: str,
+        change_description: str,
+        client_id: str,
+        name: str | None = None,
+    ) -> dict[str, Any]:
         db = self.session
         cursor = db._cursor_exec(
             conn,
@@ -169,10 +270,10 @@ class PromptVersionsRepository:
                 json_or_none(fields["prompt_definition"]),
                 json_or_none(few_shot_examples),
                 json_or_none(modules_config),
-                parent_id,
+                parent["id"],
                 change_description,
                 client_id,
-                inherited_family(db, conn, source["project_id"], parent_id),
+                family_uuid,
             ),
         )
         return db._row_to_dict(cursor, cursor.fetchone()) or {}
@@ -180,7 +281,7 @@ class PromptVersionsRepository:
     def _run(self, fn: Any, failure: str) -> dict[str, Any]:
         try:
             return run_with_contention_retry(fn)
-        except _SourceVersionChanged:
+        except _VersionConflict:
             raise
         except (*DB_ERRORS, ConflictError) as exc:
             if is_unique_violation(exc):
@@ -214,13 +315,26 @@ class PromptVersionsRepository:
         def _create() -> dict[str, Any]:
             with db._write_lock, db.transaction() as conn:
                 current = self._load_live_prompt(conn, prompt_id, expected_version=expected_version)
+                scope = self._lock_history(conn, current)
+                # Experimental / historical named side branches keep the parent's family_uuid
+                # for lineage without advancing the authored prompt's linear version counter.
+                if allow_historical_parent and name is not None and name != current["name"]:
+                    version = self._next_named_branch_version(conn, current["project_id"], name)
+                else:
+                    version = self._next_branch_version(conn, scope, current)
+                # The lower-level API permits explicit named branches from older
+                # versions. Interactive edits and improvements supply a revision.
+                branch = expected_version is None and name is not None and name != current["name"]
+                if not allow_historical_parent and not branch and version != current["version_number"] + 1:
+                    raise _VersionConflict(
+                        "Prompt version already exists. Reopen the latest version and reapply your changes."
+                    )
                 if frozen_signature is not None:
                     # The measured version must keep rendering the admitted contract
                     # even if the shared source signature changes during the run.
-                    if (
-                        frozen_signature.get("project_id") != current["project_id"]
-                        or frozen_signature.get("id") != current.get("signature_id")
-                    ):
+                    if frozen_signature.get("project_id") != current["project_id"] or frozen_signature.get(
+                        "id"
+                    ) != current.get("signature_id"):
                         raise InputError("The frozen signature does not belong to this prompt.")
                     signature = SignaturesRepository(db).create(
                         current["project_id"],
@@ -239,10 +353,6 @@ class PromptVersionsRepository:
                     user_prompt=user_prompt,
                     current_prompt=current,
                 )
-                version = (
-                    self._next_history_version(conn, current["project_id"], name or current["name"])
-                    if allow_historical_parent else int(current["version_number"]) + 1
-                )
                 return self._insert(
                     conn,
                     source=current,
@@ -253,7 +363,8 @@ class PromptVersionsRepository:
                         few_shot_examples if few_shot_examples is not None else current.get("few_shot_examples")
                     ),
                     modules_config=modules_config if modules_config is not None else current.get("modules_config"),
-                    parent_id=prompt_id,
+                    parent=current,
+                    family_uuid=scope.family,
                     change_description=change_description,
                     client_id=client_id or db.client_id,
                 )
@@ -280,20 +391,20 @@ class PromptVersionsRepository:
         def _revert() -> dict[str, Any]:
             with db._write_lock, db.transaction() as conn:
                 current = self._load_live_prompt(conn, prompt_id)
-                key = (current["project_id"], current["name"])
+                scope = self._lock_history(conn, current)
                 cursor = db._cursor_exec(
                     conn,
-                    "SELECT * FROM prompt_studio_prompts"
-                    " WHERE project_id = ? AND name = ? AND version_number = ? AND deleted = FALSE LIMIT 1",
-                    (*key, target_version),
+                    f"SELECT * FROM prompt_studio_prompts WHERE {scope.where} "  # nosec B608 # Fixed predicate and bound UUIDs.
+                    "AND version_number = ? AND deleted = FALSE LIMIT 2",
+                    (*scope.params, target_version),
                 )
-                target_row = cursor.fetchone()
-                if not target_row:
-                    raise InputError(  # noqa: TRY003
-                        f"Version {target_version} not found for prompt {current.get('name')}"
-                    )
-                target = db._row_to_dict(cursor, target_row) or {}
-                version = self._next_history_version(conn, *key)
+                rows = cursor.fetchall()
+                if not rows:
+                    raise InputError(f"Version {target_version} not found for prompt {current.get('name')}")
+                if len(rows) != 1:
+                    raise _VersionConflict("Multiple prompt versions have this number. Select a unique version.")
+                target = db._row_to_dict(cursor, rows[0]) or {}
+                version = self._next_history_version(conn, scope)
                 fields = prepare_prompt_record_fields(
                     prompt_format=target.get("prompt_format"),
                     prompt_schema_version=target.get("prompt_schema_version"),
@@ -308,7 +419,8 @@ class PromptVersionsRepository:
                     fields=fields,
                     few_shot_examples=target.get("few_shot_examples"),
                     modules_config=target.get("modules_config"),
-                    parent_id=prompt_id,
+                    parent=current,
+                    family_uuid=scope.family,
                     change_description=f"Reverted to version {target_version}",
                     client_id=client_id or db.client_id,
                 )
@@ -327,23 +439,46 @@ class PromptVersionsRepository:
         )
         return prompt
 
-    def list(self, project_id: int, prompt_name: str, *, include_deleted: bool = False) -> list[dict[str, Any]]:
+    def list(
+        self,
+        project_id: int,
+        prompt_name: str | None = None,
+        *,
+        prompt_id: int | None = None,
+        include_deleted: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Anchor public history to the requested row. Retain unambiguous name lookups for older callers."""
         db = self.session
-        query = """
-            SELECT id, uuid, version_number, name, change_description,
-                   created_at, parent_version_id, prompt_format,
-                   prompt_schema_version, prompt_definition,
-                   system_prompt, user_prompt
-            FROM prompt_studio_prompts
-            WHERE project_id = ? AND name = ?
-        """
-        if not include_deleted:
-            query += " AND deleted = FALSE"
-        query += " ORDER BY version_number DESC"
         try:
-            cursor = db._execute(query, (project_id, prompt_name))
+            conn = db._active_write_connection or db.get_connection()
+            lookup = "SELECT DISTINCT family_uuid, lineage_error FROM prompt_studio_prompts WHERE project_id = ?"
+            if prompt_id is not None:
+                lookup += " AND id = ?"
+            elif prompt_name is not None:
+                lookup += " AND name = ?"
+            else:
+                raise InputError("A prompt ID or name is required.")
+            if not include_deleted:
+                lookup += " AND deleted = FALSE"
+            anchors = db._cursor_exec(
+                conn, lookup, (project_id, prompt_id if prompt_id is not None else prompt_name)
+            ).fetchall()
+            if not anchors:
+                return []
+            if any(not row[0] or row[1] for row in anchors):
+                raise InputError("Prompt has no verified family.")
+            scope = _History(project_id, history_families(db, conn, project_id, anchors[0][0]))
+            if not {row[0] for row in anchors}.issubset(scope.families):
+                raise ConflictError("Prompt name matches multiple families. Use a prompt ID.")
+            query = (
+                "SELECT id, uuid, version_number, name, change_description, created_at, parent_version_id, "  # nosec B608 # Fixed predicate and bound UUIDs.
+                "prompt_format, prompt_schema_version, prompt_definition, system_prompt, user_prompt "
+                f"FROM prompt_studio_prompts WHERE {scope.where}"
+            )
+            if not include_deleted:
+                query += " AND deleted = FALSE"
+            query += " ORDER BY version_number DESC, id DESC"
+            cursor = db._cursor_exec(conn, query, scope.params)
             return [db._row_to_dict(cursor, row) for row in cursor.fetchall() if row]
         except DB_ERRORS as exc:
-            raise DatabaseError(  # noqa: TRY003
-                f"Failed to list versions for prompt '{prompt_name}' in project {project_id}: {exc}"
-            ) from exc
+            raise DatabaseError(f"Failed to list prompt versions in project {project_id}") from exc
