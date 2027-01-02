@@ -47,19 +47,31 @@ _ALLOWED_SOURCES = {"env", "config", "yaml", "default"}
 _REDACTED_VALUE = "<redacted>"
 _TOKEN_BUDGET = re.compile(r"(?<![a-z0-9])max_tokens$", re.IGNORECASE)
 _URI_USERINFO = re.compile(r"(?:^|:)//[^/?#]*@")
-_CONNECTION_OPTION = re.compile(r"(?:^|[?&#;\s])([\w.-]+)\s*=")
+_CONNECTION_OPTION = re.compile(r"(?:^|[?&#;,\s])([\w.-]+)\s*=")
 _PRIVATE_OPTIONS = {
     "auth",
     "authorization",
     "credential",
+    "credentials",
     "key",
+    "pass",
+    "passphrase",
     "passwd",
+    "pw",
     "pwd",
     "sig",
     "signature",
     "user",
     "username",
 }
+_PRIVATE_OPTION_SUFFIXES = (
+    "-signature",
+    "_signature",
+    "-credential",
+    "_credential",
+    "-credentials",
+    "_credentials",
+)
 
 
 def _is_sensitive(path: str) -> bool:
@@ -77,7 +89,7 @@ def _contains_credentials(value: Any) -> bool:
         return True
     for match in _CONNECTION_OPTION.finditer(decoded):
         name = match.group(1).lower()
-        if _is_sensitive(name) or name in _PRIVATE_OPTIONS or name.endswith(("-signature", "-credential")):
+        if _is_sensitive(name) or name in _PRIVATE_OPTIONS or name.endswith(_PRIVATE_OPTION_SUFFIXES):
             return True
     return False
 

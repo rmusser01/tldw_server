@@ -8,6 +8,7 @@
 #
 from __future__ import annotations
 
+import errno
 import os
 import threading
 import time
@@ -34,6 +35,23 @@ try:  # pragma: no cover - import guard
     import redis as _redis_mod  # type: ignore
 except ImportError:  # pragma: no cover
     _redis_mod = None  # type: ignore[assignment]
+
+
+_PERMANENT_OPEN_ERRNOS = frozenset(
+    code
+    for code in (
+        getattr(errno, "EACCES", None),
+        getattr(errno, "EPERM", None),
+        getattr(errno, "EROFS", None),
+        getattr(errno, "ENOENT", None),
+        getattr(errno, "ENOTDIR", None),
+        getattr(errno, "EISDIR", None),
+        getattr(errno, "ENAMETOOLONG", None),
+        getattr(errno, "ELOOP", None),
+        getattr(errno, "EINVAL", None),
+    )
+    if code is not None
+)
 
 
 class LockAcquisitionError(RuntimeError):
@@ -114,13 +132,21 @@ class FileLock:
 
         while True:
             attempt += 1
-            fd: Optional[int] = None
             try:
                 fd = os.open(
                     str(self.path),
                     os.O_CREAT | os.O_RDWR,
                     0o644,
                 )
+            except OSError as exc:
+                if isinstance(exc, PermissionError) or exc.errno in _PERMANENT_OPEN_ERRNOS:
+                    raise
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+                continue
+
+            try:
                 _acquire_platform_file_lock(fd)
                 self._fd = fd
                 logger.debug("FileLock acquired: {}", self.path)
@@ -128,8 +154,7 @@ class FileLock:
             except OSError:
                 # Could not lock — close fd and retry.
                 try:
-                    if fd is not None:
-                        os.close(fd)
+                    os.close(fd)
                 except OSError:
                     pass
 
