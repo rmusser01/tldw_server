@@ -55,6 +55,9 @@ from tldw_Server_API.app.services.admin_data_subject_requests_service import (
     execute_dsr_erasure as svc_execute_dsr_erasure,
 )
 from tldw_Server_API.app.services.admin_data_subject_requests_service import (
+    lacks_job_erasure,
+)
+from tldw_Server_API.app.services.admin_data_subject_requests_service import (
     list_data_subject_requests as svc_list_data_subject_requests,
 )
 from tldw_Server_API.app.services.admin_data_subject_requests_service import (
@@ -801,6 +804,11 @@ async def execute_data_subject_request(
         selected_categories = record.get("selected_categories", [])
         if not selected_categories:
             raise HTTPException(status_code=400, detail="no_categories_selected")
+        if lacks_job_erasure(selected_categories):
+            raise HTTPException(
+                status_code=409,
+                detail="This request was recorded before background jobs could be erased. Record a new request.",
+            )
 
         result = await svc_execute_dsr_erasure(
             request_id=request_id,

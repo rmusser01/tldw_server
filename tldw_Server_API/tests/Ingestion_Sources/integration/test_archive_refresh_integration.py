@@ -1123,6 +1123,29 @@ async def test_failed_archive_job_retries_file_cleanup_without_losing_its_receip
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("acknowledged", [True, False])
+async def test_upload_whose_job_was_erased_is_released(archive_source, monkeypatch, tmp_path, acknowledged):
+    """Data-subject erasure cancels the job, also when the server stopped before noting that it was queued."""
+    from tldw_Server_API.app.core.DB_Management.jobs_subject_erasure import erase_subject_jobs
+    from tldw_Server_API.app.core.Ingestion_Sources import jobs, service
+    from tldw_Server_API.app.services import ingestion_sources_worker as worker
+
+    pool, queue, sid = archive_source
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    job = queue.get_job((await _upload_note(sid, "Erased"))["job_id"])
+    snapshot_id = job["payload"]["snapshot_id"]
+    if not acknowledged:
+        async with pool.transaction() as db:
+            await service.update_source_snapshot(db, snapshot_id=snapshot_id, status="pending_enqueue")
+    erase_subject_jobs(queue, job["owner_user_id"])
+    await worker._recover_archive_uploads(pool, 0)
+    await jobs.reconcile_archive_upload_page(pool)
+    assert queue.list_jobs(domain="ingestion_sources", status="queued") == []
+    async with pool.transaction() as db:
+        assert (await service.get_source_snapshot_by_id(db, snapshot_id=snapshot_id))["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
 async def test_terminal_job_cannot_replace_committed_archive_receipt(archive_source, monkeypatch):
     from tldw_Server_API.app.core.Ingestion_Sources import jobs, service
     from tldw_Server_API.app.services import ingestion_sources_worker as worker

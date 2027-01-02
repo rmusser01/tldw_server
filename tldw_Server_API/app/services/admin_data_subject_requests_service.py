@@ -36,7 +36,11 @@ _CATEGORY_DEFS: tuple[dict[str, str], ...] = (
     {"key": "notes", "label": "Notes"},
     {"key": "audit_events", "label": "Audit log events"},
     {"key": "embeddings", "label": "Vector embeddings"},
+    {"key": "background_jobs", "label": "Background jobs"},
 )
+# Job records copy titles, URLs and text from these, and a running job can add to them,
+# so erasing any of them also erases the user's jobs first (ADR-374).
+_JOB_CONTENT_KEYS = {"media_records", "chat_messages", "notes", "embeddings"}
 _SUPPORTED_CATEGORY_KEYS = {entry["key"] for entry in _CATEGORY_DEFS}
 _UNSUPPORTED_CATEGORY_KEYS: set[str] = set()
 
@@ -94,6 +98,8 @@ def _normalize_requested_categories(
             detail="unsupported_category",
         )
 
+    if request_type == "erasure" and seen & {*_JOB_CONTENT_KEYS, "background_jobs"}:
+        normalized = ["background_jobs", *(value for value in normalized if value != "background_jobs")]
     return normalized
 
 
@@ -302,6 +308,26 @@ async def _count_audit_events(user_id: int) -> int:
     return await _sqlite_count(path, "SELECT COUNT(*) FROM audit_events")
 
 
+def _subject_jobs(user_id: int, action: str) -> int:
+    """Count or erase the user's rows in the Jobs database."""
+    from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
+    from tldw_Server_API.app.core.DB_Management import jobs_subject_erasure
+
+    # Only a single-user server resolves a missing owner, and then to its one account.
+    unowned_account = resolve_user_id_value(None, allow_none=True)
+    return int(getattr(jobs_subject_erasure, action)(
+        get_job_manager(), user_id, include_unowned=str(unowned_account) == str(user_id),
+    ))
+
+
+async def _count_background_jobs(user_id: int) -> int:
+    try:
+        return await asyncio.to_thread(_subject_jobs, user_id, "count_subject_jobs")
+    except Exception as exc:
+        raise DataSubjectRequestCoverageUnavailableError("DSR jobs storage unavailable") from exc
+
+
 async def _build_summary_for_user(
     *,
     user_id: int,
@@ -313,6 +339,7 @@ async def _build_summary_for_user(
         "notes": _count_notes,
         "audit_events": _count_audit_events,
         "embeddings": _count_embeddings,
+        "background_jobs": _count_background_jobs,
     }
     selected_entries = [entry for entry in _CATEGORY_DEFS if entry["key"] in selected_categories]
     counts = await asyncio.gather(*(counters[entry["key"]](user_id) for entry in selected_entries))
@@ -685,7 +712,18 @@ async def _erase_audit_events(user_id: int) -> int:
     )
 
 
+async def _erase_background_jobs(user_id: int) -> int:
+    """Delete the user's job records and cancel the jobs that are running."""
+    return await asyncio.to_thread(_subject_jobs, user_id, "erase_subject_jobs")
+
+
+def lacks_job_erasure(categories: list[str]) -> bool:
+    """Whether an erasure recorded before job records could be erased would leave copies behind."""
+    return "background_jobs" not in categories and not _JOB_CONTENT_KEYS.isdisjoint(categories)
+
+
 _ERASURE_HANDLERS: dict[str, Any] = {
+    "background_jobs": _erase_background_jobs,
     "media_records": _erase_media_records,
     # Recorded stores were readable during preview. Their disappearance is
     # distinct from the older standalone helpers' absent-file no-op.
@@ -732,17 +770,22 @@ async def execute_dsr_erasure(
                     errors[category] = "Erasure handler failed"
                     results[category] = {"deleted_count": 0, "status": "error", "error": errors[category]}
                 else:
-                    completed[category] = count
-                    results[category] = {"deleted_count": count, "status": "ok"}
+                    completed.setdefault(category, count)
+                    results[category] = {"deleted_count": completed[category], "status": "ok"}
                     await checkpoint("executing", completed)
 
+            # A job that ran since an earlier attempt can have saved what that attempt deleted.
+            repeated = {"background_jobs", *_JOB_CONTENT_KEYS} if "background_jobs" in categories else set()
             for category in categories:
-                if category in completed:
+                if category in completed and category not in repeated:
                     results[category] = {"deleted_count": completed[category], "status": "ok"}
                 else:
                     # A synchronous delete can outlive the HTTP caller. Hold the
                     # guard through its checkpoint even on repeated cancellation.
                     await await_cancellation_safe_cleanup(run_category(category))
+                if category == "background_jobs" and category in errors:
+                    # A job that still runs could save new copies of what the rest deletes.
+                    break
 
             final_status = "failed" if errors else "completed"
             await checkpoint(final_status, completed, errors)

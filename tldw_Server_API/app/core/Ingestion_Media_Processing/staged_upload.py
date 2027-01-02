@@ -3,6 +3,7 @@
 import asyncio
 import errno
 import os
+import shutil
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
@@ -124,6 +125,23 @@ def cleanup_cancelled_upload(job: dict[str, Any], payload: dict[str, Any]) -> No
     source = bound_upload_source(job, payload)
     if source is not None:
         _cleanup_when_readers_exit(source, job.get("id"))
+
+
+def erase_staged_upload(job_uuid: str) -> None:
+    """Remove an erased job's upload. A worker that is still reading removes it when it stops.
+
+    Raises:
+        OSError: The files are still there and no worker is reading them.
+    """
+    try:
+        directory = upload_staging_directory(UUID(job_uuid))
+    except ValueError:
+        return
+    if not directory.exists():
+        return
+    # The whole directory belongs to this job, so the name of the uploaded file is not needed.
+    if _try_cleanup(directory / "upload", job_uuid, shutil.rmtree) and directory.exists():
+        raise OSError("Staged media upload could not be removed")
 
 
 def _cleanup_when_readers_exit(

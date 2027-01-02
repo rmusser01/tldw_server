@@ -220,6 +220,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
 | [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
 | [ADR-362](362-watchlists-creation-boundaries.md) | Proposed | Keep Watchlists drafts opt-in and account-scoped, and keep each report item linked to its original run. |
+| [ADR-374](374-data-subject-erasure-of-background-jobs.md) | Accepted | Erase a user's job records and cancel their running jobs before erasing notes, chats, media or embeddings. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 
