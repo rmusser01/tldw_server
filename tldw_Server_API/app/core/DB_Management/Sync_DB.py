@@ -3240,6 +3240,7 @@ class SyncDatabase:
             not identity_matches
             or conflict_row.get("status") != "unresolved"
             or _conflict_row_has_resolution_claim(conflict_row)
+            or conflict_row.get("resolution_attempt_digest") is not None
         ):
             raise SyncStoreError(
                 "sync_conflict_resolution_rebase_record_incompatible"

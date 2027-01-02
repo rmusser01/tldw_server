@@ -7265,127 +7265,93 @@ class SyncV2Service:
         list[int],
         PersonalContextExchangeProof | None,
     ]:
-        """Resolve one ordered batch from a single guarded conflict snapshot."""
+        """Resolve one ordered batch after authorizing access and exchange upfront."""
 
-        # Product stores can commit before Sync finalizes. Reserve each ordinary write
-        # before any product call, under the same access/exchange checks as finalization.
-        failed_admissions: set[int] = set()
-        freshly_admitted: set[int] = set()
-        if any(envelope is not None for _, _, envelope, *_ in resolutions):
-            with self.store.conflict_resolution_guard(dataset_id) as guarded:
-                _, selected, _ = self._select_conflict_resolution_batch(
-                    guarded, user_id, dataset_id, device_id, resolutions, personal_context_exchange,
-                )
-                skipped: set[str] = set()
-                for index, (cid, action, envelope, *_) in enumerate(resolutions):
-                    conflict = selected[cid]
-                    if conflict is None or conflict.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
-                        continue
-                    if envelope is None:
-                        if (
-                            action == "skip"
-                            and conflict.resolution_action in (None, "skip")
-                            and guarded.resolution_attempt_digest(cid) is None
-                        ):
-                            skipped.add(cid)
-                        continue
-                    if cid in skipped:
-                        continue
-                    had_reservation = guarded.resolution_attempt_digest(cid) is not None
-                    try:
-                        with guarded.conflict_resolution_savepoint():
-                            self.resolve_conflict(
-                                user_id=user_id, dataset_id=dataset_id, conflict_id=cid, action=action,
-                                resolution_envelope=envelope, resolved_by_device_id=device_id,
-                                _prepare_only=True, _conflict=conflict, _store=guarded, _earlier_batch_items=index > 0,
-                            )
-                    except SyncStoreError:
-                        failed_admissions.add(index)
-                    else:
-                        if not had_reservation and guarded.resolution_attempt_digest(cid) is not None:
-                            freshly_admitted.add(index)
-        relay_profile_id = None
+        relay_profile_id: str | None = None
+        resolved: list[tuple[int, SyncConflict]] = []
+        rejected: list[int] = []
         with self.store.conflict_resolution_guard(dataset_id) as guarded_store:
-            dataset, selected, verified_exchange = self._select_conflict_resolution_batch(
+            dataset, preflight_selected, verified_exchange = self._select_conflict_resolution_batch(
                 guarded_store, user_id, dataset_id, device_id, resolutions, personal_context_exchange,
             )
-            invalid_personal_context_items = {
-                index
-                for index, (
-                    conflict_id,
-                    _action,
-                    resolution_envelope,
-                    expected_local_envelope_id,
-                    expected_remote_envelope_id,
-                    idempotency_key,
-                ) in enumerate(resolutions)
-                if (
-                    selected[conflict_id] is not None
-                    and selected[conflict_id].domain in PERSONAL_CONTEXT_SYNC_DOMAINS
-                    and (
-                        expected_local_envelope_id is None
-                        or expected_remote_envelope_id is None
-                        or idempotency_key is None
-                        or (
-                            resolution_envelope is not None
-                            and resolution_envelope.domain not in PERSONAL_CONTEXT_SYNC_DOMAINS
-                        )
-                    )
+            has_ordinary = any(
+                conflict is not None and conflict.domain not in PERSONAL_CONTEXT_SYNC_DOMAINS
+                for conflict in preflight_selected.values()
+            )
+            if not has_ordinary:
+                seg_resolved, seg_rejected, relay_profile_id = self._resolve_personal_context_batch_segment(
+                    guarded_store=guarded_store,
+                    dataset=dataset,
+                    selected=preflight_selected,
+                    verified_exchange=verified_exchange,
+                    user_id=user_id,
+                    device_id=device_id,
+                    segment=list(enumerate(resolutions)),
                 )
-            }
-            resolved: list[tuple[int, SyncConflict]] = []
-            rejected: list[int] = []
-            for index, (
-                conflict_id,
-                action,
-                resolution_envelope,
-                expected_local_envelope_id,
-                expected_remote_envelope_id,
-                idempotency_key,
-            ) in enumerate(resolutions):
-                conflict = selected[conflict_id]
-                if conflict is None or index in invalid_personal_context_items or index in failed_admissions:
+                resolved.extend(seg_resolved)
+                rejected.extend(seg_rejected)
+
+        if has_ordinary:
+            # Resolve ordinary items per-item via resolve_conflict so each write keeps its own
+            # reservation/projection lifecycle without pre-reserving later conflicts, while
+            # contiguous Personal Context segments run under guarded snapshots.
+            pos = 0
+            total = len(resolutions)
+            while pos < total:
+                conflict_id = resolutions[pos][0]
+                preflight_conflict = preflight_selected.get(conflict_id)
+                if preflight_conflict is not None and preflight_conflict.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
+                    seg_start = pos
+                    while pos < total:
+                        cid_i = resolutions[pos][0]
+                        c_i = preflight_selected.get(cid_i)
+                        if c_i is None or c_i.domain not in PERSONAL_CONTEXT_SYNC_DOMAINS:
+                            break
+                        pos += 1
+                    segment = [(i, resolutions[i]) for i in range(seg_start, pos)]
+                    with self.store.conflict_resolution_guard(dataset_id) as guarded_store:
+                        seg_dataset, seg_selected, seg_exchange = self._select_conflict_resolution_batch(
+                            guarded_store,
+                            user_id,
+                            dataset_id,
+                            device_id,
+                            [item for _, item in segment],
+                            personal_context_exchange,
+                        )
+                        if seg_exchange is not None:
+                            verified_exchange = seg_exchange
+                        seg_resolved, seg_rejected, seg_relay = self._resolve_personal_context_batch_segment(
+                            guarded_store=guarded_store,
+                            dataset=seg_dataset,
+                            selected=seg_selected,
+                            verified_exchange=seg_exchange,
+                            user_id=user_id,
+                            device_id=device_id,
+                            segment=segment,
+                        )
+                        resolved.extend(seg_resolved)
+                        rejected.extend(seg_rejected)
+                        if seg_relay is not None:
+                            relay_profile_id = seg_relay
+                    continue
+
+                index = pos
+                pos += 1
+                conflict_id, action, resolution_envelope, *_ = resolutions[index]
+                if preflight_conflict is None:
                     rejected.append(index)
                     continue
                 try:
-                    with guarded_store.conflict_resolution_savepoint():
-                        if conflict.domain in PERSONAL_CONTEXT_SYNC_DOMAINS:
-                            from .personal_context_conflicts import PersonalContextConflictService
-
-                            if action in {"overwrite", "duplicate_rename"}:
-                                relay_profile_id = dataset.metadata["personal_context"]["profile_id"]
-                            outcome = PersonalContextConflictService(self, guarded_store).resolve_batch_item(
-                                user_id=user_id,
-                                dataset=dataset,
-                                device_id=device_id,
-                                conflict=conflict,
-                                action=action,
-                                resolution_envelope=resolution_envelope,
-                                expected_local_envelope_id=expected_local_envelope_id,
-                                expected_remote_envelope_id=expected_remote_envelope_id,
-                                idempotency_key=idempotency_key,
-                                exchange=verified_exchange,
-                            )
-                        else:
-                            outcome = self.resolve_conflict(
-                                user_id=user_id,
-                                dataset_id=dataset_id,
-                                conflict_id=conflict_id,
-                                action=action,
-                                resolution_envelope=resolution_envelope,
-                                resolved_by_device_id=device_id,
-                                notes=None,
-                                _conflict=conflict,
-                                _store=guarded_store,
-                            )
+                    outcome = self.resolve_conflict(
+                        user_id=user_id,
+                        dataset_id=dataset_id,
+                        conflict_id=conflict_id,
+                        action=action,
+                        resolution_envelope=resolution_envelope,
+                        resolved_by_device_id=device_id,
+                        notes=None,
+                    )
                 except Exception as exc:  # noqa: BLE001 - preserve per-item API outcomes.
-                    if isinstance(exc, _UnprojectedResolution) and index in freshly_admitted:
-                        guarded_store.release_unused_resolution_reservation(conflict_id, exc.attempt)
-                    # Keep the per-item outcome contract, but do not discard the cause.
-                    # Every failure mode inside resolve_batch_item collapsed to the same
-                    # opaque rejection, so a real regression, a stale fixture and a
-                    # KeyError on dataset metadata were indistinguishable from the API
-                    # response and the logs.
                     logger.opt(exception=True).warning(
                         "Sync v2 conflict resolution item {} rejected: {}: {}",
                         index,
@@ -7394,7 +7360,6 @@ class SyncV2Service:
                     )
                     rejected.append(index)
                     continue
-                selected[conflict_id] = outcome
                 resolved.append((index, outcome))
         # Canonical receipts may have committed even when Sync finalization failed.
         # Reentering Sync before this outer fence exits would invalidate its savepoint.
@@ -7409,6 +7374,85 @@ class SyncV2Service:
             except Exception:  # noqa: BLE001 - committed choices retain durable relay debt.
                 logger.warning("personal_context_conflict_relay_failed: durable recovery pending")
         return resolved, rejected, verified_exchange
+
+    def _resolve_personal_context_batch_segment(
+        self,
+        *,
+        guarded_store: SyncV2Store,
+        dataset: SyncDataset,
+        selected: dict[str, SyncConflict | None],
+        verified_exchange: PersonalContextExchangeProof | None,
+        user_id: str,
+        device_id: str,
+        segment: Sequence[
+            tuple[
+                int,
+                tuple[
+                    str,
+                    str,
+                    SyncEnvelopeCreate | None,
+                    str | None,
+                    str | None,
+                    str | None,
+                ],
+            ]
+        ],
+    ) -> tuple[list[tuple[int, SyncConflict]], list[int], str | None]:
+        """Resolve one contiguous Personal Context segment under an active guard."""
+        from .personal_context_conflicts import PersonalContextConflictService
+
+        resolved: list[tuple[int, SyncConflict]] = []
+        rejected: list[int] = []
+        relay_profile_id: str | None = None
+        for index, (
+            conflict_id,
+            action,
+            resolution_envelope,
+            expected_local_envelope_id,
+            expected_remote_envelope_id,
+            idempotency_key,
+        ) in segment:
+            conflict = selected[conflict_id]
+            if (
+                conflict is None
+                or expected_local_envelope_id is None
+                or expected_remote_envelope_id is None
+                or idempotency_key is None
+                or (
+                    resolution_envelope is not None
+                    and resolution_envelope.domain not in PERSONAL_CONTEXT_SYNC_DOMAINS
+                )
+            ):
+                rejected.append(index)
+                continue
+            try:
+                with guarded_store.conflict_resolution_savepoint():
+                    if action in {"overwrite", "duplicate_rename"}:
+                        relay_profile_id = dataset.metadata["personal_context"]["profile_id"]
+                    outcome = PersonalContextConflictService(self, guarded_store).resolve_batch_item(
+                        user_id=user_id,
+                        dataset=dataset,
+                        device_id=device_id,
+                        conflict=conflict,
+                        action=action,
+                        resolution_envelope=resolution_envelope,
+                        expected_local_envelope_id=expected_local_envelope_id,
+                        expected_remote_envelope_id=expected_remote_envelope_id,
+                        idempotency_key=idempotency_key,
+                        exchange=verified_exchange,
+                    )
+            except Exception as exc:  # noqa: BLE001 - preserve per-item API outcomes.
+                logger.opt(exception=True).warning(
+                    "Sync v2 conflict resolution item {} rejected: {}: {}",
+                    index,
+                    type(exc).__name__,
+                    exc,
+                )
+                rejected.append(index)
+                continue
+            selected[conflict_id] = outcome
+            resolved.append((index, outcome))
+        return resolved, rejected, relay_profile_id
 
     def _select_conflict_resolution_batch(
         self,
