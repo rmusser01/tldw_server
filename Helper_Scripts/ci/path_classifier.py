@@ -221,6 +221,9 @@ RAG_PIPELINE_GATE_EXCLUDED: dict[str, str] = {
     f"{_RAG_NEW}integration/test_rag_principal_identity.py": (
         "kept out of dev-PR CI by owner decision (2026-12-25); it runs in the full suite"
     ),
+    f"{_RAG_NEW}integration/test_rag_simple_health.py": (
+        "runs in full suite rag-new-integration-core without modifying .github/workflows/"
+    ),
 }
 
 # Paths that run the required `chat-executors` job (TASK-13950.25): the golden-output test and the chat
