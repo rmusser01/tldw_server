@@ -80,7 +80,10 @@ offline evaluation paths share.
    session row.
 3. Persona Live creates or focuses a live control session and mirrors current
    state into the process-local `SessionManager`.
-4. WebSocket turns enter through `/api/v1/persona/stream`.
+4. WebSocket turns enter through `/api/v1/persona/stream`. Send a JSON object
+   with a string `type` or `event`. Invalid text frames receive an `INVALID_FRAME`
+   error notice on the connection and leave session history unchanged. The
+   connection stays open. Unknown event names retain the scaffold reply.
 5. Runtime code loads the persisted session context, state docs, memory,
    exemplars, and policy rules.
 6. Tool plans are proposed, evaluated, and emitted for confirmation when needed.
@@ -164,6 +167,14 @@ Router registration:
 Keep these layers distinct. In particular, exemplars guide output style and
 boundaries; they do not grant tool authority. Policy and RBAC remain the
 authority for capability use.
+
+## Live speech output
+
+Persona Live requests streaming audio when the prepared provider supports it.
+Each reply is limited to the smaller of `PERSONA_TTS_MAX_TOTAL_BYTES` and
+`PERSONA_TTS_CHUNK_SIZE_BYTES` × `PERSONA_TTS_MAX_CHUNKS`. If more audio is
+available, the client receives a `TTS_OUTPUT_TRUNCATED` warning before the
+paired `tts_audio` headers and binary frames. The complete text remains available.
 
 ## Visual Packs and Buddy Runtime
 

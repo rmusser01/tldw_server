@@ -181,6 +181,7 @@ async def _emit_persona_live_tts_for_assistant_text(
     if not provider or provider == "browser":
         return
 
+    byte_limit = min(st.tts_max_total_bytes, st.tts_chunk_size_bytes * st.tts_max_chunks)
     try:
         audio_bytes, audio_format = await st.deps._generate_persona_live_tts_audio(
             assistant_text,
@@ -190,6 +191,9 @@ async def _emit_persona_live_tts_for_assistant_text(
             user_id=int(st.authenticated_user_id),
             auth_request=st.ws,
             response_format="mp3",
+            stream=bool(state.get("tts_streaming")),
+            # Probe one extra byte so an exact fit never triggers a warning.
+            max_bytes=byte_limit + 1,
         )
         if not audio_bytes:
             raise RuntimeError("TTS returned no audio")
@@ -237,6 +241,15 @@ async def _emit_persona_live_tts_for_assistant_text(
             and state.get("client_message_id") == voice_turn_id
         )
 
+    if len(audio_bytes) > byte_limit and may_send_audio():
+        await st._emit_notice(
+            session_id=session_id,
+            client_message_id=voice_turn_id,
+            level="warning",
+            reason_code="TTS_OUTPUT_TRUNCATED",
+            message=f"TTS output truncated to {byte_limit} bytes.",
+        )
+
     total_chunks = len(tts_chunks)
     for idx, chunk in enumerate(tts_chunks):
         st._ensure_current_turn(session_id)
@@ -270,7 +283,9 @@ async def _emit_persona_live_tts_for_assistant_text(
                     "seq": chunk_seq,
                     "timestamp_ms": int(time.time() * 1000),
                 },
-                audio=chunk, send_lock=st.tts_audio_send_lock, may_send=may_send_audio,
+                audio=bytes(chunk),
+                send_lock=st.tts_audio_send_lock,
+                may_send=may_send_audio,
             )
             if not sent:
                 return
@@ -424,7 +439,9 @@ async def _prepare_persona_live_voice(st: PersonaLiveStream, *, session_id: str,
             return
         reason_code = "VOICE_TTS_UNAVAILABLE"
         message = "The selected speech output could not prepare. Check its provider, model, voice, credentials and dependencies in audio settings."
-        await st.deps._prepare_persona_live_tts(voice_runtime, user_id=int(st.authenticated_user_id), auth_request=st.ws)
+        tts_streaming = await st.deps._prepare_persona_live_tts(
+            voice_runtime, user_id=int(st.authenticated_user_id), auth_request=st.ws
+        )
         if not persona_live_voice_registry.is_preparing(**key, token=token):
             return
         turn_detector = None
@@ -446,10 +463,15 @@ async def _prepare_persona_live_voice(st: PersonaLiveStream, *, session_id: str,
             return
         st._cleanup_persona_live_stt_state(session_id)
         st.persona_live_stt_state_by_session[session_id] = {
-            "transcriber": transcriber, "turn_detector": turn_detector,
-            "voice_runtime": voice_runtime, "current_utterance_committed": False,
-            "current_commit_source": None, "committed_transcript": "",
-            "manual_mode_notice_sent": False, "manual_mode_reason": "vad_unavailable",
+            "transcriber": transcriber,
+            "turn_detector": turn_detector,
+            "tts_streaming": tts_streaming,
+            "voice_runtime": voice_runtime,
+            "current_utterance_committed": False,
+            "current_commit_source": None,
+            "committed_transcript": "",
+            "manual_mode_notice_sent": False,
+            "manual_mode_reason": "vad_unavailable",
             "client_message_id": client_message_id,
         }
         installed = True

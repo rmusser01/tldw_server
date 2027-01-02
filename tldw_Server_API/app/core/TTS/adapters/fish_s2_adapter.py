@@ -203,6 +203,17 @@ class FishS2Adapter(TTSAdapter):
             model=normalized_request.model,
         )
 
+    async def validate_request(self, request: TTSRequest) -> tuple[bool, str | None]:
+        """Validate common TTS constraints plus Fish S2 backend-specific rules."""
+        is_valid, error_message = await super().validate_request(request)
+        if not is_valid:
+            return False, error_message
+        try:
+            self._validate_backend_request(self._normalize_request(request))
+        except TTSValidationError as exc:
+            return False, str(exc)
+        return True, None
+
     def _validate_backend_request(self, request: TTSRequest) -> None:
         """Apply backend-specific constraints that global provider validation cannot know."""
         if (
