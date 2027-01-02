@@ -62,3 +62,4 @@ subagent_worktrees: Not a PostgreSQL table. Orchestration_DB.py per-user orchest
 supervisor_mailbox: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); fleet_supervisor_service reaches it only through OrchestrationDB.
 turn_diff_feedback: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); turn_diff_service reaches it only through OrchestrationDB.
 turn_diff_snapshots: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); turn_diff_service reaches it only through OrchestrationDB.
+chat_loop_runs: Not a PostgreSQL table. chat_loop_db.py creates it in the user's per-user chat_loop.db (DatabasePaths.get_user_base_directory) through open_versioned_sqlite_connection; isolation is the per-user file plus owner_id predicates.
