@@ -261,12 +261,12 @@ class JobsRepository:
             return None
         job_type = str(job.get("job_type", ""))
         if job.pop("was_reclaim", False):
-            _inc("jobs.reclaims_total", labels={"job_type": job_type})
+            _inc("prompt_studio.jobs.reclaims_total", labels={"job_type": job_type})
         created, started = _as_datetime(job.get("created_at")), _as_datetime(job.get("started_at"))
         if metrics is not None and created and started:
             with suppress(Exception):
                 metrics.observe(
-                    "jobs.queue_latency_seconds",
+                    "prompt_studio.jobs.queue_latency_seconds",
                     max(0.0, (started - created).total_seconds()),
                     labels={"job_type": job_type},
                 )
