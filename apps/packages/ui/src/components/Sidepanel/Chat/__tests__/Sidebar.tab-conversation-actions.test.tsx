@@ -4,10 +4,11 @@
  * conversation, and say what they do. Renders the real context menu (antd
  * Dropdown and Modal) and checks the chat services it calls.
  */
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import React from "react"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { SidepanelChatTab } from "@/store/sidepanel-chat-tabs"
 import { SidepanelChatSidebar } from "../Sidebar"
@@ -184,7 +185,8 @@ const renderSidebar = (overrides: Partial<React.ComponentProps<typeof SidepanelC
   const view = render(
     <QueryClientProvider client={client}>
       <SidepanelChatSidebar {...props} />
-    </QueryClientProvider>
+    </QueryClientProvider>,
+    { wrapper: LiveAnnouncer }
   )
   return { ...props, client, view }
 }
@@ -204,13 +206,25 @@ const isClosing = (dialog: HTMLElement) => /-leave\b/.test(dialog.className)
 /** Open a tab's Rename dialog and wait until its title field is ready to edit. */
 const openRenameDialog = async (label: string) => {
   await chooseTabMenuItem(label, "Rename")
-  const dialog = await screen.findByRole("dialog", { name: "Rename conversation" })
-  const textbox = within(dialog).getByRole("textbox")
+  const dialog = await screen.findByRole("dialog", { name: "Rename chat" })
+  const textbox = within(dialog).getByRole("textbox", { name: "Chat title" })
   await waitFor(() => expect(textbox).toBeEnabled())
   return { dialog, textbox }
 }
 
 describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
+  it("filters tabs only after a search composition is committed", () => {
+    const { onSearchQueryChange } = renderSidebar()
+    const input = screen.getByTestId("sidepanel-sidebar-search")
+    fireEvent.compositionStart(input)
+    fireEvent.change(input, { target: { value: "とう" } })
+    expect(input).toHaveValue("とう")
+    expect(onSearchQueryChange).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { value: "東京" } })
+    fireEvent.compositionEnd(input)
+    expect(onSearchQueryChange).toHaveBeenCalledExactlyOnceWith("東京")
+  })
+
   beforeEach(() => {
     io.folderApiAvailable = false
     io.deleteChat.mockReset().mockResolvedValue(undefined)
@@ -226,9 +240,6 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     io.messageInfo.mockReset()
     io.messageSuccess.mockReset()
     io.messageWarning.mockReset()
-  })
-  afterEach(() => {
-    document.body.innerHTML = ""
   })
 
   const openBulkDialog = async () => {
@@ -342,6 +353,8 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
       })
     )
     expect(screen.getByText("1 selected")).toBeInTheDocument()
+    expect(screen.getByTestId("live-announcer-assertive")).toHaveTextContent("Your account does not have permission")
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("1 local chat(s) were closed.")
     expect(io.messageError).toHaveBeenCalledWith(
       "Could not confirm the move to Trash. Your account does not have permission for this action."
     )
@@ -744,6 +757,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     await waitFor(() => expect(io.renameTab).toHaveBeenCalledWith("tab-server", "Q4 plan"))
     expect(io.updateChat).toHaveBeenCalledWith("chat-1", { title: "Q4 plan" }, { requestScope: owner.snapshot.requestScope })
     expect(io.updateHistory).toHaveBeenCalledWith("mirror-1", "Q4 plan")
+    expect(screen.getByTestId("live-announcer-polite").textContent).toBe("Chat title updated.")
   })
 
   it("keeps the draft editable when the server rename is unconfirmed", async () => {
@@ -758,7 +772,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     ))
     expect(io.renameTab).not.toHaveBeenCalled()
     expect(io.updateHistory).not.toHaveBeenCalled()
-    expect(isClosing(screen.getByRole("dialog", { name: "Rename conversation" }))).toBe(false)
+    expect(isClosing(screen.getByRole("dialog", { name: "Rename chat" }))).toBe(false)
     expect(textbox).toHaveValue("Q4 plan")
     expect(textbox).toBeEnabled()
   })
@@ -789,6 +803,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
       "Chat title saved. The copy on this device could not be updated."
     ))
     expect(io.renameTab).toHaveBeenCalledWith(serverTab.id, "Q4 plan")
+    expect(screen.getByTestId("live-announcer-polite").children).toHaveLength(1)
     expect(io.messageError).not.toHaveBeenCalled()
   })
 
@@ -812,6 +827,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     )
 
     await act(async () => acknowledge({ title: "Retired draft" }))
+    expect(screen.getByTestId("live-announcer-polite")).toBeEmptyDOMElement()
     expect(io.updateHistory).not.toHaveBeenCalled()
     expect(io.renameTab).not.toHaveBeenCalled()
     expect(io.messageWarning).not.toHaveBeenCalled()
@@ -865,6 +881,7 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
 
     await waitFor(() => expect(io.renameTab).toHaveBeenCalledWith("tab-local", "Ideas"))
     expect(io.updateHistory).toHaveBeenCalledWith("local-1", "Ideas")
+    expect(screen.getByTestId("live-announcer-polite").textContent).toBe("Chat title updated.")
     expect(io.updateChat).not.toHaveBeenCalled()
   })
 
@@ -913,8 +930,46 @@ describe("side-panel tab menu: visible button and server export (CS-09)", () => 
     io.messageError.mockReset()
     io.messageSuccess.mockReset()
   })
-  afterEach(() => {
-    document.body.innerHTML = ""
+
+  it.each(["right-click", "Shift+F10", "ContextMenu"])(
+    "opens the linked actions menu from the inactive row with %s",
+    async gesture => {
+      const { onSelectTab } = renderSidebar()
+      const row = screen.getByRole("button", { name: "Scratch notes" })
+      const trigger = screen.getByRole("button", { name: "Chat actions: Scratch notes" })
+      row.focus()
+      const handled = gesture === "right-click"
+        ? fireEvent.contextMenu(row)
+        : fireEvent.keyDown(row, gesture === "Shift+F10"
+            ? { key: "F10", shiftKey: true }
+            : { key: "ContextMenu" })
+      expect(handled).toBe(false)
+      expect(trigger).toHaveAttribute("aria-expanded", "true")
+      const rename = await screen.findByRole("menuitem", { name: "Rename" })
+      await waitFor(() => expect(rename).toHaveFocus())
+      expect(trigger).toHaveAttribute("aria-controls", screen.getByRole("menu").id)
+      // jsdom does not finish Ant's dropdown entrance animation.
+      const popup = rename.closest(".ant-dropdown")!
+      await waitFor(() => expect(popup.className).toMatch(/(?:appear|enter)-active/))
+      fireEvent(popup, new Event("webkitAnimationEnd", { bubbles: true }))
+      fireEvent.animationEnd(popup)
+      await waitFor(() => expect(screen.getByRole("menuitem", { name: "Close tab" })).toBeVisible())
+      fireEvent.keyDown(rename, { key: "Escape", keyCode: 27 })
+      expect(trigger).toHaveFocus()
+      expect(trigger).toHaveAttribute("aria-expanded", "false")
+      expect(onSelectTab).not.toHaveBeenCalled()
+    }
+  )
+
+  it("leaves ordinary F10 and bulk-selection rows alone", () => {
+    renderSidebar()
+    const tab = () => screen.getByRole("button", { name: "Scratch notes" })
+    expect(fireEvent.keyDown(tab(), { key: "ContextMenu", keyCode: 229 })).toBe(true)
+    expect(fireEvent.keyDown(tab(), { key: "F10" })).toBe(true)
+    fireEvent.click(screen.getByRole("button", { name: "Select chats" }))
+    expect(fireEvent.keyDown(tab(), { key: "ContextMenu" })).toBe(true)
+    expect(fireEvent.contextMenu(tab())).toBe(true)
+    expect(screen.queryByRole("menu")).toBeNull()
   })
 
   it("opens the same menu from a visible button on the tab", async () => {
@@ -924,7 +979,7 @@ describe("side-panel tab menu: visible button and server export (CS-09)", () => 
     fireEvent.click(button)
     await waitFor(() => expect(button).toHaveAttribute("aria-expanded", "true"))
     fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }))
-    expect(await screen.findByRole("dialog", { name: "Rename conversation" })).toBeInTheDocument()
+    expect(await screen.findByRole("dialog", { name: "Rename chat" })).toBeInTheDocument()
   })
 
   it("exports a chat saved only on the server, reading it from the server", async () => {
@@ -961,6 +1016,7 @@ describe("side-panel tab menu: visible button and server export (CS-09)", () => 
     fireEvent.click(await screen.findByRole("menuitem", { name: "Export as JSON" }))
     expect(io.exportServerChat).not.toHaveBeenCalled()
     expect(io.messageError).toHaveBeenCalledWith("Could not verify the active account. Try exporting again.")
+    expect(screen.getByTestId("live-announcer-assertive").children).toHaveLength(1)
   })
 
   it("retires an export when the same tab is rebound and returned", async () => {

@@ -77,7 +77,7 @@ function mountHost() {
 
 async function openHost() {
   act(() => { window.dispatchEvent(new CustomEvent("tldw:open-command-palette")) })
-  const search = await screen.findByRole("textbox", { name: "Search commands" })
+  const search = await screen.findByRole("combobox", { name: "Search commands" })
   await waitFor(() => expect(search).toHaveFocus())
   return search
 }

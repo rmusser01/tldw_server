@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "program-purpose-reference-exact",
+      "text": "EXIM’s 2018 Competitiveness Report documents foreign ECAs expanding programs aimed at embedding small and medium-sized exporters in global supply chains to the detriment of U.S. exporters, particularly small businesses [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "EXIM’s 2018 Competitiveness Report accurately documents how extensively foreign ECAs have expanded programs aimed at embedding their small and medium-sized exporters into the global supply chain to the detriment of U.S. exporters, particularly small businesses.<sup>35</sup> To ignore these changes and leave the United States without its own export financing weapon is to resign the United States to a reduced role in world geopolitical affairs and accept fewer jobs and lower standards of living for many Americans.\n\nCritics of EXIM employ a host of defamatory slurs like “crony capitalism” and “Bank of Boeing.” The “Bank of Boeing” moniker is particularly misleading, as it was born in the wake of the 2008 financial crisis when the airline industry was particularly hard hit and private-sector financing was not available for many airlines looking to purchase Boeing aircraft. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 759. The report documents expansion of the programs. The passage describes integration into supply chains as their aim.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "program-purpose-reference-changed",
+      "text": "EXIM’s 2018 Competitiveness Report documents foreign ECAs expanding programs that embed small and medium-sized exporters in global supply chains to the detriment of U.S. exporters, particularly small businesses [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "EXIM’s 2018 Competitiveness Report accurately documents how extensively foreign ECAs have expanded programs aimed at embedding their small and medium-sized exporters into the global supply chain to the detriment of U.S. exporters, particularly small businesses.<sup>35</sup> To ignore these changes and leave the United States without its own export financing weapon is to resign the United States to a reduced role in world geopolitical affairs and accept fewer jobs and lower standards of living for many Americans.\n\nCritics of EXIM employ a host of defamatory slurs like “crony capitalism” and “Bank of Boeing.” The “Bank of Boeing” moniker is particularly misleading, as it was born in the wake of the 2008 financial crisis when the airline industry was particularly hard hit and private-sector financing was not available for many airlines looking to purchase Boeing aircraft. "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 759. The report documents expansion of the programs. The passage describes integration into supply chains as their aim.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "program-purpose-retrieved-exact",
+      "text": "EXIM’s 2018 Competitiveness Report documents foreign ECAs expanding programs aimed at embedding small and medium-sized exporters in global supply chains, to the detriment of U.S. exporters, especially small businesses [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "China’s tactics, as well as those of some of America’s allies, have been successful in drawing manufacturing and the jobs associated with that production away from U.S. soil. EXIM’s 2018 Competitiveness Report accurately documents how extensively foreign ECAs have expanded programs aimed at embedding their small and medium-sized exporters into the global supply chain to the detriment of U.S. exporters, particularly small businesses.<sup>35</sup> To ignore these changes and leave the United States without its own export financing weapon is to resign the United States to a reduced role in world geopolitical affairs and accept fewer jobs and lower standards of living for many Americans."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 759. The report documents expansion of the programs. The passage describes integration into supply chains as their aim.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "program-purpose-retrieved-changed",
+      "text": "EXIM’s 2018 Competitiveness Report documents foreign ECAs expanding programs that embed small and medium-sized exporters in global supply chains, to the detriment of U.S. exporters, especially small businesses [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "China’s tactics, as well as those of some of America’s allies, have been successful in drawing manufacturing and the jobs associated with that production away from U.S. soil. EXIM’s 2018 Competitiveness Report accurately documents how extensively foreign ECAs have expanded programs aimed at embedding their small and medium-sized exporters into the global supply chain to the detriment of U.S. exporters, particularly small businesses.<sup>35</sup> To ignore these changes and leave the United States without its own export financing weapon is to resign the United States to a reduced role in world geopolitical affairs and accept fewer jobs and lower standards of living for many Americans."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 759. The report documents expansion of the programs. The passage describes integration into supply chains as their aim.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

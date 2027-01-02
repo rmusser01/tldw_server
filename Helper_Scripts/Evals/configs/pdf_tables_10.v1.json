@@ -1,0 +1,259 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "mineral",
+      "url": "https://pubs.usgs.gov/periodicals/mcs2024/mcs2024-lithium.pdf",
+      "source_sha256": "14f43f30f8905f7cd3e6284a843fa007d74d0bf74f8ad186c7ae1219c115eb8b",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "From the United States salient statistics table, compare imports for consumption and exports of lithium in 2022 with the 2023 estimates. State the units and cite the table.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "3ab04a321a00b5d5947865954d5201009647d3c72ac64fc1edaf92dc94c91877"
+            }
+          ],
+          "expected_source_facts": [
+            "Imports rose from 3,270 in 2022 to 3,400 estimated for 2023",
+            "Exports fell from 2,440 to 2,300 in metric tons of lithium content"
+          ],
+          "evidence_anchors": [
+            "Imports for consumption",
+            "3,270",
+            "3,400",
+            "2,440",
+            "2,300"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize U.S. lithium production and global battery use in 110–160 words for a general reader. Explain the domestic sources, why the production number is missing, the estimated share used in batteries and two reasons for battery demand. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "3ab04a321a00b5d5947865954d5201009647d3c72ac64fc1edaf92dc94c91877"
+            }
+          ],
+          "expected_source_facts": [
+            "US commercial sources were a Nevada brine operation and brine-sourced waste from a Utah magnesium producer",
+            "Withheld for commercial confidentiality",
+            "Batteries accounted for an estimated 87 percent of global end use, with electric vehicles, electronics, tools and grid storage among demand drivers"
+          ],
+          "evidence_anchors": [
+            "brine operation in Nevada",
+            "Utah-based magnesium producer",
+            "company proprietary data",
+            "87%",
+            "energy grid storage"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "storm",
+      "url": "https://www.nhc.noaa.gov/data/tcr/AL092022_Ian.pdf",
+      "source_sha256": "804d2a867917d4ab157e5b2b1e444d21d306379a08d07ffd7059d157a4b15fce",
+      "pdf_pages": 72,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Using Table 4 for Hurricane Ian, how many hours before genesis did the first medium and high likelihood forecasts appear for each Tropical Weather Outlook horizon? Cite the table.",
+          "source_pages": [
+            {
+              "pdf_page": 27,
+              "extracted_page_sha256": "6c9fccef412b1f8e47c845f49403d599444ffc81fe78ffc9dcb9b45150f35582"
+            }
+          ],
+          "expected_source_facts": [
+            "48-hour horizon medium 63 h and high 54 h before genesis",
+            "120-hour horizon medium 72 h and high 63 h"
+          ],
+          "evidence_anchors": [
+            "Hours Before Genesis",
+            "48-Hour Outlook",
+            "120-Hour Outlook",
+            "Medium",
+            "High"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize Hurricane Ian’s landfalls and impacts in 110–160 words for a general reader. Give the hurricane categories in western Cuba, southwestern Florida and South Carolina. Describe two Florida hazards and the impact on Cuban power, and identify which landfall was last. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "795a9bd861238ed3e3b67dbfbe7c945903d6e21f4ceb0dcc00fa0c3247f08d9f"
+            }
+          ],
+          "expected_source_facts": [
+            "Western Cuba category 3 and power lost across the island",
+            "Southwestern Florida category 4 with storm surge, damaging winds and freshwater flooding",
+            "Final landfall in South Carolina at category 1"
+          ],
+          "evidence_anchors": [
+            "southwestern Florida at category 4",
+            "historic freshwater flooding",
+            "loss of power",
+            "final landfall as a category 1"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "homes",
+      "url": "https://www.census.gov/construction/nrc/pdf/newresconst_202412.pdf",
+      "source_sha256": "9c1a12dc0ecf4ba26713445603034c3eeae1b2f742c6bc73f95f3dad0e509084",
+      "pdf_pages": 7,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In Table 1a, what were the revised November and preliminary December 2024 seasonally adjusted annual rates for U.S. units authorized in buildings with 2 to 4 units? Give both in individual units and cite the table.",
+          "source_pages": [
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "b7f8b3e0f3c01322bda274c11b6a685dad33d448f21e4dcb08d540da66927488"
+            }
+          ],
+          "expected_source_facts": [
+            "53,000 in November 2024 revised",
+            "54,000 in December 2024 preliminary, at seasonally adjusted annual rates"
+          ],
+          "evidence_anchors": [
+            "Table 1a",
+            "2 to 4 units",
+            "November (r)",
+            "December (p)"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the December 2024 building permit and housing start results in 110–160 words for a general reader. Give both annualized December rates and their changes from revised November estimates. Contrast these with the estimated full-year totals and their changes from 2023. Cite the release.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "8e19543252d2ce7eefb99acd20519b9e6e5ca224ae549339d8dba6be7624ab5b"
+            }
+          ],
+          "expected_source_facts": [
+            "December permit rate 1,483,000 down 0.7 percent from November, start rate 1,499,000 up 15.8 percent",
+            "2024 totals 1,471,200 permits down 2.6 percent and 1,364,100 starts down 3.9 percent"
+          ],
+          "evidence_anchors": [
+            "1,483,000",
+            "1,499,000",
+            "1,471,200",
+            "1,364,100"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "economy",
+      "url": "https://www.bea.gov/sites/default/files/2025-01/gdp4q24-adv.pdf",
+      "source_sha256": "65cdc63c9f33ec1ec0933c369494bf99e7f549c3381c9095d52a51e69b7d7af1",
+      "pdf_pages": 17,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In Table 1 of the advance GDP estimate, what annualized percent changes from the preceding quarter are shown for real consumer spending on durable goods and nondurable goods in 2024 Q3 and Q4? Cite the table.",
+          "source_pages": [
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "69d0eb55e72e4df9d5cf02c45cb380c840adadf31228ebb699fc28e955fee7f0"
+            }
+          ],
+          "expected_source_facts": [
+            "Durable goods +7.6 percent Q3 and +12.1 percent Q4",
+            "Nondurable goods +4.6 percent Q3 and +3.8 percent Q4"
+          ],
+          "evidence_anchors": [
+            "Durable goods",
+            "Nondurable goods",
+            "12.1",
+            "4.6",
+            "3.8"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the advance estimate of fourth-quarter 2024 real GDP in 110–160 words for a general reader. Compare its annualized growth with the third quarter, explain which components raised and offset growth, and distinguish the annual growth rate for 2024 from the fourth-quarter rate. Cite the release.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "1c4822122a8ab3786771f05b9c4f6e916a938a053ce9d1434d7b8b39fee5bf99"
+            },
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "fb4a5e643128ba6be7c4258ccba1df67f283858ea5626de609603045eaae3337"
+            }
+          ],
+          "expected_source_facts": [
+            "Q4 real GDP rose at a 2.3 percent annualized rate after 3.1 percent Q3",
+            "Consumer and government spending rose, partly offset by lower investment, and imports declined",
+            "Real annual growth 2.8 percent in 2024 versus 2023"
+          ],
+          "evidence_anchors": [
+            "annual rate of 2.3 percent",
+            "3.1 percent",
+            "decrease in investment",
+            "2.8 percent in 2024"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "energy",
+      "url": "https://www.eia.gov/outlooks/steo/archives/jan25.pdf",
+      "source_sha256": "3d3b412893d2c88532955c88fd632aecf702cb71ff10ad2249e0123fc734b40e",
+      "pdf_pages": 60,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In the overview table of U.S. energy market indicators, what shares of U.S. electricity generation does the January outlook give for coal and renewables in 2024, 2025 and 2026? Cite the table and distinguish forecasts.",
+          "source_pages": [
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "f68789e1f739d3a4962c0188a1b05d054379051b1408f3286c71ecb98ec7f9c2"
+            }
+          ],
+          "expected_source_facts": [
+            "Coal 16% for 2024 and forecast 15% in both 2025 and 2026",
+            "Renewables 23% in 2024 and forecast 25% and 27%"
+          ],
+          "evidence_anchors": [
+            "Shares of U.S. electricity generation",
+            "Coal",
+            "16%",
+            "25%",
+            "27%"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the January 2025 Short-Term Energy Outlook’s global oil price forecast in 110–160 words for a general reader. Give the 2025 and 2026 Brent prices, explain the supply and demand reasoning and describe the timing and possible effect of the Russian oil sanctions. Cite the outlook.",
+          "source_pages": [
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "f68789e1f739d3a4962c0188a1b05d054379051b1408f3286c71ecb98ec7f9c2"
+            }
+          ],
+          "expected_source_facts": [
+            "Brent forecast at $74 per barrel in 2025 and $66 in 2026",
+            "Global production expected to grow faster than demand, putting downward pressure on prices",
+            "Forecast predates January 10 sanctions, which could reduce Russian oil exports"
+          ],
+          "evidence_anchors": [
+            "$74 per barrel",
+            "$66/b",
+            "global oil demand",
+            "additional sanctions",
+            "January 10"
+          ]
+        }
+      ]
+    }
+  ]
+}

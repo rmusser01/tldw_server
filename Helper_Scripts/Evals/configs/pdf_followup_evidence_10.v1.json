@@ -1,0 +1,266 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "compost",
+      "url": "https://www3.epa.gov/recyclecity/pdf/compost-guide.pdf",
+      "source_sha256": "6161318836c22258805c4f4223212fd911730b82ac0ef88d1593acfcd1a608d3",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the rotten egg smell and ammonia smell entries in Troubleshooting Your Pile. Give the cause or causes and remedy for each, including the examples of coarse browns. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "927968e25a5c5fc368d50be12fe12ab315ff57f0c1bc89dc82c5949d334feb46"
+            }
+          ],
+          "expected_source_facts": [
+            "Rotten egg smell is linked to insufficient air or too much moisture. Turn the pile and add coarse browns.",
+            "Ammonia smell is linked to too much nitrogen. Add coarse browns.",
+            "Sawdust and leaves are the examples."
+          ],
+          "evidence_anchors": [
+            "Rotten egg smell",
+            "Ammonia smell",
+            "coarse browns"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain how to make compost, including the mix of browns and greens, how to bury fruit and vegetable waste, when to aerate and how to tell it is ready. Include the warning about houseplants. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "927968e25a5c5fc368d50be12fe12ab315ff57f0c1bc89dc82c5949d334feb46"
+            }
+          ],
+          "expected_source_facts": [
+            "Generally use three parts browns to one part greens. Bury produce waste under 10 inches of compost material.",
+            "Turn and fluff when adding to the pile unless the bin has a turner.",
+            "Dark rich material at the bottom with no food or yard remnants signals readiness. Woody chunks can remain.",
+            "Do not use as potting soil for houseplants because vegetable or grass seeds may remain."
+          ],
+          "evidence_anchors": [
+            "three parts browns",
+            "10 inches",
+            "potting soil for houseplants"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hubble",
+      "url": "https://science.nasa.gov/wp-content/uploads/2024/04/hubble-discoveries-dec2012-stsci-01evsq31kfxnxsnzq6aekb1kh7.pdf",
+      "source_sha256": "6c33d4e5673c794988cdd0c8da43d0b6896083508a8ed96540eb20b2446ba209",
+      "pdf_pages": 115,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare Cepheid variable stars with supernovae as distance indicators. How do astronomers measure distances using Cepheids, why can the other method reach farther, and what did the distant explosions reveal about expansion? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 18,
+              "extracted_page_sha256": "54b1d76edf976b4441967ba47984d6d6fff6d66fb2d82927dc61e099d297801c"
+            },
+            {
+              "pdf_page": 26,
+              "extracted_page_sha256": "fcebf316e894216b432ebbaf10834487747b32b8fcad3fea1432678d59686650"
+            }
+          ],
+          "expected_source_facts": [
+            "Pulsation cycles indicate intrinsic brightness. Compare that with apparent brightness to infer distance.",
+            "Exploding stars are brighter and can probe farther than Cepheids.",
+            "The supernova observations revealed accelerating expansion rather than slowing."
+          ],
+          "evidence_anchors": [
+            "inherent brightness",
+            "incredible brightness",
+            "speeding up"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain Hubble’s contribution to estimating the age of the universe using Cepheid variable stars. Include how the stars indicate distance, the earlier age range, the study size, and the revised age and uncertainty reported in the book. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 18,
+              "extracted_page_sha256": "54b1d76edf976b4441967ba47984d6d6fff6d66fb2d82927dc61e099d297801c"
+            },
+            {
+              "pdf_page": 19,
+              "extracted_page_sha256": "fd6d280563df92a78da1afeb2d63941cc25e67e5acea0a15071c2e0162325e26"
+            }
+          ],
+          "expected_source_facts": [
+            "Cycles reveal intrinsic brightness. Compare apparent brightness to determine distance.",
+            "Before Hubble the estimate was 10–20 billion years. Studying 31 Cepheids helped determine the expansion rate.",
+            "Combined observations yielded 13.7 billion years, plus or minus a few hundred million years."
+          ],
+          "evidence_anchors": [
+            "pulsing star",
+            "31 Cepheid",
+            "few hundred million years"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "monarch",
+      "url": "https://mdc.mo.gov/sites/default/files/2022-06/PLS060%20Milkweeds%20%20Monarchs.pdf",
+      "source_sha256": "8920462529c9f6fd3ea1e2cf667d833c3fe63502ce97ec3efdb7eba529b236af",
+      "pdf_pages": 16,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare butterflyweed and common milkweed in the Missouri nursery garden guide. Describe each plant’s flowers and contrast butterflyweed’s use by monarchs with the management concern for common milkweed. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "0ba526b47fa2c7596de1e1393d8bc3c6e728aa35744a5b3dd24893e28622beff"
+            }
+          ],
+          "expected_source_facts": [
+            "Butterflyweed has bright orange flowers that attract monarchs and other pollinators.",
+            "Monarchs may use it less frequently as a host than some other milkweeds.",
+            "Common milkweed has a powerful sweet scent and can spread aggressively, requiring control."
+          ],
+          "evidence_anchors": [
+            "bright orange flowers",
+            "host plant as frequently",
+            "spread rather aggressively"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Describe the monarch life cycle from egg to flight. Explain the role of host plants, identify the hosts in Missouri, and include the number of molts, what happens in the chrysalis and the total time to adulthood. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "9e964d8a0642e5e22e4a4bbc736b0da8e88b051b940137619a88f4975011734d"
+            }
+          ],
+          "expected_source_facts": [
+            "Larvae require compatible host plants, milkweeds and sand vine in Missouri. Eggs hatch into feeding caterpillars.",
+            "Five molts precede pupation. Tissues transform into the adult in the chrysalis.",
+            "Fluid expands the emerging butterfly’s wings, which harden before flight.",
+            "Egg to adult takes four to five weeks."
+          ],
+          "evidence_anchors": [
+            "sand vine",
+            "five molts",
+            "four to five weeks"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hazard",
+      "url": "https://pubs.usgs.gov/fs/2018/3024/fs20183024.pdf",
+      "source_sha256": "ebba059a0c150570b2b61153ed604cc8642b74317bee1e982ebe1d4a899a9b65",
+      "pdf_pages": 6,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare debris-flow and hyperconcentrated-flow lahars by their proportions of sediment and water, appearance, and the kinds of sediment each transports. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "4b80c6253d6621c4a1f28491e3f6bdb8ee13aa7e08b181cd58e4b2c8e5db52c0"
+            }
+          ],
+          "expected_source_facts": [
+            "Debris flow has roughly equal parts sediment and water. It resembles wet concrete and carries clay through large boulders.",
+            "Hyperconcentrated flow has more water than sediment and looks oily or creamy.",
+            "It carries mainly sand but can roll large rocks along the channel bed."
+          ],
+          "evidence_anchors": [
+            "roughly equal proportions",
+            "oily or creamy",
+            "dominantly sand"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain how rainfall runoff on volcanic ash creates lahars and changes river channels. Include why repeated smaller events matter and what happened after the Mount Pinatubo eruption. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 5,
+              "extracted_page_sha256": "a6fe3e43c5a338efb09a4a6cf0ca89341085fcbb97f29c31567d78c66385a0f9"
+            }
+          ],
+          "expected_source_facts": [
+            "Ash reduces absorption. Runoff picks up ash and other loose material, forming lahars.",
+            "Flows can erode channels, and deposits can overwhelm them and redirect rivers.",
+            "Smaller repeated flows can have cumulative effects over years.",
+            "After the 1991 eruption rain-generated lahars persisted for years, destroyed villages and harmed local economies."
+          ],
+          "evidence_anchors": [
+            "absorb rainfall",
+            "change course",
+            "local economies"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "thermal",
+      "url": "https://www.energy.gov/sites/prod/files/2014/01/f7/geothermal_groundsource_heatpumps.pdf",
+      "source_sha256": "3b1443c0533ce5d050dbca044fe30ffa5ec36e0be7e51e76dcdbff5b898e48bb",
+      "pdf_pages": 24,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare open and closed loop geothermal heat pump systems. What carries the heat in each, and which installation procedures does the presentation say are available only for one type? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "291955a28d7bf167657afeafb71f88912fa3200782c142490d588506b1b18ed2"
+            },
+            {
+              "pdf_page": 15,
+              "extracted_page_sha256": "0667210235ef2c0fdaaf1de665420c6cbc0b5c51bf9a3065d3cebcd9553ce351"
+            }
+          ],
+          "expected_source_facts": [
+            "Closed loops circulate heat transfer fluid through sealed tubes underground or underwater.",
+            "Open loops use groundwater directly.",
+            "IGSHPA installation procedures are available only for closed loop systems."
+          ],
+          "evidence_anchors": [
+            "sealed tube",
+            "groundwater directly",
+            "only available for closed loop systems"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Summarize the presentation’s advice on sizing a geothermal heat pump system and evaluating installers. Include the method for estimating loads, ground loop design, contractor checks, written terms and the scope of the warranty. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 14,
+              "extracted_page_sha256": "5be792499f6ee75de9a46532ee14c34665cd51983d65577673ae75520921d3c7"
+            },
+            {
+              "pdf_page": 15,
+              "extracted_page_sha256": "0667210235ef2c0fdaaf1de665420c6cbc0b5c51bf9a3065d3cebcd9553ce351"
+            }
+          ],
+          "expected_source_facts": [
+            "Fit the system to building use and heating and cooling loads calculated with ACCA Manual J. Size the loop for annual loads.",
+            "Check accreditation and references and get several written estimates.",
+            "Get a written contract with costs and start and stop dates.",
+            "The performance warranty should cover the installed system, beyond the pump itself."
+          ],
+          "evidence_anchors": [
+            "ACCA Manual J",
+            "annual loads",
+            "check references",
+            "guarantees performance"
+          ]
+        }
+      ]
+    }
+  ]
+}

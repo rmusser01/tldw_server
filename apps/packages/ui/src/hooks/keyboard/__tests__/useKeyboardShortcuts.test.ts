@@ -18,6 +18,18 @@ const createKeyboardEvent = (overrides?: Partial<KeyboardEvent>) => {
 }
 
 describe("executeKeyboardShortcuts", () => {
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    "leaves IME confirmation to the input method (%o)",
+    (flags) => {
+      const event = createKeyboardEvent({ key: "Enter", ...flags })
+      const action = vi.fn()
+      executeKeyboardShortcuts(event, [{ shortcut: { key: "Enter" }, action }])
+      expect(action).not.toHaveBeenCalled()
+      expect(event.preventDefault).not.toHaveBeenCalled()
+      expect(event.stopPropagation).not.toHaveBeenCalled()
+    }
+  )
+
   it("runs matching shortcut action and default prevention", () => {
     const action = vi.fn()
     const shortcuts: KeyboardShortcutConfig[] = [
@@ -78,4 +90,3 @@ describe("executeKeyboardShortcuts", () => {
     expect(event.stopPropagation).not.toHaveBeenCalled()
   })
 })
-

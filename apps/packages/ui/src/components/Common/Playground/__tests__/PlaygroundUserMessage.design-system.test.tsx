@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
+
+import { message } from "antd"
+const announce = vi.hoisted(() => vi.fn())
+vi.mock("@/hooks/useAnnounce", () => ({ useAnnounce: () => announce }))
 
 import { PlaygroundUserMessageBubble } from "../PlaygroundUserMessage"
 
@@ -58,12 +62,13 @@ vi.mock("@/store/ui-mode", () => ({
     selector({ mode: uiMode.value })
 }))
 
+const setReplyTarget = vi.hoisted(() => vi.fn())
 vi.mock("@/store/option", () => ({
   useStoreMessageOption: (
     selector: (state: { setReplyTarget: (...args: unknown[]) => void }) => unknown
   ) =>
     selector({
-      setReplyTarget: vi.fn()
+      setReplyTarget
     })
 }))
 
@@ -86,7 +91,30 @@ const renderUserMessage = (
     />
   )
 
+it.each([
+  ["# **Read** [[Guide|the guide]]\n- [ ] Check `<think>example</think>`", "Read the guide Check <think>example</think>"],
+  ["x".repeat(138) + "👩🏽‍💻more", "x".repeat(138) + "👩🏽‍💻…"]
+])("previews the chosen user message without losing its identity for %j", (message, preview) => {
+  renderUserMessage({ message, isProcessing: false, messageView: "research", serverMessageId: "saved" })
+  fireEvent.click(screen.getByRole("button", { name: "Reply" }))
+  expect(setReplyTarget).toHaveBeenLastCalledWith({ id: "saved", name: "You", isBot: false, preview })
+})
+
 describe("Playground user message design-system badges", () => {
+  it("keeps a readable counter and touch-sized branch controls", () => {
+    const previous = vi.fn()
+    renderUserMessage({
+      variants: [{ id: "a" }, { id: "b" }],
+      activeVariantIndex: 1,
+      onSwipePrev: previous
+    })
+    expect(screen.getByText("2 / 2")).toHaveClass("text-caption")
+    const back = screen.getByRole("button", { name: "Previous branch" })
+    expect(back).toHaveClass("[@media(pointer:coarse)]:min-h-11")
+    fireEvent.click(back)
+    expect(previous).toHaveBeenCalledOnce()
+  })
+
   it("renders system and message-type chips through the shared Badge", () => {
     renderUserMessage({
       role: "system",
@@ -153,7 +181,33 @@ describe("Playground user message design-system badges", () => {
 // card of the same colour and width.
 describe("Playground user message turn styling", () => {
   afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
     uiMode.value = "standard"
+  })
+
+  it("confirms a copy only after the user message reaches the clipboard", async () => {
+    const error = vi.spyOn(message, "error")
+    let finish!: () => void
+    const writeText = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    vi.stubGlobal("navigator", { clipboard: { writeText } })
+    renderUserMessage({ isProcessing: false, messageView: "research" })
+    const copy = screen.getByRole("button", { name: "copyToClipboard" })
+    fireEvent.click(copy)
+    expect(writeText).toHaveBeenCalledWith("Review this research plan.")
+    expect(copy.querySelector(".lucide-check")).toBeNull()
+    expect(announce).not.toHaveBeenCalled()
+    await act(async () => finish())
+    expect(copy.querySelector(".lucide-check")).toBeInTheDocument()
+    expect(announce).toHaveBeenCalledWith("Copied")
+
+    writeText.mockRejectedValueOnce(new Error("private"))
+    fireEvent.click(copy)
+    const feedback = "Couldn't copy. Check clipboard permissions and try again."
+    await waitFor(() => expect(announce).toHaveBeenLastCalledWith(feedback, "assertive"))
+    expect(error).toHaveBeenCalledWith(feedback)
+    expect(copy.querySelector(".lucide-check")).toBeNull()
+    message.destroy()
   })
 
   const bubble = () =>

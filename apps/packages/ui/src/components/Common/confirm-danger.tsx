@@ -9,6 +9,8 @@ export type ConfirmDangerOptions = {
   cancelText?: string
   /** Defaults to true for destructive actions */
   danger?: boolean
+  /** Let the dialog restore focus before a confirmed action removes its trigger. */
+  waitForClose?: boolean
   /** Which button receives autofocus */
   autoFocusButton?: "ok" | "cancel"
 }
@@ -31,8 +33,8 @@ export function useConfirmDanger() {
     } = options
 
     return new Promise((resolve) => {
-      let settled = false
-      const instance = modal.confirm({
+      let confirmed = false
+      modal.confirm({
         title,
         icon: <ExclamationCircleFilled />,
         content,
@@ -44,20 +46,12 @@ export function useConfirmDanger() {
         keyboard: true,
         focusable: { autoFocusButton },
         onOk: () => {
-          if (!settled) {
-            settled = true
-            resolve(true)
-          }
+          confirmed = true
+          if (!options.waitForClose) resolve(true)
         },
-        onCancel: () => {
-          if (!settled) {
-            settled = true
-            resolve(false)
-          }
-        }
+        onCancel: () => resolve(false),
+        afterClose: () => resolve(confirmed)
       })
-
-      void instance
     })
   }, [modal])
 }

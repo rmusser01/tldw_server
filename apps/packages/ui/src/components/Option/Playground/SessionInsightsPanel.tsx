@@ -71,7 +71,7 @@ export const SessionInsightsPanel: React.FC<Props> = ({ t, insights }) => {
           <button
             type="button"
             onClick={() => setProviderFilter("all")}
-            className={`rounded-full border px-2 py-0.5 ${
+            className={`rounded-lg border px-2 py-0.5 ${
               providerFilter === "all"
                 ? "border-primary/40 bg-primary/10 text-primaryStrong"
                 : "border-border bg-surface text-text-muted"
@@ -84,7 +84,7 @@ export const SessionInsightsPanel: React.FC<Props> = ({ t, insights }) => {
               key={provider.providerKey}
               type="button"
               onClick={() => setProviderFilter(provider.providerKey)}
-              className={`rounded-full border px-2 py-0.5 ${
+              className={`rounded-lg border px-2 py-0.5 ${
                 providerFilter === provider.providerKey
                   ? "border-primary/40 bg-primary/10 text-primaryStrong"
                   : "border-border bg-surface text-text-muted"
@@ -132,7 +132,7 @@ export const SessionInsightsPanel: React.FC<Props> = ({ t, insights }) => {
                         prev === row.key ? null : row.key
                       )
                     }
-                    className="rounded border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:bg-surface2 hover:text-text"
+                    className="rounded-lg border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     {expandedModelKey === row.key
                       ? t("common:hideDetails", "Hide details")

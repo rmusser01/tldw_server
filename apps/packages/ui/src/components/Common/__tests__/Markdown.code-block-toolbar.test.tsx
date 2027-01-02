@@ -49,7 +49,8 @@ describe.each(["github", "compact"] as const)(
       const copy = screen.getByRole("button", { name: "Copy code" })
       const block = copy.closest("[data-code-block]") as HTMLElement
       expect(block).not.toBeNull()
-      expect(within(block).getByText("python")).toBeInTheDocument()
+      expect(within(block).getByText("python")).toHaveClass("text-caption", "[overflow-wrap:anywhere]")
+      expect(copy).toHaveClass("min-h-7", "min-w-7")
       expect(block.querySelector("pre")).not.toBeNull()
     })
 
@@ -68,7 +69,7 @@ describe.each(["github", "compact"] as const)(
       const copied = await screen.findByText("Copied")
       // Announced from a status region outside the button: a button's
       // accessible name hides its content from screen readers.
-      expect(copied.closest('[role="status"]')).not.toBeNull()
+      expect(copied.closest('[role="status"]')).toHaveClass("text-caption")
       expect(screen.getByRole("button", { name: "Copy code" })).not.toContainElement(copied)
       await act(async () => {
         vi.advanceTimersByTime(4_000)

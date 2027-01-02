@@ -468,10 +468,10 @@
     "message": "Server"
   },
   "serverChatsUnavailableNotConnected": {
-    "message": "Server chats are available once you connect to your tldw server."
+    "message": "Connect to your server to see your chats."
   },
   "serverChatsUnavailableServerError": {
-    "message": "Server chats unavailable right now. Check your server logs or try again."
+    "message": "Could not load server chats."
   },
   "fileChanges": {
     "message": "File changes"
@@ -628,12 +628,12 @@
     "description": "Command palette description text explaining the web search toggle."
   },
   "commandPalette_ingestPage": {
-    "message": "Ingest Current Page",
-    "description": "Command palette action label to ingest the current page into knowledge."
+    "message": "Add files or links",
+    "description": "Command palette action that opens Quick Ingest."
   },
   "commandPalette_ingestDesc": {
-    "message": "Save this page to your knowledge base",
-    "description": "Command palette description text explaining page ingestion into knowledge."
+    "message": "Open Quick Ingest to choose what to add",
+    "description": "Explains that the user chooses what to add."
   },
   "commandPalette_switchModel": {
     "message": "Switch Model",
@@ -698,6 +698,27 @@
   },
   "notesSearch_exportNoteSuccess": {
     "message": "Exported ({{size}})"
+  },
+  "notesSearch_exportCancelled": {
+    "message": "Export cancelled"
+  },
+  "notesSearch_exportEmpty": {
+    "message": "No notes to export"
+  },
+  "notesSearch_exportSelectionEmpty": {
+    "message": "No selected notes to export"
+  },
+  "notesSearch_exportIncompleteCount": {
+    "message": "Exported {{count}} of {{total}} matching notes."
+  },
+  "notesSearch_exportIncomplete": {
+    "message": "The file contains {{count}} notes and may be incomplete."
+  },
+  "notesSearch_exportNarrowSearch": {
+    "message": "Narrow your search to export fewer notes at a time."
+  },
+  "notesSearch_exportTryAgain": {
+    "message": "Try exporting again."
   },
   "notesSearch_exportSuccess": {
     "message": "Exported {{count}} notes ({{size}})"
@@ -3009,7 +3030,7 @@
     "message": "Sending..."
   },
   "playground_composer_coreTools": {
-    "message": "Conversation options"
+    "message": "Chat options"
   },
   "playground_composer_captureTools": {
     "message": "Capture and assist tools"
@@ -3144,7 +3165,7 @@
     "message": "Future messages in this chat will sync to your tldw server."
   },
   "playground_composer_persistence_serverBenefits": {
-    "message": "This keeps a durable record in server history so you can reopen the conversation later, access it from other browsers, and run server-side analytics over your chats."
+    "message": "This keeps a durable record in server history so you can reopen the chat later, access it from other browsers, and run server-side analytics over your chats."
   },
   "playground_composer_persistence_serverCharacterRequired": {
     "message": "Unable to find or create a default assistant character on the server. Try again from the Characters page."
@@ -3162,16 +3183,16 @@
     "message": "Saved on your server"
   },
   "playground_composer_persistence_serverInlineBody": {
-    "message": "This chat is saved on your tldw server and on this device, so you can reopen it from server history, keep a long-term record, and analyze it alongside other conversations."
+    "message": "This chat is saved on your tldw server and on this device, so you can reopen it from server history, keep a long-term record, and analyze it alongside other chats."
   },
   "playground_characterChat_sessionFallbackTitle": {
     "message": "{{name}} role-play"
   },
   "playground_composer_conversationTags": {
-    "message": "Conversation tags"
+    "message": "Chat tags"
   },
   "playground_composer_stateHelp": {
-    "message": "Default state is “in-progress.” Update it as the conversation progresses."
+    "message": "The default state is “in-progress.” Update it as the chat progresses."
   },
   "playground_composer_topicPlaceholder": {
     "message": "Topic label (optional)"
@@ -3207,7 +3228,7 @@
     "message": "Save snippet"
   },
   "playground_composer_saveSnippetHelp": {
-    "message": "Store this message as a knowledge snippet with a backlink to this conversation."
+    "message": "Store this message as a knowledge snippet with a backlink to this chat."
   },
   "playground_composer_tagsLabel": {
     "message": "Tags (comma separated)"
@@ -3273,7 +3294,7 @@
     "message": "Comparing {{count}} models"
   },
   "playground_composer_compareActiveSummary": {
-    "message": "Active models next turn: {{label}}"
+    "message": "Models for your next message: {{label}}"
   },
   "playground_composer_compareModelPickerLabel": {
     "message": "Select models"
@@ -3294,13 +3315,13 @@
     "message": "Compare limit reached"
   },
   "playground_composer_compareMaxModels": {
-    "message": "You can compare up to {{limit}} models per turn."
+    "message": "You can compare up to {{limit}} models per message."
   },
   "playground_composer_compareMaxModelsTrimmed": {
-    "message": "Compare is limited to {{limit}} models per turn. Using the first {{limit}} selected models."
+    "message": "You selected more than {{limit}} models. Only the first {{limit}} will receive this message."
   },
   "playground_composer_compareMaxLabel": {
-    "message": "Max models per turn"
+    "message": "Maximum models per message"
   },
   "playground_composer_compareMaxHelper": {
     "message": "Selected {{current}} / {{limit}}"
@@ -3342,7 +3363,7 @@
     "message": "Open each selected answer as its own chat"
   },
   "playground_composer_compareThreadLabel": {
-    "message": "Per-model thread"
+    "message": "Chat with this model"
   },
   "playground_composer_compareThreadShared": {
     "message": "You (shared)"
@@ -4239,16 +4260,16 @@
     "message": "Temporary messages can remain on this device across reloads until you close or clear the chat. They are not added to server history. Draft text may remain on this device."
   },
   "sidepanel_composer_tempChatConfirmContent": {
-    "message": "This will clear your current conversation. New Temporary messages can remain on this device across reloads until you close or clear the chat. They will not be added to server history."
+    "message": "This will clear your current chat. Messages in the new Temporary chat can stay on this device across reloads until you close or clear the chat. They will not be added to server history."
   },
   "sidepanel_composer_tempChatDisableConfirmContent": {
-    "message": "This will clear your current Temporary conversation. New messages can be stored in chat history."
+    "message": "This will clear your current Temporary chat. New messages can be stored in chat history."
   },
   "option_temporaryChat": {
     "message": "Temporary chat (on this device)"
   },
   "temporaryChatDiscardConfirmation": {
-    "message": "Discard this Temporary conversation?\n\nCancel keeps it on this device so you can copy messages before continuing. OK discards its messages."
+    "message": "Discard this Temporary chat?\n\nCancel keeps it on this device so you can copy messages before continuing. OK discards its messages."
   },
   "multiSelect_deleteAndCloseConfirmBody": {
     "message": "Saved chats go to Trash. Selected tabs close on this device. Closing a Temporary tab discards its messages."

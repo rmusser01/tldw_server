@@ -30,7 +30,7 @@ import { CharacterSelect } from "@/components/Common/CharacterSelect";
 import { ChatQueuePanel } from "@/components/Common/ChatQueuePanel";
 import { type KnowledgeTab } from "@/components/Knowledge";
 import type { SlashCommandItem } from "@/components/Sidepanel/Chat/SlashCommandMenu";
-import { isFirefoxTarget } from "@/config/platform";
+import { isComposerComposing } from "@/hooks/useComposerCombobox";
 import { STT_DEFAULTS } from "@/config/ui-constants";
 import { getDesignSystemState } from "@/design-system";
 import { generateID } from "@/db/dexie/helpers";
@@ -389,6 +389,8 @@ type ComposerPopoverKey =
   | "send";
 
 const FOLLOW_UP_RESEARCH_PROMPT_PREFIX = "Follow up on this research:";
+const RESEARCH_ACTION_CLASS =
+  "inline-flex min-h-7 max-w-full items-center rounded-lg border border-border px-2 py-0.5 text-control text-text hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:min-h-11";
 const CASUAL_COMPOSER_MAX_HEIGHT_PX = 120;
 const PRO_COMPOSER_MAX_HEIGHT_PX = 160;
 
@@ -591,7 +593,10 @@ export const PlaygroundForm = ({
     setIncludeAttachedResearchAsBackground,
   ] = React.useState(Boolean(attachedResearchContext));
   const [pendingAttachmentFollowUp, setPendingAttachmentFollowUp] =
-    React.useState<ResearchFollowUpTarget | null>(null);
+    React.useState<{
+      source: "pinned" | "history";
+      target: ResearchFollowUpTarget;
+    } | null>(null);
   const [followUpResearchPending, setFollowUpResearchPending] =
     React.useState(false);
   const followUpResearchPendingRef = React.useRef(false);
@@ -1454,7 +1459,7 @@ export const PlaygroundForm = ({
     removeDocument,
     clearSelectedDocuments,
     reloadTabs,
-    handleMentionsOpen,
+    tabNotice,
   } = useTabMentions(textareaRef);
 
   const { data: composerModels, isFetching: composerModelsFetching, isError: composerModelsFailed, refetch: retryComposerModels } = useChatModelCatalog(isConnectionReady);
@@ -1735,7 +1740,7 @@ export const PlaygroundForm = ({
   const personaHistoryUnavailable = isProtectedTrackedPersonaUnavailable(Boolean(historySelection),
     effectiveAssistantState?.mode === "tracked_persona" ? "persona" : null, "tracked");
   const personaSubmitDisabledReason = personaHistoryUnavailable
-    ? t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.") : null;
+    ? t("option:assistant.trackedPersonaUnavailable", "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat.") : null;
   personaSubmitDisabledReasonRef.current = personaSubmitDisabledReason;
   const captureSelectionFence = historySelection?.fence;
   const resetSelectedHistory = historySelection?.reset;
@@ -2544,7 +2549,7 @@ export const PlaygroundForm = ({
       deltas.push(
         t(
           "playground:composer.delta.knowledge",
-          "Knowledge panel state changed",
+          "Search & Context changed",
         ),
       );
     }
@@ -3630,7 +3635,7 @@ export const PlaygroundForm = ({
   });
 
   React.useEffect(() => {
-    textAreaFocus();
+    if (document.activeElement === document.body) textAreaFocus();
   }, [textAreaFocus]);
 
   const notifyImageAttachmentDisabled = React.useCallback(() => {
@@ -3825,6 +3830,7 @@ export const PlaygroundForm = ({
   const handleTextareaKeyDown = (
     e: React.KeyboardEvent<HTMLTextAreaElement>,
   ) => {
+    if (e.defaultPrevented || isComposerComposing(e, typing)) return;
     if (handleCollapsedKeyDown(e)) return;
     handleKeyDown(e);
   };
@@ -4158,21 +4164,15 @@ export const PlaygroundForm = ({
   }, [closeComposerPopoversExcept, setOpenModelSettings]);
   // `/new` takes the header's New chat path (CC-11).
   const startNewChat = React.useCallback(() => void startSavedChat({ clearChat, setTemporaryChat, setSelectedCharacter }), [clearChat, setSelectedCharacter, setTemporaryChat]);
-  const {
-    showSlashMenu,
-    slashActiveIndex,
-    setSlashActiveIndex,
-    filteredSlashCommands,
-    resolveSubmissionIntent,
-    confirmOrRejectUnknownSlash,
-    activeImageCommand,
-    handleSlashCommandSelect: slashHandleSelect,
-    runStandaloneCommand,
-  } = useSlashCommands({
+  const slash = useSlashCommands({
     chatMode, setChatMode, webSearch, setWebSearch, handleImageUpload, imageBackendDefaultTrimmed, imageBackendLabel,
     currentMessage: form.values.message, onNewChat: startNewChat, clearSourceDraft: composerInput.clearDraft,
   });
 
+  const {
+    resolveSubmissionIntent, confirmOrRejectUnknownSlash, activeImageCommand,
+    handleSlashCommandSelect: slashHandleSelect, runStandaloneCommand,
+  } = slash;
   const handleSlashCommandSelect = React.useCallback(
     (command: SlashCommandItem) => {
       slashHandleSelect(command, form.setFieldValue.bind(form), textareaRef);
@@ -4460,7 +4460,7 @@ export const PlaygroundForm = ({
     Modal.confirm({
       title: t(
         "playground:composer.clearContextConfirmTitle",
-        "Clear conversation?",
+        "Clear chat?",
       ),
       content: t(
         "playground:composer.clearContextConfirmContent",
@@ -4636,13 +4636,15 @@ export const PlaygroundForm = ({
     textAreaFocus,
   ]);
 
+  const voiceLabelId = React.useId();
   const voiceChatSettingsFields = (
     <>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span id={`${voiceLabelId}-model`} className="text-control text-text-muted">
           {t("playground:voiceChat.modelLabel", "Voice model")}
         </span>
         <Select
+          aria-labelledby={`${voiceLabelId}-model`}
           size="small"
           value={voiceChatModel || ""}
           options={voiceChatModelOptions}
@@ -4650,10 +4652,11 @@ export const PlaygroundForm = ({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span id={`${voiceLabelId}-pause`} className="text-control text-text-muted">
           {t("playground:voiceChat.pauseLabel", "Auto-send pause (ms)")}
         </span>
         <InputNumber
+          aria-labelledby={`${voiceLabelId}-pause`}
           size="small"
           min={200}
           max={5000}
@@ -4664,10 +4667,11 @@ export const PlaygroundForm = ({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span id={`${voiceLabelId}-trigger`} className="text-control text-text-muted">
           {t("playground:voiceChat.triggerLabel", "Trigger phrases")}
         </span>
         <Input
+          aria-labelledby={`${voiceLabelId}-trigger`}
           size="small"
           placeholder={t(
             "playground:voiceChat.triggerPlaceholder",
@@ -4686,10 +4690,11 @@ export const PlaygroundForm = ({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span id={`${voiceLabelId}-mode`} className="text-control text-text-muted">
           {t("playground:voiceChat.ttsModeLabel", "Response audio")}
         </span>
         <Radio.Group
+          aria-labelledby={`${voiceLabelId}-mode`}
           size="small"
           optionType="button"
           value={voiceChatTtsMode}
@@ -4704,7 +4709,7 @@ export const PlaygroundForm = ({
         </Radio.Group>
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.sourceLabel", "Input source")}
         </span>
         <AudioSourcePicker
@@ -4728,23 +4733,25 @@ export const PlaygroundForm = ({
         />
       </div>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-text-muted">
+        <span id={`${voiceLabelId}-resume`} className="text-control text-text-muted">
           {t(
             "playground:voiceChat.autoResume",
             "Continue listening after response",
           )}
         </span>
         <Switch
+          aria-labelledby={`${voiceLabelId}-resume`}
           size="small"
           checked={voiceChatAutoResume}
           onChange={(checked) => setVoiceChatAutoResume(checked)}
         />
       </div>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-text-muted">
+        <span id={`${voiceLabelId}-interrupt`} className="text-control text-text-muted">
           {t("playground:voiceChat.bargeIn", "Interrupt while speaking")}
         </span>
         <Switch
+          aria-labelledby={`${voiceLabelId}-interrupt`}
           size="small"
           checked={voiceChatBargeIn}
           onChange={(checked) => setVoiceChatBargeIn(checked)}
@@ -4999,46 +5006,7 @@ export const PlaygroundForm = ({
 
   const composerDraftSendable = hasSendableDraft({ message: form.values.message, image: form.values.image, attachmentCount: selectedDocuments.length + uploadedFiles.length, hasImportedContext: Boolean(importedSidepanelContext), pinnedResultCount: sendablePins(ragPinnedResults, { fileRetrievalEnabled }).length });
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (!isFirefoxTarget) {
-      if (e.key === "Process" || e.key === "229") return;
-    }
-
-    if (showSlashMenu) {
-      if (e.key === "ArrowDown" && filteredSlashCommands.length > 0) {
-        e.preventDefault();
-        setSlashActiveIndex((prev) =>
-          prev + 1 >= filteredSlashCommands.length ? 0 : prev + 1,
-        );
-        return;
-      }
-      if (e.key === "ArrowUp" && filteredSlashCommands.length > 0) {
-        e.preventDefault();
-        setSlashActiveIndex((prev) =>
-          prev <= 0 ? filteredSlashCommands.length - 1 : prev - 1,
-        );
-        return;
-      }
-      if (
-        (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) &&
-        filteredSlashCommands.length > 0
-      ) {
-        e.preventDefault();
-        const command = filteredSlashCommands[slashActiveIndex];
-        if (command) {
-          handleSlashCommandSelect(command);
-        }
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        form.setFieldValue(
-          "message",
-          form.values.message.replace(/^\s*\//, ""),
-        );
-        return;
-      }
-    }
-
+    if (slash.showSlashMenu && slash.handleSlashKeyDown(e, handleSlashCommandSelect)) return;
     if (
       showMentions &&
       (e.key === "ArrowDown" ||
@@ -5049,26 +5017,23 @@ export const PlaygroundForm = ({
       return;
     }
 
+    if (!handleChatInputKeyDown({ e, sendWhenEnter, typing, isSending: false })) return;
+    e.preventDefault();
     if (!isConnectionReady) {
-      if (handleChatInputKeyDown({ e, sendWhenEnter, typing, isSending: false })) {
-        e.preventDefault();
-        if (composerDraftSendable) notifySendNeedsConnection(notificationApi, t, connectionPending);
+      if (composerDraftSendable) notifySendNeedsConnection(notificationApi, t, connectionPending);
+      return;
+    }
+    if (historySelectionPending) {
+      if (composerDraftSendable) {
+        notificationApi.info({
+          key: "playground-send-needs-history",
+          message: t("playground:composer.historyPendingSend", "Your message wasn’t sent. Try again when chat history finishes loading."),
+        });
       }
       return;
     }
-
-    if (
-      handleChatInputKeyDown({
-        e,
-        sendWhenEnter,
-        typing,
-        isSending: false,
-      })
-    ) {
-      e.preventDefault();
-      stopListening();
-      handleComposerSend();
-    }
+    stopListening();
+    handleComposerSend();
   };
 
   const handleCollapsedKeyDown = React.useCallback(
@@ -5468,7 +5433,7 @@ export const PlaygroundForm = ({
   const shouldCompactComposerTextarea =
     !composerTextareaExpanded &&
     !contextToolsOpen &&
-    !showSlashMenu &&
+    !slash.showSlashMenu &&
     !showMentions &&
     !isSending &&
     !isMessageCollapsed &&
@@ -5844,7 +5809,7 @@ export const PlaygroundForm = ({
         disabled={isSending}
         aria-label={voiceChatStatusLabel}
         data-testid="voice-chat-button"
-        className={`flex items-center gap-1.5 rounded-full px-2 py-1.5 text-sm transition ${
+        className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm transition ${
           voiceChat.state === "error"
             ? "bg-danger/10 text-danger"
             : voiceChatEnabled && voiceChat.state !== "idle"
@@ -5990,10 +5955,59 @@ export const PlaygroundForm = ({
       </Button>
     </>
   ) : null;
+  const renderResearchConfirmation = (
+    source: "pinned" | "history",
+    runId: string,
+  ) => {
+    if (pendingAttachmentFollowUp?.source !== source ||
+        pendingAttachmentFollowUp.target.run_id !== runId) {
+      return null;
+    }
+    const { target } = pendingAttachmentFollowUp;
+    const buttonClass = `${RESEARCH_ACTION_CLASS} ${
+      source === "pinned" ? "bg-surface2" : "bg-surface"
+    }`;
+    return (
+      <div className={`space-y-2 rounded-lg border border-border px-3 py-2 text-caption text-text ${
+        source === "pinned" ? "bg-surface" : "mt-2 bg-surface2"
+      }`}>
+        <div className="font-medium">
+          {t("playground:actions.prepareFollowUpTitle", "Prepare follow-up?")}
+        </div>
+        <div className="text-text-muted">
+          {t(
+            "playground:actions.prepareFollowUpBody",
+            'This will use "{{query}}" and prefill a follow-up research prompt in the composer.',
+            { query: target.query },
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className={buttonClass}
+            onClick={() => {
+              onPrepareResearchFollowUp?.(target);
+              setPendingAttachmentFollowUp(null);
+            }}
+          >
+            {t("playground:actions.prepareFollowUp", "Prepare follow-up")}
+          </button>
+          <button
+            type="button"
+            className={buttonClass}
+            onClick={() => setPendingAttachmentFollowUp(null)}
+          >
+            {t("common:cancel", "Cancel")}
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   const rawRequestAttachedResearchPanel = attachedResearchContextDraft ? (
     <div
       data-testid="attached-research-context-panel"
-      className="space-y-3 rounded-md border border-border bg-surface px-3 py-3"
+      className="space-y-3 rounded-lg border border-border bg-surface px-3 py-3 [overflow-wrap:anywhere]"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -6007,7 +6021,7 @@ export const PlaygroundForm = ({
             {attachedResearchContextDraft.query}
           </p>
         </div>
-        <div className="space-y-1 text-right text-[11px] text-text-muted">
+        <div className="space-y-1 text-right text-caption text-text-muted">
           <div>
             {t("playground:tools.attachedResearchRunId", "Run ID")}:{" "}
             <span className="font-mono">
@@ -6190,9 +6204,9 @@ export const PlaygroundForm = ({
                 <div role="status" aria-label={t("mediaHandoff.conflictLabel", "Media handoff conflict")} className="mb-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">
                   <p>{t("mediaHandoff.conflict", "Your composer already has a draft. Insert the media source, replace your draft, or cancel the import.")}</p>
                   <div className="flex flex-wrap gap-2">
-                    <button type="button" className="min-h-7 rounded border border-border px-3 py-1" onClick={() => { void acceptMediaHandoff(mediaHandoffConflict.token, mediaHandoffConflict.owner, "insert"); }}>{t("mediaHandoff.insert", "Insert media source")}</button>
-                    <button type="button" className="min-h-7 rounded border border-border px-3 py-1" onClick={() => { void acceptMediaHandoff(mediaHandoffConflict.token, mediaHandoffConflict.owner, "replace"); }}>{t("mediaHandoff.replace", "Replace current draft")}</button>
-                    <button type="button" className="min-h-7 rounded border border-border px-3 py-1" onClick={cancelMediaHandoff}>{t("mediaHandoff.cancel", "Cancel import")}</button>
+                    <button type="button" className="min-h-7 rounded-lg border border-border px-3 py-1" onClick={() => { void acceptMediaHandoff(mediaHandoffConflict.token, mediaHandoffConflict.owner, "insert"); }}>{t("mediaHandoff.insert", "Insert media source")}</button>
+                    <button type="button" className="min-h-7 rounded-lg border border-border px-3 py-1" onClick={() => { void acceptMediaHandoff(mediaHandoffConflict.token, mediaHandoffConflict.owner, "replace"); }}>{t("mediaHandoff.replace", "Replace current draft")}</button>
+                    <button type="button" className="min-h-7 rounded-lg border border-border px-3 py-1" onClick={cancelMediaHandoff}>{t("mediaHandoff.cancel", "Cancel import")}</button>
                   </div>
                 </div>
               ) : null}
@@ -6365,7 +6379,7 @@ export const PlaygroundForm = ({
                         onClick={insertHandoffDraft}
                         disabled={sidepanelImportPending}
                         aria-busy={sidepanelImportPending || undefined}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-11 rounded-lg border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {t(
                           sidepanelContextOnlyCopy ? "playground:sidepanelHandoff.addPageReferences" : "playground:sidepanelHandoff.insert",
@@ -6377,7 +6391,7 @@ export const PlaygroundForm = ({
                         onClick={replaceWithHandoffDraft}
                         disabled={sidepanelImportPending}
                         aria-busy={sidepanelImportPending || undefined}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-11 rounded-lg border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {t(
                           "playground:sidepanelHandoff.replace",
@@ -6387,13 +6401,13 @@ export const PlaygroundForm = ({
                       </> : null}
                       {sidepanelHandoffConflict.handoff.hasText === false && sidepanelOptionReview.length > 0 ? <button
                         type="button" onClick={applySidepanelOptions} disabled={sidepanelImportPending || !includeSidepanelOptions}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text focus-visible:ring-2 focus-visible:ring-focus">
+                        className="min-h-11 rounded-lg border border-border bg-surface px-3 py-1 text-xs text-text focus-visible:ring-2 focus-visible:ring-focus">
                         {t("playground:sidepanelHandoff.applySettings", "Apply settings")}
                       </button> : null}
                       <button
                         type="button"
                         onClick={cancelHandoffImport}
-                        className="min-h-11 rounded border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="min-h-11 rounded-lg border border-border bg-surface px-3 py-1 text-xs text-text hover:bg-elevated focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         {sidepanelHandoffConflict.handoff.hasText === false ? t("playground:sidepanelHandoff.dismissCopy", "Dismiss copy") : t("playground:sidepanelHandoff.cancel", "Cancel import")}
                       </button>
@@ -6404,7 +6418,7 @@ export const PlaygroundForm = ({
               {sidepanelImportReceipt ? (
                 <div role="status" className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">
                   <p className="min-w-0 flex-1">{sidepanelImportReceipt.description}</p>
-                  <button type="button" onClick={dismissSidepanelImportReceipt} className="min-h-7 rounded border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus">
+                  <button type="button" onClick={dismissSidepanelImportReceipt} className="min-h-7 rounded-lg border border-border px-3 py-1 focus-visible:ring-2 focus-visible:ring-focus">
                     {t("playground:sidepanelHandoff.dismissReceipt", "Dismiss notice")}
                   </button>
                 </div>
@@ -6568,7 +6582,7 @@ export const PlaygroundForm = ({
                           {attachedResearchContextPinned ? (
                             <div
                               data-testid="pinned-research-fallback-card"
-                              className="rounded-md border border-border bg-surface2 px-3 py-3 text-xs text-text"
+                              className="min-w-0 rounded-lg border border-border bg-surface2 px-3 py-3 text-caption text-text [overflow-wrap:anywhere]"
                             >
                               <div className="flex flex-col gap-2">
                                 <div className="flex flex-wrap items-center gap-2">
@@ -6578,11 +6592,11 @@ export const PlaygroundForm = ({
                                       "Pinned research",
                                     )}
                                   </span>
-                                  <span className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text">
+                                  <span className="rounded border border-border bg-surface px-2 py-0.5 text-caption text-text">
                                     {attachedResearchContextPinned.query}
                                   </span>
                                 </div>
-                                <p className="text-[11px] text-text-muted">
+                                <p className="text-caption text-text-muted">
                                   {t(
                                     "playground:composer.pinnedResearchFallbackDescription",
                                     "This thread keeps this research as its default context.",
@@ -6594,7 +6608,7 @@ export const PlaygroundForm = ({
                                     onClick={() =>
                                       onRestorePinnedResearchContext?.()
                                     }
-                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                    className={`${RESEARCH_ACTION_CLASS} bg-surface`}
                                   >
                                     {t(
                                       "playground:actions.usePinnedResearchNow",
@@ -6606,7 +6620,7 @@ export const PlaygroundForm = ({
                                     onClick={() =>
                                       onUnpinAttachedResearchContext?.()
                                     }
-                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                    className={`${RESEARCH_ACTION_CLASS} bg-surface`}
                                   >
                                     {t(
                                       "playground:actions.unpinResearchContext",
@@ -6617,7 +6631,7 @@ export const PlaygroundForm = ({
                                     to={
                                       attachedResearchContextPinned.research_url
                                     }
-                                    className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                    className={`${RESEARCH_ACTION_CLASS} bg-surface`}
                                   >
                                     {t(
                                       "playground:actions.openInResearch",
@@ -6629,13 +6643,14 @@ export const PlaygroundForm = ({
                                       type="button"
                                       onClick={() =>
                                         setPendingAttachmentFollowUp({
-                                          run_id:
-                                            attachedResearchContextPinned.run_id,
-                                          query:
-                                            attachedResearchContextPinned.query,
+                                          source: "pinned",
+                                          target: {
+                                            run_id: attachedResearchContextPinned.run_id,
+                                            query: attachedResearchContextPinned.query,
+                                          },
                                         })
                                       }
-                                      className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                      className={`${RESEARCH_ACTION_CLASS} bg-surface`}
                                     >
                                       {t(
                                         "playground:actions.followUp",
@@ -6644,60 +6659,14 @@ export const PlaygroundForm = ({
                                     </button>
                                   ) : null}
                                 </div>
-                                {pendingAttachmentFollowUp?.run_id ===
-                                attachedResearchContextPinned.run_id ? (
-                                  <div className="space-y-2 rounded border border-border bg-surface px-3 py-2 text-[11px] text-text">
-                                    <div className="font-medium">
-                                      {t(
-                                        "playground:actions.prepareFollowUpTitle",
-                                        "Prepare follow-up?",
-                                      )}
-                                    </div>
-                                    <div className="text-text-muted">
-                                      {t(
-                                        "playground:actions.prepareFollowUpBody",
-                                        'This will use "{{query}}" and prefill a follow-up research prompt in the composer.',
-                                        {
-                                          query:
-                                            pendingAttachmentFollowUp.query,
-                                        },
-                                      )}
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          onPrepareResearchFollowUp?.(
-                                            pendingAttachmentFollowUp,
-                                          );
-                                          setPendingAttachmentFollowUp(null);
-                                        }}
-                                        className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
-                                      >
-                                        {t(
-                                          "playground:actions.prepareFollowUp",
-                                          "Prepare follow-up",
-                                        )}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setPendingAttachmentFollowUp(null)
-                                        }
-                                        className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
-                                      >
-                                        {t("common:cancel", "Cancel")}
-                                      </button>
-                                    </div>
-                                  </div>
-                                ) : null}
+                                {renderResearchConfirmation("pinned", attachedResearchContextPinned.run_id)}
                               </div>
                             </div>
                           ) : null}
                           {attachedResearchContextHistory.length > 0 ? (
                             <div
                               data-testid="pinned-research-history-block"
-                              className="rounded-md border border-border bg-surface2 px-3 py-3 text-xs text-text"
+                              className="min-w-0 rounded-lg border border-border bg-surface2 px-3 py-3 text-caption text-text [overflow-wrap:anywhere]"
                             >
                               <div className="mb-2 font-medium text-text-muted">
                                 {t(
@@ -6713,10 +6682,10 @@ export const PlaygroundForm = ({
                                   >
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                       <div className="min-w-0">
-                                        <div className="truncate font-medium text-text">
+                                        <div className="font-medium text-text">
                                           {entry.query}
                                         </div>
-                                        <div className="truncate text-[11px] text-text-muted">
+                                        <div className="text-caption text-text-muted">
                                           {entry.question}
                                         </div>
                                       </div>
@@ -6728,7 +6697,7 @@ export const PlaygroundForm = ({
                                               entry,
                                             )
                                           }
-                                          className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                          className={`${RESEARCH_ACTION_CLASS} bg-surface2`}
                                         >
                                           {t(
                                             "playground:actions.usePinnedResearchNow",
@@ -6742,7 +6711,7 @@ export const PlaygroundForm = ({
                                               entry,
                                             )
                                           }
-                                          className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                          className={`${RESEARCH_ACTION_CLASS} bg-surface2`}
                                         >
                                           {t(
                                             "playground:actions.pinResearchContext",
@@ -6754,11 +6723,14 @@ export const PlaygroundForm = ({
                                             type="button"
                                             onClick={() =>
                                               setPendingAttachmentFollowUp({
-                                                run_id: entry.run_id,
-                                                query: entry.query,
+                                                source: "history",
+                                                target: {
+                                                  run_id: entry.run_id,
+                                                  query: entry.query,
+                                                },
                                               })
                                             }
-                                            className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
+                                            className={`${RESEARCH_ACTION_CLASS} bg-surface2`}
                                           >
                                             {t(
                                               "playground:actions.followUp",
@@ -6768,55 +6740,7 @@ export const PlaygroundForm = ({
                                         ) : null}
                                       </div>
                                     </div>
-                                    {pendingAttachmentFollowUp?.run_id ===
-                                    entry.run_id ? (
-                                      <div className="mt-2 space-y-2 rounded border border-border bg-surface2 px-3 py-2 text-[11px] text-text">
-                                        <div className="font-medium">
-                                          {t(
-                                            "playground:actions.prepareFollowUpTitle",
-                                            "Prepare follow-up?",
-                                          )}
-                                        </div>
-                                        <div className="text-text-muted">
-                                          {t(
-                                            "playground:actions.prepareFollowUpBody",
-                                            'This will use "{{query}}" and prefill a follow-up research prompt in the composer.',
-                                            {
-                                              query:
-                                                pendingAttachmentFollowUp.query,
-                                            },
-                                          )}
-                                        </div>
-                                        <div className="flex flex-wrap items-center gap-2">
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              onPrepareResearchFollowUp?.(
-                                                pendingAttachmentFollowUp,
-                                              );
-                                              setPendingAttachmentFollowUp(
-                                                null,
-                                              );
-                                            }}
-                                            className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
-                                          >
-                                            {t(
-                                              "playground:actions.prepareFollowUp",
-                                              "Prepare follow-up",
-                                            )}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setPendingAttachmentFollowUp(null)
-                                            }
-                                            className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:bg-elevated"
-                                          >
-                                            {t("common:cancel", "Cancel")}
-                                          </button>
-                                        </div>
-                                      </div>
-                                    ) : null}
+                                    {renderResearchConfirmation("history", entry.run_id)}
                                   </div>
                                 ))}
                               </div>
@@ -6874,7 +6798,7 @@ export const PlaygroundForm = ({
                                     "Clear reply target",
                                   ) as string
                                 }
-                                className="rounded p-1 text-text-subtle hover:bg-surface hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                                className="rounded-lg p-1 text-text-subtle hover:bg-surface hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                               >
                                 <X className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
@@ -6911,11 +6835,12 @@ export const PlaygroundForm = ({
                                     isCollapsed={isMessageCollapsed}
                                     compactWhenInactive={shouldCompactComposerTextarea}
                                     formInputProps={form.getInputProps("message")}
-                                    showSlashMenu={showSlashMenu}
-                                    slashCommands={filteredSlashCommands}
-                                    slashActiveIndex={slashActiveIndex}
+                                    showSlashMenu={slash.showSlashMenu}
+                                    onSlashDismiss={slash.dismissSlashMenu}
+                                    slashCommands={slash.filteredSlashCommands}
+                                    slashActiveIndex={slash.slashActiveIndex}
                                     onSlashSelect={handleSlashCommandSelect}
-                                    onSlashActiveIndexChange={setSlashActiveIndex}
+                                    onSlashActiveIndexChange={slash.setSlashActiveIndex}
                                     slashEmptyLabel={t(
                                       "common:commandPalette.noResults",
                                       "No results found",
@@ -6926,7 +6851,7 @@ export const PlaygroundForm = ({
                                     onMentionSelect={handleMentionSelect}
                                     onMentionsClose={closeMentions}
                                     onMentionRefetch={handleMentionRefetch}
-                                    onMentionsOpen={handleMentionsOpen}
+                                    tabNotice={tabNotice}
                                     draftSaved={draftSaved}
                                     onSetMessage={setMessageValue}
                                   />,
@@ -6979,7 +6904,7 @@ export const PlaygroundForm = ({
                               isConnectionReady &&
                               !isSending &&
                               isProMode && (
-                                <div className="px-2 py-1 text-label text-text-subtle">
+                                <div className="px-2 py-1 text-caption text-text-subtle">
                                   {!selectedModel && !activeImageCommand ? (
                                     <span className="flex items-center gap-1">
                                       <svg
@@ -7301,17 +7226,7 @@ export const PlaygroundForm = ({
                                 stopStreaming={stopStreamingFromUi}
                                 tokens={tokensProp}
                                 onPaletteTrigger={() => {
-                                  // V5 design: ⌘K injects `/` into the
-                                  // textarea, opening the existing
-                                  // ComposerTextarea slash menu instead
-                                  // of a separate palette surface.
-                                  const current = form.values.message;
-                                  form.setFieldValue(
-                                    "message",
-                                    current.endsWith("/")
-                                      ? current
-                                      : `${current}/`,
-                                  );
+                                  slash.openSlashMenu(value => form.setFieldValue("message", value));
                                   textareaRef.current?.focus();
                                 }}
                                 textareaSlot={composerTextareaNode}

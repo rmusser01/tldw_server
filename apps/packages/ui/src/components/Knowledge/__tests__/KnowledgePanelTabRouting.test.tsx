@@ -166,6 +166,20 @@ describe("KnowledgePanel tab routing", () => {
     expect(screen.queryByText("Knowledge Search")).not.toBeInTheDocument()
   })
 
+  it("offers retry for a failed file search without announcing no matches", () => {
+    const search = mockUseFileSearch()
+    mockUseFileSearch.mockReturnValue({
+      ...search, hasAttemptedSearch: true, searchError: "Could not search files. Try again."
+    })
+    render(
+      <KnowledgePanel open openTab="file-search" onInsert={vi.fn()} onAsk={vi.fn()} />
+    )
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not search files. Try again.")
+    expect(screen.queryAllByText("No results found")).toHaveLength(0)
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(search.runSearch).toHaveBeenCalledOnce()
+  })
+
   it("maps backward-compat openTab=search to QA Search", () => {
     render(
       <KnowledgePanel

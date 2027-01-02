@@ -10,9 +10,9 @@ import {
   Select,
   Switch,
   Tag,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { useTranslation } from "react-i18next"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useUiModeStore } from "@/store/ui-mode"
@@ -41,8 +41,7 @@ type DocumentJob = {
   created_at?: string
   completed_at?: string
   progress_percentage?: number | null
-  error_message?: string | null
-  result_content?: string | null
+  failure?: string
 }
 
 type GeneratedDocument = {
@@ -113,7 +112,13 @@ const extractDocumentList = (res: unknown): GeneratedDocument[] => {
 const hasValidationErrorFields = (err: unknown) =>
   Boolean(err && typeof err === "object" && "errorFields" in err)
 
-export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = ({
+const jobIsActive = (job: DocumentJob) => !job.status || job.status === "pending" || job.status === "in_progress"
+
+// Job ids and previews belong to the chat that opened the drawer.
+export const DocumentGeneratorDrawer = (props: DocumentGeneratorDrawerProps) =>
+  props.open ? <DocumentGeneratorSession key={props.conversationId} {...props} /> : null
+
+const DocumentGeneratorSession: React.FC<DocumentGeneratorDrawerProps> = ({
   open,
   onClose,
   conversationId,
@@ -122,6 +127,12 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
   seedMessageId
 }) => {
   const { t } = useTranslation(["playground", "common"])
+  const message = useAnnouncingMessage()
+  const mounted = React.useRef(false)
+  React.useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const { capabilities } = useServerCapabilities()
   const uiMode = useUiModeStore((state) => state.mode)
   const [developerToolsEnabled] = useChatDeveloperTools()
@@ -256,29 +267,17 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
     }
   }, [open, seedMessage, specificMessage])
 
-  const ensureTldwClient = React.useCallback(
-    async (context: string, options: { notify?: boolean } = {}) => {
-      try {
-        await tldwClient.initialize()
-        return true
-      } catch (err) {
-        console.error(`tldwClient.initialize failed (${context})`, err)
-        if (options.notify) {
-          message.error(
-            t("common:somethingWentWrong", { defaultValue: "Something went wrong" })
-          )
-        }
-        return false
-      }
-    },
-    [t]
-  )
+  const ensureTldwClient = React.useCallback(async () => {
+    if (!mounted.current) return false
+    await tldwClient.initialize()
+    return mounted.current
+  }, [])
 
   const refreshDocuments = React.useCallback(async () => {
     if (!conversationId) return
     setDocsLoading(true)
     try {
-      if (!(await ensureTldwClient("refreshDocuments"))) return
+      if (!(await ensureTldwClient())) return
       const res = await tldwClient.listChatDocuments({
         conversation_id: conversationId,
         limit: 50
@@ -286,23 +285,24 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
       const list = extractDocumentList(res)
       setDocuments(list)
     } catch (error) {
+      if (!mounted.current) return
       message.error(formatServerRequestErrorToast(
         error, t("playground:documentGenerator.errors.load", "Could not load documents."), t
       ))
     } finally {
       setDocsLoading(false)
     }
-  }, [conversationId, ensureTldwClient, t])
+  }, [conversationId, ensureTldwClient, message, t])
 
   React.useEffect(() => {
     if (!open || !conversationId) return
     void refreshDocuments()
   }, [open, conversationId, refreshDocuments])
 
-  const loadPromptConfig = React.useCallback(async (options: { notify?: boolean } = {}) => {
+  const loadPromptConfig = React.useCallback(async () => {
     setPromptLoading(true)
     try {
-      if (!(await ensureTldwClient("loadPromptConfig", options))) return
+      if (!(await ensureTldwClient())) return
       const res = await tldwClient.getChatDocumentPrompt(documentType)
       promptForm.setFieldsValue({
         system_prompt: res?.system_prompt ?? "",
@@ -311,61 +311,87 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
         max_tokens: res?.max_tokens ?? 2000
       })
     } catch (error) {
+      if (!mounted.current) return
       message.error(formatServerRequestErrorToast(
         error, t("playground:documentGenerator.errors.loadPrompt", "Could not load the prompt preset."), t
       ))
     } finally {
       setPromptLoading(false)
     }
-  }, [documentType, ensureTldwClient, promptForm, t])
+  }, [documentType, ensureTldwClient, message, promptForm, t])
 
   React.useEffect(() => {
     if (!open || !showPromptPresetTools) return
     void loadPromptConfig()
   }, [open, showPromptPresetTools, documentType, loadPromptConfig])
 
-  const refreshJobs = React.useCallback(async () => {
-    if (jobs.length === 0) return
-    try {
-      if (!(await ensureTldwClient("refreshJobs"))) return
-      const updates = await Promise.all(
-        jobs.map(async (job) => {
-          try {
-            const res = await tldwClient.getChatDocumentJob(job.job_id)
-            return {
-              ...job,
-              ...(res || {})
-            }
-          } catch (err) {
-            console.debug("Failed to refresh job", job.job_id, err)
-            return job
-          }
-        })
-      )
-      setJobs(updates)
-      if (
-        updates.some((job) =>
-          ["completed", "failed", "cancelled"].includes(String(job.status))
-        )
-      ) {
-        void refreshDocuments()
-      }
-    } catch (err) {
-      console.error("refreshJobs polling error", err)
+  const refreshing = React.useRef(false)
+  const refreshJobs = React.useCallback(async (manual = false) => {
+    const active = jobs.filter(jobIsActive)
+    if (!active.length || refreshing.current) return
+    refreshing.current = true
+    const reportFailure = (error: unknown) => {
+      if (manual && mounted.current) message.error(formatServerRequestErrorToast(
+        error, t("playground:documentGenerator.errors.jobStatus", "Could not check document generation."), t
+      ))
     }
-  }, [ensureTldwClient, jobs, refreshDocuments])
+    try {
+      if (!(await ensureTldwClient())) return
+      const updates = new Map<string, DocumentJob>()
+      const errors: unknown[] = []
+      await Promise.all(active.map(async job => {
+        try {
+          const res = await tldwClient.getChatDocumentJob(job.job_id)
+          if (!mounted.current || !res?.status) return
+          updates.set(job.job_id, {
+            ...job,
+            status: res.status,
+            progress_percentage: res.progress_percentage,
+            failure: res.status === "failed" ? formatServerRequestErrorToast(
+              res.error_message, t("playground:documentGenerator.errors.generate", "Could not generate the document."), t
+            ) : undefined
+          })
+        } catch (err) {
+          console.debug("Failed to refresh job", job.job_id, err)
+          errors.push(err)
+        }
+      }))
+      if (!mounted.current) return
+      if (errors.length) reportFailure(errors[0])
+      // A new job or a cancellation can arrive while status requests are pending.
+      if (updates.size) setJobs(current => current.map(job =>
+        jobIsActive(job) ? updates.get(job.job_id) ?? job : job
+      ))
+    } catch (error) {
+      reportFailure(error)
+    } finally {
+      refreshing.current = false
+    }
+  }, [ensureTldwClient, jobs, message, t])
+
+  const reported = React.useRef(new Set<string>())
+  React.useEffect(() => {
+    let completed = false
+    for (const job of jobs) {
+      if (jobIsActive(job) || reported.current.has(job.job_id)) continue
+      reported.current.add(job.job_id)
+      if (job.status === "completed") {
+        completed = true
+        message.success(t("playground:documentGenerator.generated", "Document generated."))
+      } else if (job.status === "cancelled") {
+        message.success(t("playground:documentGenerator.jobCancelled", "Job cancelled."))
+      } else if (job.failure) {
+        message.error(job.failure)
+      }
+    }
+    if (completed) void refreshDocuments()
+  }, [jobs, message, refreshDocuments, t])
 
   React.useEffect(() => {
-    if (!open) return
-    const hasActiveJob = jobs.some((job) =>
-      ["pending", "in_progress"].includes(String(job.status))
-    )
-    if (!hasActiveJob) return
-    const id = window.setInterval(() => {
-      void refreshJobs()
-    }, 5000)
+    if (!jobs.some(jobIsActive)) return
+    const id = window.setInterval(() => { void refreshJobs() }, 5000)
     return () => window.clearInterval(id)
-  }, [jobs, open, refreshJobs])
+  }, [jobs, refreshJobs])
 
   const handleGenerate = async () => {
     if (!conversationId) return
@@ -380,7 +406,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
     }
     setIsGenerating(true)
     try {
-      if (!(await ensureTldwClient("handleGenerate", { notify: true }))) return
+      if (!(await ensureTldwClient())) return
       const payload = {
         conversation_id: conversationId,
         document_type: documentType,
@@ -395,6 +421,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
         stream: false
       }
       const res = await tldwClient.generateChatDocument(payload)
+      if (!mounted.current) return
       if (res?.job_id) {
         setJobs((prev) => [
           {
@@ -411,14 +438,6 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
             "Document generation queued."
           )
         )
-      } else if (res?.document_id || res?.id) {
-        message.success(
-          t(
-            "playground:documentGenerator.generated",
-            "Document generated."
-          )
-        )
-        void refreshDocuments()
       } else {
         message.success(
           t(
@@ -429,6 +448,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
         void refreshDocuments()
       }
     } catch (error) {
+      if (!mounted.current) return
       message.error(formatServerRequestErrorToast(
         error, t("playground:documentGenerator.errors.generate", "Could not generate the document."), t
       ))
@@ -449,11 +469,13 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
       cancelText: t("common:cancel", "Cancel"),
       onOk: async () => {
         try {
-          if (!(await ensureTldwClient("handleDeleteDocument", { notify: true }))) return
+          if (!(await ensureTldwClient())) return
           await tldwClient.deleteChatDocument(documentId)
+          if (!mounted.current) return
           setDocuments((prev) => prev.filter((doc) => doc.id !== documentId))
           message.success(t("common:deleted", "Deleted"))
         } catch (error) {
+          if (!mounted.current) return
           message.error(formatServerRequestErrorToast(
             error, t("playground:documentGenerator.errors.delete", "Could not delete the document."), t
           ))
@@ -464,20 +486,16 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
 
   const handleCancelJob = async (jobId: string) => {
     try {
-      if (!(await ensureTldwClient("handleCancelJob", { notify: true }))) return
+      if (!(await ensureTldwClient())) return
       await tldwClient.cancelChatDocumentJob(jobId)
+      if (!mounted.current) return
       setJobs((prev) =>
         prev.map((job) =>
-          job.job_id === jobId ? { ...job, status: "cancelled" } : job
-        )
-      )
-      message.success(
-        t(
-          "playground:documentGenerator.jobCancelled",
-          "Job cancelled."
+          job.job_id === jobId && jobIsActive(job) ? { ...job, status: "cancelled" } : job
         )
       )
     } catch (error) {
+      if (!mounted.current) return
       message.error(formatServerRequestErrorToast(
         error, t("playground:documentGenerator.errors.cancel", "Could not cancel document generation."), t
       ))
@@ -487,7 +505,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
   const savePromptConfig = async () => {
     try {
       const values = await promptForm.validateFields()
-      if (!(await ensureTldwClient("savePromptConfig", { notify: true }))) return
+      if (!(await ensureTldwClient())) return
       await tldwClient.saveChatDocumentPrompt({
         document_type: documentType,
         system_prompt: values.system_prompt,
@@ -495,6 +513,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
         temperature: values.temperature,
         max_tokens: values.max_tokens
       })
+      if (!mounted.current) return
       message.success(
         t(
           "playground:documentGenerator.promptSaved",
@@ -503,6 +522,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
       )
     } catch (error) {
       if (hasValidationErrorFields(error)) return
+      if (!mounted.current) return
       message.error(formatServerRequestErrorToast(
         error, t("playground:documentGenerator.errors.savePrompt", "Could not save the prompt preset."), t
       ))
@@ -565,12 +585,12 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
             {conversationId
               ? t(
                   "playground:documentGenerator.sourceId",
-                  "Conversation {{id}}",
+                  "Chat {{id}}",
                   { id: conversationId }
                 )
               : t(
                   "playground:documentGenerator.sourceMissing",
-                  "No active conversation yet."
+                  "No active chat yet."
                 )}
           </div>
           {seedMessageId && (
@@ -723,7 +743,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
               >
                 <Button
                   size="small"
-                  onClick={() => void loadPromptConfig({ notify: true })}
+                  onClick={() => void loadPromptConfig()}
                   loading={promptLoading}
                   aria-label={t(
                     "playground:documentGenerator.promptReload",
@@ -921,23 +941,22 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
                           )}
                         </div>
                       )}
-                      {job.error_message && (
+                      {job.failure && (
                         <div className="text-danger">
-                          {job.error_message}
+                          {job.failure}
                         </div>
                       )}
                     </div>
                     <div className="flex items-center gap-1">
                       <Button
                         size="small"
-                        onClick={refreshJobs}
+                        disabled={!jobIsActive(job)}
+                        onClick={() => void refreshJobs(true)}
                         title={t("common:refresh", "Refresh") as string}
                       >
                         {t("common:refresh", "Refresh")}
                       </Button>
-                      {!["completed", "failed", "cancelled"].includes(
-                        String(job.status)
-                      ) && (
+                      {jobIsActive(job) && (
                         <Button
                           size="small"
                           danger

@@ -27,7 +27,6 @@ const renderAt = (textareaTop: number) => {
         open
         listboxId="wikilink-list"
         suggestions={[{ id: '1', title: 'Plan' }]}
-        displayCounts={new Map()}
         selectionIndex={0}
         onApply={() => {}}
         activeQuery="pla"

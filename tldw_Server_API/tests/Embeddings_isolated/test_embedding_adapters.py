@@ -768,6 +768,7 @@ def _through_endpoint(provider: str, config: dict[str, Any], metadata=None, dime
     )
 
 
+@pytest.mark.usefixtures("local_hf_tokenizer_lookups")
 @pytest.mark.parametrize(
     "case",
     ["explicit_openai", "explicit_local_api", "batched_openai", "huggingface", "onnx"],

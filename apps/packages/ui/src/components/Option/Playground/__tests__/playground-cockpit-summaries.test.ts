@@ -181,8 +181,8 @@ describe("playground cockpit summary helpers", () => {
       }),
     ).toEqual({
       state: "unavailable",
-      label: "MCP unavailable",
-      detail: "MCP tools unavailable",
+      label: "Tools unavailable",
+      detail: "Model tools unavailable",
     });
 
     expect(
@@ -195,7 +195,7 @@ describe("playground cockpit summary helpers", () => {
       }),
     ).toEqual({
       state: "disabled",
-      label: "MCP tools",
+      label: "Model tools",
       detail: "Loading tools...",
     });
 
@@ -209,8 +209,8 @@ describe("playground cockpit summary helpers", () => {
       }),
     ).toEqual({
       state: "degraded",
-      label: "MCP tools",
-      detail: "MCP tools are offline",
+      label: "Model tools",
+      detail: "Model tools are offline",
     });
 
     expect(
@@ -223,8 +223,8 @@ describe("playground cockpit summary helpers", () => {
       }),
     ).toEqual({
       state: "degraded",
-      label: "MCP tools",
-      detail: "MCP tools are offline",
+      label: "Model tools",
+      detail: "Model tools are offline",
     });
 
     expect(
@@ -237,8 +237,8 @@ describe("playground cockpit summary helpers", () => {
       }),
     ).toEqual({
       state: "degraded",
-      label: "MCP tools",
-      detail: "MCP tools are offline",
+      label: "Model tools",
+      detail: "Model tools are offline",
     });
 
     expect(
@@ -251,8 +251,8 @@ describe("playground cockpit summary helpers", () => {
       }),
     ).toEqual({
       state: "disabled",
-      label: "MCP tools",
-      detail: "No MCP tools available",
+      label: "Model tools",
+      detail: "No model tools available",
     });
 
     expect(
@@ -265,7 +265,7 @@ describe("playground cockpit summary helpers", () => {
       }),
     ).toEqual({
       state: "available",
-      label: "MCP tools",
+      label: "Model tools",
       detail: "2 chat tools available (3 discovered)",
     });
   });
@@ -318,14 +318,14 @@ describe("playground cockpit summary helpers", () => {
         discoveredCount: 4,
         chatToolCount: 2,
         copy: {
-          toolsLabel: "TR MCP tools",
+          toolsLabel: "TR Model tools",
           availableDetail: (chatToolCount, discoveredCount) =>
             `TR ${chatToolCount}/${discoveredCount} tools`,
         },
       }),
     ).toEqual({
       state: "available",
-      label: "TR MCP tools",
+      label: "TR Model tools",
       detail: "TR 2/4 tools",
     });
   });

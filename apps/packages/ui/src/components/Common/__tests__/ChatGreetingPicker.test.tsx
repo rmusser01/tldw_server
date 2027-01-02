@@ -19,6 +19,7 @@ describe("explicit character opening", () => {
   it("exposes explicit opening choices before committing a greeting", () => {
     const input = props(); render(<ChatGreetingPicker {...input} />)
     expect(screen.getByRole("button", { name: "Start with this greeting" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Start with this greeting" })).toHaveClass("min-h-10", "[@media(pointer:coarse)]:min-h-11")
     fireEvent.click(screen.getByRole("button", { name: "Start with your message" }))
     expect(input.onStartWithMessage).toHaveBeenCalledOnce()
     expect(input.onStartGreeting).not.toHaveBeenCalled()
@@ -63,6 +64,7 @@ describe("explicit character opening", () => {
     const option = screen.getByRole("option", { name: "Alternate greeting" }) as HTMLOptionElement
     fireEvent.change(select, { target: { value: option.value } })
     expect(input.onStartGreeting).not.toHaveBeenCalled()
+    expect(screen.getByRole("button", { name: "Reroll" })).toHaveClass("size-8", "[@media(pointer:coarse)]:min-h-11")
     fireEvent.click(screen.getByRole("button", { name: "Reroll" }))
     expect(input.onStartGreeting).not.toHaveBeenCalled()
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start with this greeting" })))

@@ -53,7 +53,7 @@ export const AttachedTabs: React.FC<AttachedTabsProps> = ({
           <button
             type="button"
             onClick={onRefresh}
-            className="p-1 text-text-muted hover:text-text transition-colors rounded hover:bg-surface3"
+            className="p-1 text-text-muted hover:text-text transition-colors rounded-lg hover:bg-text/10"
             aria-label={t("sidepanel:rag.refreshTabs", "Refresh tabs")}
             title={t("sidepanel:rag.refreshTabs", "Refresh tabs")}
           >
@@ -63,7 +63,7 @@ export const AttachedTabs: React.FC<AttachedTabsProps> = ({
             <button
               type="button"
               onClick={onClear}
-              className="p-1 text-text-muted hover:text-danger transition-colors rounded hover:bg-surface3"
+              className="p-1 text-text-muted hover:text-danger transition-colors rounded-lg hover:bg-text/10"
               aria-label={t("sidepanel:rag.clearTabs", "Clear all tabs")}
               title={t("sidepanel:rag.clearTabs", "Clear all tabs")}
             >

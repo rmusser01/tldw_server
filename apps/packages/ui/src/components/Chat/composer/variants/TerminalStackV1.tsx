@@ -251,7 +251,7 @@ export const TerminalStackV1: React.FC<TerminalStackV1Props> = ({
               onKeyDown={handleKeyDown}
               placeholder={placeholder}
               className={`flex-1 bg-transparent text-text border-0 outline-none resize-none font-sans leading-relaxed py-0.5 ${
-                compact ? "text-[13px] min-h-[44px]" : "text-sm min-h-[46px]"
+                compact ? "text-control min-h-[44px]" : "text-sm min-h-[46px]"
               }`}
               aria-label="Message"
             />

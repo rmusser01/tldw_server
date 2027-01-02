@@ -25,6 +25,34 @@ describe("NotesTrashSearch (NL-05)", () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
 
+  it("keeps intermediate text out of Trash results and leaves candidate keys alone", () => {
+    const search = vi.fn()
+    render(<NotesTrashSearch value="old" onSearch={search} />)
+    fireEvent.compositionStart(input())
+    fireEvent.change(input(), { target: { value: "とう" } })
+    act(() => vi.advanceTimersByTime(500))
+    expect(search).not.toHaveBeenCalled()
+    for (const key of ["Enter", "Escape"]) expect(fireEvent.keyDown(input(), { key })).toBe(true)
+    expect(input()).toHaveValue("とう")
+    expect(search).not.toHaveBeenCalled()
+    fireEvent.change(input(), { target: { value: "東京" } })
+    fireEvent.compositionEnd(input())
+    act(() => vi.advanceTimersByTime(500))
+    expect(search).toHaveBeenCalledExactlyOnceWith("東京")
+  })
+
+  it("searches for unfinished text when the field loses focus before the composition ends", () => {
+    const search = vi.fn()
+    render(<NotesTrashSearch value="old" onSearch={search} />)
+    fireEvent.compositionStart(input())
+    fireEvent.change(input(), { target: { value: "東京" } })
+    fireEvent.blur(input())
+    expect(input()).toHaveValue("東京")
+    fireEvent.compositionEnd(input())
+    act(() => vi.advanceTimersByTime(500))
+    expect(search).toHaveBeenCalledExactlyOnceWith("東京")
+  })
+
   it("keeps a trailing space typed before a pause, so the next word joins it", async () => {
     render(<Harness />)
     fireEvent.change(input(), { target: { value: "budget " } })

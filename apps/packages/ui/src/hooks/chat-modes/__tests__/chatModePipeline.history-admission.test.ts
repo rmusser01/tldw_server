@@ -433,7 +433,8 @@ describe("selected durable server settlement", () => {
       yield* []
     })
     const result = await invoke(turn, { tldwTurn: { user_message_id: inputId }, userMessageId: inputId })
-    expect(result).toEqual({ status: "skipped", reason: "Conversation changed" })
+    expect(result).toEqual({ status: "skipped", reason: "Conversation changed",
+      discardedMessageIds: ["assistant-new", inputId] })
     expect(dispatch).not.toHaveBeenCalled()
     expect(turn.dispatched).not.toBe(true)
     expect(turn.cancelPreparation).toHaveBeenCalledOnce()

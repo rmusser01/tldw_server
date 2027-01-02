@@ -1,3 +1,4 @@
+import { ApiError } from "@/services/tldw/api-error"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { ServerChatSummary } from "@/services/tldw/TldwApiClient"
 import { requestScopeFields } from "@/services/tldw/domains/service-prompts"
@@ -87,10 +88,10 @@ export async function buddyRequest<T>(
   if (!response.ok) {
     const detail = payload?.detail
     const message = typeof detail === "string" ? detail : detail?.message
-    throw new Error(
-      message ||
-        `Avatar request failed (${response.status}). Refresh and try again.`
-    )
+    throw new ApiError(message || "Avatar request failed", {
+      status: response.status,
+      detail
+    })
   }
   return payload as T
 }

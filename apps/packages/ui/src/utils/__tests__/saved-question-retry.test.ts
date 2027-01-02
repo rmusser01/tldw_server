@@ -124,7 +124,7 @@ describe("saved-question Retry rules (8B)", () => {
       expect(plainSavedQuestionRefusalMessage("native_history_setting_unsupported:topK", translate)).toBe(
         "The Top K setting can't be used when retrying a saved question. Clear it in the model settings and retry; your question is kept.")
       expect(plainSavedQuestionRefusalMessage("native_history_setting_unsupported:numCtx", translate)).toMatch(
-        /^The Context Window Size \(num_ctx\) setting can't be used/)
+        /^The Context window size setting can't be used/)
     })
 
     it("phrases a setting without a label as a setting name", () => {

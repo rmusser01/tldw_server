@@ -168,6 +168,8 @@ export function useActiveChatTitle() {
         if (!serverChatId) throw error;
         return { deviceCopyFailed: true };
       }
+      if (!isCurrent() || snapshot?.scopeSignal.aborted) return;
+      return { title: resolvedTitle, deviceCopyFailed: false };
     } finally {
       snapshot?.release();
       owner.saving = false;

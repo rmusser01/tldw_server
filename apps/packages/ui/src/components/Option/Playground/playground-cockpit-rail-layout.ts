@@ -1,3 +1,4 @@
+import { isPanelDismissKey } from "@/hooks/usePopoverDialog"
 import React from "react"
 
 /**
@@ -133,18 +134,21 @@ const restoreTestId = (rail: CockpitRail) => `${railElementId(rail)}-restore`
 /**
  * The cockpit's rail state (CO-04, AX-04 review): the measured width, the
  * rail opened last (kept for the session, derived during render so a newly
- * opened rail shows in the same frame), overlay dismissal, and focus: an
- * overlay the user opens takes focus, and closing it returns focus to its
- * tab. The saved open/closed preferences change only through the callbacks.
+ * opened rail shows in the same frame), overlay dismissal, and focus: a
+ * panel opened from its edge button takes focus. Closing it returns focus
+ * to that button or Chat when both buttons disappear. The saved open/closed
+ * preferences change only through the callbacks.
  */
 export const useCockpitRails = ({
   bodyRef,
+  mainId,
   contextVisible,
   runtimeVisible,
   onContextVisibleChange,
   onRuntimeVisibleChange
 }: {
   bodyRef: React.RefObject<HTMLElement | null>
+  mainId: string
   contextVisible: boolean
   runtimeVisible: boolean
   onContextVisibleChange?: (visible: boolean) => void
@@ -186,22 +190,28 @@ export const useCockpitRails = ({
   const focusTargetRef = React.useRef<{
     kind: "rail" | "restore"
     rail: CockpitRail
+    origin: Element | null
   } | null>(null)
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const target = focusTargetRef.current
     if (!target) return
-    focusTargetRef.current = null
-    if (target.kind === "rail") {
-      if (layout[target.rail] !== "overlay") return
-      document
-        .getElementById(railElementId(target.rail))
-        ?.querySelector<HTMLElement>("button")
-        ?.focus()
+    const body = bodyRef.current
+    if (!body) return
+    const doc = body.ownerDocument
+    if (doc.activeElement !== target.origin && doc.activeElement !== doc.body) {
+      focusTargetRef.current = null
       return
     }
-    document
-      .querySelector<HTMLElement>(`[data-testid="${restoreTestId(target.rail)}"]`)
-      ?.focus()
+    // The saved visibility setting may arrive after the preferred panel changes.
+    const opening = target.kind === "rail"
+    const panelVisible = layout[target.rail] !== "hidden"
+    if (opening !== panelVisible) return
+    focusTargetRef.current = null
+    const destination = opening
+      ? body.querySelector<HTMLElement>("#" + railElementId(target.rail) + " button")
+      : body.querySelector<HTMLElement>('[data-testid="' + restoreTestId(target.rail) + '"]')
+    const focusTarget = destination ?? doc.getElementById(mainId)
+    focusTarget?.focus()
   })
   const setVisible = (rail: CockpitRail, visible: boolean) =>
     rail === "context"
@@ -210,23 +220,28 @@ export const useCockpitRails = ({
   const openRail = (rail: CockpitRail) => {
     setPreferred(rail)
     setOverlayDismissed(false)
-    focusTargetRef.current = { kind: "rail", rail }
+    focusTargetRef.current = { kind: "rail", rail, origin: document.activeElement }
     setVisible(rail, true)
   }
   const closeRail = (rail: CockpitRail) => {
-    if (layout[rail] === "overlay") {
-      setOverlayDismissed(true)
-      focusTargetRef.current = { kind: "restore", rail }
-    }
+    if (layout[rail] === "overlay") setOverlayDismissed(true)
+    focusTargetRef.current = { kind: "restore", rail, origin: document.activeElement }
     setVisible(rail, false)
   }
   /** Escape inside an overlay closes it, and only it. */
   const overlayKeyDown =
     (rail: CockpitRail) => (event: React.KeyboardEvent<HTMLElement>) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return
+      if (!isPanelDismissKey(event)) return
       event.preventDefault()
       event.stopPropagation()
       closeRail(rail)
     }
-  return { layout, openRail, closeRail, overlayKeyDown, bodyHeight }
+  // Skipping to the transcript should neither persist a collapsed rail nor
+  // redirect focus back to the restore button.
+  const dismissOverlay = () => {
+    if (layout.context === "overlay" || layout.runtime === "overlay") {
+      setOverlayDismissed(true)
+    }
+  }
+  return { layout, openRail, closeRail, dismissOverlay, overlayKeyDown, bodyHeight }
 }

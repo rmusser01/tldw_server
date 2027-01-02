@@ -1021,6 +1021,34 @@ def apply_llm_provider_overrides_to_listing(
     return updated
 
 
+async def wait_for_provider_override_recovery() -> bool:
+    """Join a request-triggered refresh without cancelling it or defeating its backoff."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 2.0
+    with _OVERRIDE_LOCK:
+        if _OVERRIDE_CACHE_HEALTHY:
+            return True
+        task = _OVERRIDE_RECOVERY_TASK
+        delay = _OVERRIDE_RECOVERY_NEXT_RETRY_AT - time.monotonic()
+    if task is None:
+        if delay > 1.0:
+            return False
+        if delay > 0:
+            await asyncio.sleep(delay)
+        with _OVERRIDE_LOCK:
+            if _OVERRIDE_CACHE_HEALTHY:
+                return True
+        if loop.time() >= deadline:
+            return False
+        _schedule_override_recovery()
+        with _OVERRIDE_LOCK:
+            task = _OVERRIDE_RECOVERY_TASK
+    if task is not None and task.get_loop() is loop:
+        await asyncio.wait({task}, timeout=max(0.0, deadline - loop.time()))
+    with _OVERRIDE_LOCK:
+        return _OVERRIDE_CACHE_HEALTHY
+
+
 def validate_provider_override(provider: str, model: str | None, *, allowlist: bool = True) -> dict[str, str] | None:
     return capture_provider_override_call_snapshot(provider).policy_error(model, allowlist=allowlist)
 

@@ -33,7 +33,8 @@ vi.mock("@/services/workspace-artifact-project", async (importOriginal) => ({
   loadWorkspaceArtifactProject: presentation.load,
   saveWorkspaceArtifactProject: presentation.save
 }))
-vi.mock("@/services/workspace-artifact-persistence", () => ({
+vi.mock("@/services/workspace-artifact-persistence", async original => ({
+  WORKSPACE_ARTIFACT_SAVE_TIMEOUT_MS: (await original<typeof import("@/services/workspace-artifact-persistence")>()).WORKSPACE_ARTIFACT_SAVE_TIMEOUT_MS,
   persistWorkspaceArtifact: mediaSave, hasCanonicalArtifactWorkspace: presentation.canonical,
 }))
 vi.mock("@/services/service-prompts", () => ({

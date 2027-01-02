@@ -199,8 +199,8 @@ describe("Horizon 0D: Retire Casual/Pro on /chat (preserving Extension Sidepanel
   it("shows explicit scope badges in CurrentChatModelSettings", () => {
     const settingsSource = readSource("../../../Common/Settings/CurrentChatModelSettings.tsx")
 
-    expect(settingsSource).toContain("This conversation")
-    expect(settingsSource).toContain("Provider:model default")
+    expect(settingsSource).toContain('t("modelSettings.scopePillConversation", "This chat")')
+    expect(settingsSource).toContain('t("modelSettings.scopePillModelDefault", "Model default")')
   })
 })
 
@@ -298,7 +298,7 @@ describe("Horizon 0D: State honesty in Session Summary, Context Rail & Runtime I
     )
 
     expect(screen.getAllByText("History linked")).toHaveLength(1)
-    const toggle = screen.getByRole("button", { name: "Save conversation" })
+    const toggle = screen.getByRole("button", { name: "Save chat" })
     expect(toggle).toBeDisabled()
   })
 
@@ -316,7 +316,7 @@ describe("Horizon 0D: State honesty in Session Summary, Context Rail & Runtime I
         canStopStreaming={false}
         canRegenerate={false}
         toolSummary={{
-          label: "MCP tools",
+          label: "Model tools",
           detail: "2 chat tools available",
           state: "available"
         }}
@@ -328,21 +328,21 @@ describe("Horizon 0D: State honesty in Session Summary, Context Rail & Runtime I
     const statusEl = screen.getByText("Error")
     expect(statusEl.className).toContain("text-danger")
 
-    const noTurnEl = screen.getByText("No turn is running.")
+    const noTurnEl = screen.getByText("There’s no reply to stop.")
     expect(noTurnEl).toHaveClass("sr-only")
 
     expect(
-      screen.queryByText("Default settings for this provider:model.")
+      screen.queryByText("Using default settings for this model.")
     ).not.toBeInTheDocument()
     expect(
       screen.getByText("Select a model to view or customize generation settings.")
     ).toBeInTheDocument()
 
     const requiredBtn = screen.getByRole("button", {
-      name: /MCP tool choice Required/i
+      name: /Model tool choice Required/i
     })
     const autoBtn = screen.getByRole("button", {
-      name: /MCP tool choice Auto/i
+      name: /Model tool choice Auto/i
     })
     expect(requiredBtn).toHaveAttribute("aria-pressed", "true")
     expect(requiredBtn.className).toContain("border-primary")

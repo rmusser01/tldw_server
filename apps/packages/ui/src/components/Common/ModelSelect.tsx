@@ -1,3 +1,4 @@
+import { useSearchablePicker } from "@/hooks/playground/useSearchablePicker"
 import { useChatModelCatalog } from "@/hooks/useChatModelCatalog"
 import {
   Avatar,
@@ -8,7 +9,8 @@ import {
   type InputRef,
   type MenuProps
 } from "antd"
-import { LucideBrain, Star } from "lucide-react"
+import { usePickerFavoriteButton } from "@/hooks/playground/usePickerFavoriteButton"
+import { LucideBrain } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { useStorage } from "@plasmohq/storage/hook"
@@ -87,32 +89,24 @@ const ModelSelectBase = (
     "provider"
   )
   const [searchQuery, setSearchQuery] = React.useState("")
+  const pickerId = React.useId()
   const [dropdownOpen, setDropdownOpen] = React.useState(false)
-  const triggerRef = React.useRef<HTMLButtonElement | null>(null)
+  const renderFavorite = usePickerFavoriteButton(dropdownOpen)
+  const {
+    triggerRef,
+    onTriggerKeyDown,
+    popupProps,
+    onOpenChange,
+    onSearchKeyDown,
+    onSortKeyDown
+  } = useSearchablePicker(dropdownOpen, setDropdownOpen, setSearchQuery)
   const searchInputRef = React.useRef<InputRef | null>(null)
-  React.useImperativeHandle(
-    ref,
-    () => ({
-      // Opens the picker and puts keyboard focus in its search box (XS-02).
-      // The menu renders in a portal, so focus must land inside it: leaving it
-      // on the trigger strands keyboard users outside the list.
-      openAndFocus: () => {
-        setDropdownOpen(true)
-        let framesLeft = 10
-        const focusSearch = () => {
-          const input = searchInputRef.current
-          if (input) {
-            input.focus({ preventScroll: true })
-            return
-          }
-          framesLeft -= 1
-          if (framesLeft > 0) window.requestAnimationFrame(focusSearch)
-        }
-        window.requestAnimationFrame(focusSearch)
-      }
-    }),
-    []
-  )
+  React.useImperativeHandle(ref, () => ({
+    openAndFocus: () => {
+      if (dropdownOpen) searchInputRef.current?.focus({ preventScroll: true })
+      else setDropdownOpen(true)
+    }
+  }), [dropdownOpen])
   const { data, isLoading, isError, refetch } = useChatModelCatalog()
 
   const selectedSelection = React.useMemo(
@@ -202,7 +196,7 @@ const ModelSelectBase = (
       return {
         key: getCanonicalModelKey(model),
         label: (
-          <div className="w-56 gap-2 text-sm inline-flex items-start leading-5">
+          <div className="w-56 max-w-full gap-2 text-body inline-flex items-start">
             <div>
               {model.avatar ? (
                 <Avatar src={model.avatar} alt={model.name} size="small" />
@@ -217,12 +211,12 @@ const ModelSelectBase = (
               {/* Model first; the provider is secondary and truncates first (XS-02). */}
               <span className="flex min-w-0 items-baseline gap-1.5">
                 <span className="min-w-0 truncate font-medium">{modelLabel}</span>
-                <span className="min-w-0 max-w-[45%] shrink-[2] truncate text-xs text-text-muted">
+                <span className="min-w-0 max-w-[45%] shrink-[2] truncate text-caption text-text-muted">
                   {providerLabel}
                 </span>
               </span>
               {(hasVision || hasTools || hasFast) && (
-                <div className="mt-0.5 flex flex-wrap gap-1 text-[10px]">
+                <div className="mt-0.5 flex flex-wrap gap-1 text-caption whitespace-normal [overflow-wrap:anywhere]">
                   {hasVision && (
                     <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-primary">
                       {t("modelSelect.capability.vision", "Vision")}
@@ -241,27 +235,12 @@ const ModelSelectBase = (
                 </div>
               )}
             </div>
-            <button
-              type="button"
-              className="mt-0.5 rounded p-0.5 text-text-subtle transition hover:bg-surface2"
-              onMouseDown={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-              }}
-              onClick={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                toggleFavorite(model.model)
-              }}
-              aria-label={favoriteTitle}
-              title={favoriteTitle}
-            >
-              <Star
-                className={`h-3.5 w-3.5 ${
-                  isFavorite ? "fill-warn text-warn" : "text-text-subtle"
-                }`}
-              />
-            </button>
+            {renderFavorite({
+              itemKey: getCanonicalModelKey(model),
+              title: favoriteTitle,
+              isFavorite,
+              onToggle: () => toggleFavorite(model.model)
+            })}
           </div>
         ),
         onClick: () => {
@@ -276,7 +255,7 @@ const ModelSelectBase = (
           key: "__empty__",
           disabled: true,
           label: (
-            <div className="w-56 px-2 py-2 text-xs text-text-muted">
+            <div className="w-56 px-2 py-2 text-caption text-text-muted">
               {t("modelSelect.noMatches", "No models match your search.")}
             </div>
           )
@@ -341,7 +320,7 @@ const ModelSelectBase = (
         type: "group",
         key: `group-${groupKey}`,
         label: (
-          <div className="flex items-center gap-1.5 text-xs leading-4 font-medium uppercase tracking-wider text-text-subtle">
+          <div className="flex items-center gap-1.5 text-caption leading-4 font-medium uppercase tracking-wider text-text-subtle">
             <ProviderIcons provider={iconKey} className="h-3 w-3" />
             <span>{labelText}</span>
           </div>
@@ -352,6 +331,7 @@ const ModelSelectBase = (
     return items
   }, [
     favoriteSet,
+    renderFavorite,
     filteredData,
     setSelectedModel,
     sortMode,
@@ -420,7 +400,7 @@ const ModelSelectBase = (
         className="h-11 min-w-11 px-2 text-text-muted"
       >
         <LucideBrain className={iconClassName} />
-        <span className="ml-1 text-xs">{t("playground:characterChatReadiness.model.retryAction", "Try again")}</span>
+        <span className="ml-1 text-caption">{t("playground:characterChatReadiness.model.retryAction", "Try again")}</span>
       </IconButton></>
     )
   }
@@ -435,7 +415,7 @@ const ModelSelectBase = (
           className="px-2 text-text-muted animate-pulse"
         >
           <LucideBrain className={iconClassName} />
-          <span className="ml-1 hidden sm:inline text-xs">
+          <span className="ml-1 hidden sm:inline text-caption">
             {t("modelSelect.loading", "Loading models...")}
           </span>
         </IconButton>
@@ -449,44 +429,39 @@ const ModelSelectBase = (
       {data && data.length > 0 && (
         <Dropdown
           open={dropdownOpen}
-          onOpenChange={(open) => {
-            setDropdownOpen(open)
-            if (!open) {
-              setSearchQuery("")
-            }
-          }}
+          destroyOnHidden
+          styles={{ root: { maxWidth: "calc(100vw - 16px)", minWidth: 0 } }}
+          onOpenChange={onOpenChange}
           menu={{
             items: menuItems,
+            "aria-label": t("modelSelect.results", "Model results"),
             className: `no-scrollbar ${menuDensity === 'compact' ? 'menu-density-compact' : 'menu-density-comfortable'}`,
             selectedKeys: selectedSelection.model ? [getCanonicalModelKey(selectedSelection.model)] : [],
             selectable: true
           }}
           popupRender={(menu) => (
-            <div className="w-72">
-              <div className="flex items-center gap-2 px-2 py-2 border-b border-border">
+            <div
+              {...popupProps}
+              id={pickerId}
+              role="dialog"
+              aria-label={t("modelSelect.choose", "Choose model")}
+              className="w-72 max-w-full max-h-[calc(100dvh-16px)] overflow-y-auto"
+            >
+              <div className="flex flex-wrap items-center gap-2 px-2 py-2 border-b border-border">
                 <Input
                   ref={searchInputRef}
                   size="small"
+                  aria-label={t("playground:composer.modelSearchLabel", "Search models")}
                   placeholder={t("modelSelect.searchPlaceholder", "Search models")}
                   value={searchQuery}
                   allowClear
-                  className="flex-1"
-                  autoFocus
+                  className="min-w-0 flex-1 basis-32"
                   onChange={(event) => setSearchQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    event.stopPropagation()
-                    // Escape leaves the picker and returns to the chip, so a
-                    // keyboard user is never stranded in the portal (XS-02).
-                    if (event.key === "Escape") {
-                      event.preventDefault()
-                      setDropdownOpen(false)
-                      setSearchQuery("")
-                      triggerRef.current?.focus()
-                    }
-                  }}
+                  onKeyDown={onSearchKeyDown}
                 />
                 <Select
                   size="small"
+                  aria-label={t("playground:composer.modelSortLabel", "Sort models")}
                   value={sortMode}
                   onChange={(value) => setSortMode(value as ModelSortMode)}
                   options={[
@@ -505,7 +480,7 @@ const ModelSelectBase = (
                     }
                   ]}
                   className="min-w-[120px]"
-                  onKeyDown={(event) => event.stopPropagation()}
+                  onKeyDown={onSortKeyDown}
                 />
               </div>
               <div className="max-h-[420px] overflow-y-auto no-scrollbar">{menu}</div>
@@ -521,6 +496,7 @@ const ModelSelectBase = (
             }>
             <IconButton
               ref={triggerRef}
+              onKeyDown={onTriggerKeyDown}
               ariaLabel={
                 selectedModelSummary
                   ? `${t("modelSelect.label", "Model")}: ${selectedModelSummary}. ${t("modelSelect.change", "Change model")}`
@@ -528,13 +504,15 @@ const ModelSelectBase = (
                     ? t("modelSelect.choose", "Choose model")
                     : (t("selectAModel") as string)
               }
-              hasPopup="menu"
+              hasPopup="dialog"
+              ariaControls={dropdownOpen ? pickerId : undefined}
+              ariaExpanded={dropdownOpen}
               dataTestId="chat-model-select"
               className="min-w-0 max-w-full px-2 text-text-muted">
               <LucideBrain className={`${iconClassName} shrink-0`} />
               {showSelectedName && selectedModelDisplay ? (
                 <>
-                  <span className="ml-1.5 min-w-0 max-w-[200px] truncate text-xs font-medium text-text">
+                  <span className="ml-1.5 min-w-0 max-w-[200px] truncate text-caption font-medium text-text">
                     {selectedModelDisplay}
                   </span>
                   {evidencedReadiness ? (
@@ -549,11 +527,11 @@ const ModelSelectBase = (
                   ) : null}
                 </>
               ) : showSelectedName ? (
-                <span className="ml-1.5 text-xs font-medium text-text">
+                <span className="ml-1.5 text-caption font-medium text-text">
                   {t("modelSelect.choose", "Choose model")}
                 </span>
               ) : (
-                <span className="ml-1 hidden sm:inline text-xs">
+                <span className="ml-1 hidden sm:inline text-caption">
                   {t("modelSelect.label", "Model")}
                 </span>
               )}

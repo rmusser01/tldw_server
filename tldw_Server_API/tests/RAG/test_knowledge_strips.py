@@ -79,6 +79,14 @@ class TestHelperFunctions:
         # With 5 sentences, we should get at least 2 strips
         assert len(strips) >= 1  # At minimum, we get one strip with all content
 
+    def test_split_into_strips_reports_exact_positions(self):
+        """Offsets point at the strip in the original text, whatever separates the sentences."""
+        text = "  Clouds gather above hills.\n\n\n   Aurora lights glow 99 times.\t Rain falls on the coast. "
+        strips = _split_into_strips(text, strip_size_tokens=5)
+
+        assert [text[s["start_offset"]:s["end_offset"]] for s in strips] == [s["text"] for s in strips]
+        assert len(strips) == 3
+
     def test_score_strip_relevance_matching(self):
         """Test relevance scoring with matching keywords."""
         query = "machine learning algorithms"
@@ -1077,6 +1085,53 @@ class TestDocumentRebuilding:
         assert len(rebuilt) == 1
         # Average of 0.8 and 0.6
         assert rebuilt[0].score == pytest.approx(0.7)
+
+
+class TestStripPages:
+    """A strip is cited with its own page, not with the first page of its passage."""
+
+    _FIRST = "Clouds gather above hills."
+    _GAP = "\n\n   "
+    _SECOND = "Aurora lights glow 99 times."
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("strip_size", "min_relevance", "shift", "pages"),
+        [
+            pytest.param(5, 0.9, 0, [5], id="later-page"),
+            pytest.param(5, 0.0, 0, [4, 5], id="strips-on-both-pages"),
+            pytest.param(100, 0.0, 0, [4, 5], id="strip-across-pages"),
+            pytest.param(5, 0.9, 1, [], id="position-unknown"),
+        ],
+    )
+    async def test_strip_keeps_only_its_own_pages(self, strip_size, min_relevance, shift, pages):
+        content = f"{self._FIRST}{self._GAP}{self._SECOND}"
+        second = 100 + len(self._FIRST) + len(self._GAP)
+        spans = [
+            {"page_number": 4, "start_char": 100, "end_char": 100 + len(self._FIRST)},
+            {"page_number": 5, "start_char": second, "end_char": 100 + len(content), "printed_page_label": "iii"},
+        ]
+        metadata = {"start_char": 100, "end_char": 100 + len(content) + shift, "page_spans": spans, "page_number": 4}
+        doc = Document("pdf", content, metadata, source=DataSource.MEDIA_DB, page_number=4)
+
+        docs, _ = await process_knowledge_strips(
+            "aurora lights", [doc], strip_size_tokens=strip_size, min_relevance=min_relevance
+        )
+
+        assert docs[0].page_number == (pages[0] if pages else None)
+        assert docs[0].metadata["page_number"] == docs[0].page_number
+        assert docs[0].metadata["page_spans"] == [span for span in spans if span["page_number"] in pages]
+        assert metadata["page_spans"] is spans and metadata["page_number"] == 4
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra", [{}, {"page_spans": [{"page_number": 4, "start_char": 0, "end_char": 9}]}])
+    async def test_passage_on_one_page_keeps_it(self, extra):
+        doc = Document("pdf", self._SECOND, {"page_number": 4, **extra}, source=DataSource.MEDIA_DB, page_number=4)
+
+        docs, _ = await process_knowledge_strips("aurora lights", [doc], min_relevance=0.0)
+
+        assert docs[0].page_number == docs[0].metadata["page_number"] == 4
+        assert docs[0].metadata.get("page_spans") == extra.get("page_spans")
 
 
 class TestEdgeCases:

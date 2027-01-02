@@ -39,12 +39,12 @@ describe("McpToolSelector", () => {
       />
     )
 
-    expect(screen.getByText("1 enabled")).toBeInTheDocument()
+    expect(screen.getByText("1 enabled").parentElement).toHaveClass("text-caption", "flex-wrap")
     expect(screen.getByText("1 disabled")).toBeInTheDocument()
     expect(screen.getByText("1 unavailable")).toBeInTheDocument()
     expect(screen.getAllByText("Name conflict")).toHaveLength(2)
     expect(screen.getByText("Unavailable")).toBeInTheDocument()
-    expect(screen.getByText("Off")).toBeInTheDocument()
+    expect(screen.getByText("Off")).toHaveClass("text-caption")
   })
 
   it("toggles executable non-conflicting tools by normalized chat name", async () => {
@@ -77,6 +77,38 @@ describe("McpToolSelector", () => {
     expect(onToolEnabledChange).toHaveBeenNthCalledWith(2, "slides_list", true)
   })
 
+  it("keeps long group and tool names readable and supports keyboard reset", async () => {
+    const user = userEvent.setup()
+    const reset = vi.fn()
+    const state = buildChatToolFilterState({
+      tools: [{ name: "notes.search", canExecute: true }],
+      disabledToolNames: ["notes_search"]
+    })
+    const tool = {
+      ...state.discoveredTools[0],
+      groupLabel: "Documents".repeat(12),
+      displayName: "Search".repeat(20)
+    }
+    render(
+      <McpToolSelector
+        discoveredTools={[tool]}
+        toolCounts={state.counts}
+        onReset={reset}
+        onToolEnabledChange={vi.fn()}
+      />
+    )
+
+    expect(screen.getByText(tool.groupLabel)).toHaveClass("text-label", "uppercase")
+    expect(screen.getByText(tool.displayName)).toHaveClass("[overflow-wrap:anywhere]")
+    const button = screen.getByRole("button", { name: "Reset" })
+    expect(button).toHaveClass("min-h-7", "text-control")
+    button.focus()
+    await user.keyboard("{Enter}")
+    expect(reset).toHaveBeenCalledOnce()
+    await user.tab()
+    expect(screen.getByRole("textbox", { name: "Search model tools" })).toHaveFocus()
+  })
+
   it("does not toggle unavailable or colliding tools", async () => {
     const user = userEvent.setup()
     const onToolEnabledChange = vi.fn()
@@ -102,11 +134,11 @@ describe("McpToolSelector", () => {
 
     expect(screen.getByRole("switch", { name: /media.search/i })).toBeDisabled()
     expect(
-      screen.getByRole("switch", { name: "docs.search MCP tool" })
+      screen.getByRole("switch", { name: "docs.search model tool" })
     ).toBeDisabled()
     await user.click(screen.getByRole("switch", { name: /media.search/i }))
     await user.click(
-      screen.getByRole("switch", { name: "docs.search MCP tool" })
+      screen.getByRole("switch", { name: "docs.search model tool" })
     )
 
     expect(onToolEnabledChange).not.toHaveBeenCalled()

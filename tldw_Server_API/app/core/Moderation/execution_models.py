@@ -26,7 +26,10 @@ MAX_TEXT_FIELDS = 4096
 
 @dataclass(frozen=True)
 class ExecutionBounds:
-    """Per-operation safety configuration, which may only tighten the ceilings."""
+    """Per-operation safety configuration, which may only tighten the ceilings.
+
+    ``timeout_s`` limits matching only. See ``OPERATION_TIMEOUT_S`` for the rest.
+    """
 
     timeout_s: float = 2.0
     max_workers: int = 4
@@ -45,6 +48,11 @@ class ExecutionBounds:
             valid_type = type(value) in (int, float) if item.name == "timeout_s" else type(value) is int
             if not valid_type or value <= 0 or value > item.default or not math.isfinite(value):
                 raise ValueError("invalid moderation execution bound")
+
+
+# A free slot and a started child take as long as the machine is busy, whatever the
+# pattern is. They get ten seconds of their own, so load cannot use up the matching limit.
+OPERATION_TIMEOUT_S = 10.0 + ExecutionBounds.timeout_s
 
 
 @dataclass(frozen=True)
@@ -71,13 +79,23 @@ class FailureMetadata:
 
 @dataclass
 class ExecutionScope:
-    """A shared operation deadline, cancellation signal and report-once claim."""
+    """A shared operation deadline, matching limit, cancellation signal and report-once claim.
+
+    An operation runs its children one after another. Children running at the same time would each
+    get all of ``match_left_s``.
+    """
 
     deadline: float
     cancelled: threading.Event
     correlation_id: str
+    match_left_s: float = ExecutionBounds.timeout_s
     _reported: bool = field(default=False, init=False, repr=False)
     _report_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+
+    @property
+    def slot_deadline(self) -> float:
+        """The latest time to keep waiting for a slot. The child's start comes out of what is left."""
+        return self.deadline - ExecutionBounds.timeout_s
 
     def claim_report(self) -> bool:
         """Atomically claim the one incident report for this operation."""
@@ -88,13 +106,39 @@ class ExecutionScope:
             return True
 
 
+class SlotLine:
+    """Order the callers waiting at one gate: first come, first served.
+
+    Every method needs the lock that guards the slots.
+    """
+
+    def __init__(self) -> None:
+        self._waiting: dict[object, float] = {}
+
+    def turn(self, ticket: object, slot_deadline: float, *, now: float) -> bool:
+        """Join the line if needed, and say whether ``ticket`` is next."""
+        self._waiting.setdefault(ticket, slot_deadline)
+        for other, deadline in self._waiting.items():
+            if other is ticket:
+                return True
+            # A caller that vanished without leaving stops counting at its deadline.
+            if deadline > now:
+                return False
+        return True
+
+    def leave(self, ticket: object) -> None:
+        """Give up the place, after getting a slot or failing to."""
+        self._waiting.pop(ticket, None)
+
+
 _CURRENT_SCOPE: ContextVar[ExecutionScope | None] = ContextVar("moderation_execution_scope", default=None)
 
 
 @contextmanager
-def execution_scope(*, timeout_s: float = 2.0) -> Iterator[ExecutionScope]:
-    """Inherit an outer scope rather than refreshing its deadline or claim."""
-    ExecutionBounds(timeout_s=timeout_s)
+def execution_scope(*, timeout_s: float = OPERATION_TIMEOUT_S) -> Iterator[ExecutionScope]:
+    """Inherit an outer scope rather than refreshing its deadline, matching limit or claim."""
+    if type(timeout_s) not in (int, float) or not 0 < timeout_s <= OPERATION_TIMEOUT_S:
+        raise ValueError("invalid moderation execution bound")
     existing = _CURRENT_SCOPE.get()
     if existing is not None:
         yield existing

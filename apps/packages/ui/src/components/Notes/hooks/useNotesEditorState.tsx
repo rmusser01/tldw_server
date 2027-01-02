@@ -1,3 +1,4 @@
+import { untitledNoteLabel } from '../note-labels'
 import { isDefinitiveWriteRejection, isNotesProvenancePolicyUnavailable, NOTES_PROVENANCE_UNAVAILABLE_MESSAGE } from "@/services/tldw/api-error"
 import {
   type KnowledgeNoteHead,
@@ -7,6 +8,8 @@ import {
   retainKnowledgeNoteProvenance,
   stripKnowledgeNoteProvenance
 } from '@/utils/knowledge-note-provenance'
+import { getKnowledgeAnswerTrustLabel, isKnowledgeAnswerTrustState } from '@/components/Option/KnowledgeQA/trustState'
+import { getEvidenceOriginLabel, normalizeEvidenceOrigin } from '@/components/Option/KnowledgeQA/sourceListUtils'
 import React from 'react'
 import type { InputRef } from 'antd'
 import { Button, Modal } from 'antd'
@@ -15,7 +18,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
 import { bgRequest, type BgRequestInit } from '@/services/background-proxy'
 import { useCallerCapabilities } from '@/hooks/useCallerCapabilities'
-import { formatServerRequestErrorToast } from '@/utils/server-error-message'
+import { describeDraftSyncFailure, describeNoteSaveRejection, formatServerRequestErrorToast, getDraftSyncRecovery, normalizeDraftRecovery } from '@/utils/server-error-message'
 import { tldwAuth } from '@/services/tldw/TldwAuth'
 import type { ServicePromptTargetConfig, TldwConfig } from '@/services/tldw/TldwApiClient'
 import { connectionAuthoritiesMatch, deriveSingleUserApiKeyCredentialScope } from '@/services/chat-surface-scope'
@@ -202,7 +205,7 @@ export type NotesLeaveGuardState = {
   /** Unsaved or in-flight edits exist. */
   when: boolean
   /** Flush them; resolve true to continue the navigation, false to stay. */
-  onLeave: () => Promise<boolean>
+  onLeave: (onStay?: () => void) => Promise<boolean>
 }
 
 /**
@@ -942,7 +945,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     try {
       const d = await bgRequest<any>({ ...ownedRequest, path: noteResourcePath(id) as any, method: 'GET' as any })
       if (!isCurrent() || !hasOriginalDraft()) return false
-      const loadedTitle = String(d?.title || `Note ${id}`)
+      const loadedTitle = String(d?.title ?? "").trim() || untitledNoteLabel(t)
       const documentTitle = String(d?.title || '')
       const documentContent = stripKnowledgeNoteProvenance(String(d?.content || ''))
       const documentKeywords = extractKeywords(d)
@@ -1111,8 +1114,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             return t('option:notesSearch.saveTitleRequired', { defaultValue: 'Add a title to save.' })
           }
           return [
-            t('option:notesSearch.saveRejected', { defaultValue: 'The server did not accept this note.' }),
-            failure.message
+            t('common:requestError.noteSaveRejected', { defaultValue: 'The server did not accept this note.' }),
+            failure.message === NOTES_PROVENANCE_UNAVAILABLE_MESSAGE
+              ? t('option:notesSearch.sourceHistoryUnavailable', { defaultValue: NOTES_PROVENANCE_UNAVAILABLE_MESSAGE })
+              : describeNoteSaveRejection(failure, t)
           ].filter(Boolean).join(' ')
         case 'auth':
           return t('option:notesSearch.saveNotAllowed', {
@@ -1199,7 +1204,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
 
   /** Ask what to do with edits that could not be saved (cause-specific, NS-02/NS-03). */
   const askAboutUnsavedEdits = React.useCallback(
-    (trigger: 'switch' | 'leave') =>
+    (trigger: 'switch' | 'leave', onStay?: () => void) =>
       new Promise<'saved' | 'continue' | 'discard' | 'stay'>((resolve) => {
         const operation = captureNoteMutation()
         const state = saveStateRef.current
@@ -1207,6 +1212,16 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         const title = t('option:notesSearch.unsavedEditsTitle', {
           defaultValue: 'Your latest edits are not saved'
         })
+        let stayed = false
+        const stayHandlers = {
+          onCancel: () => {
+            stayed = true
+            resolve('stay')
+          },
+          afterClose: () => {
+            if (stayed && operation.isSelectionCurrent()) onStay?.()
+          }
+        }
         const stayText = t('option:notesSearch.stayOnNote', { defaultValue: 'Stay on this note' })
         if (state.status === 'conflict') {
           Modal.confirm({
@@ -1216,7 +1231,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             okButtonProps: { danger: true },
             cancelText: stayText,
             onOk: () => resolve('discard'),
-            onCancel: () => resolve('stay')
+            ...stayHandlers
           })
           return
         }
@@ -1227,7 +1242,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             okText: t('option:notesSearch.continueSyncLater', { defaultValue: 'Continue, sync later' }),
             cancelText: stayText,
             onOk: () => resolve('continue'),
-            onCancel: () => resolve('stay')
+            ...stayHandlers
           })
           return
         }
@@ -1243,7 +1258,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
               .catch(() => false)
             resolve(operation.isOwnerCurrent() && saved ? 'saved' : 'stay')
           },
-          onCancel: () => resolve('stay'),
+          ...stayHandlers,
           footer: (_, { OkBtn, CancelBtn }) => (
             <>
               <CancelBtn />
@@ -1269,7 +1284,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
    * and only ask when they could not be saved (NS-01).
    */
   const confirmDiscardIfDirty = React.useCallback(
-    async (onSaved?: () => void, options?: { trigger?: 'switch' | 'leave' }) => {
+    async (onSaved?: () => void, options?: { trigger?: 'switch' | 'leave'; onStay?: () => void }) => {
       const trigger = options?.trigger ?? 'switch'
       const operation = captureNoteMutation()
       if (!isDirtyRef.current && !activeSavePromiseRef.current) return true
@@ -1294,7 +1309,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         if (ok) markEditsDiscarded()
         return ok
       }
-      const choice = await askAboutUnsavedEdits(trigger)
+      const choice = await askAboutUnsavedEdits(trigger, options?.onStay)
       if (!operation.isOwnerCurrent()) return false
       if (choice === 'saved') {
         onSaved?.()
@@ -2128,7 +2143,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         if (isDefinitiveWriteRejection(e)) pendingWriteRef.current = null
         const policyUnavailable = isNotesProvenancePolicyUnavailable(e)
         const failure: NoteSaveFailure | null = policyUnavailable
-          ? { kind: 'validation', status: Number(e?.status) || null, message: t('option:notesSearch.sourceHistoryUnavailable', { defaultValue: NOTES_PROVENANCE_UNAVAILABLE_MESSAGE }) }
+          ? { kind: 'validation', status: Number(e?.status) || null, message: NOTES_PROVENANCE_UNAVAILABLE_MESSAGE }
           : classifyNoteSaveError(e)
         if (failure?.kind === 'conflict' && !isVersionConflictError(e)) failure.kind = 'server'
         if (isDefinitiveWriteRejection(e)) {
@@ -2167,7 +2182,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         let queuedOffline = false
         if (isRetryableNoteSaveFailure(failure.kind)) {
           // Keep the edits on this device while the server is unreachable (NS-05).
-          queuedOffline = persistOfflineDraft({ syncState: 'queued', lastError: failure.message })
+          queuedOffline = persistOfflineDraft({ syncState: 'queued', lastError: null })
           lastFailureAtRef.current = Date.now()
         }
         dispatchSave({ type: 'save-failed', failure, queuedOffline, hasNewerEdits: hasNewerEdits() })
@@ -2231,7 +2246,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       const requestEpoch = authorityEpochRef.current
       const capturedConfig = connectionConfig ? { ...connectionConfig } : null
       const authorityChanged = () => !requestScope || authorityEpochRef.current !== requestEpoch || authorityScopeRef.current !== requestScope
-      const cancelledResult: OfflineDraftSyncResult = { status: 'error', key: draft.key, message: 'Account changed during draft sync.' }
+      const cancelledResult: OfflineDraftSyncResult = { status: 'error', key: draft.key, recovery: 'noteSaveScopeChanged' }
       if (authorityChanged()) return cancelledResult
       if (!capturedConfig) return cancelledResult
       const metadata: Record<string, any> = {
@@ -2291,7 +2306,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             if (draft.baseVersion != null && remoteVersion != null && remoteVersion > draft.baseVersion)
               return { status: 'conflict', key: draft.key, message: 'This note changed on the server. Your queued draft is retained.' }
             expectedVersion = draft.baseVersion ?? remoteVersion
-            if (expectedVersion == null) return { status: 'error', key: draft.key, message: 'Missing expected version for queued sync.' }
+            if (expectedVersion == null) return { status: 'error', key: draft.key, recovery: 'checkNoteAvailability' }
             // Only backfill against the exact owned parent and independent head just read.
             delete payload.knowledge_provenance
             delete payload.expected_provenance_version
@@ -2340,14 +2355,14 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           return {
             status: 'conflict',
             key: draft.key,
-            message: String(error?.message || 'Server version conflict while syncing queued draft.')
+            message: 'This note changed on the server. Your queued draft is retained.'
           }
         }
         return {
           status: 'error',
           key: draft.key,
           discardPendingWrite: isDefinitiveWriteRejection(error),
-          message: isNotesProvenancePolicyUnavailable(error) ? NOTES_PROVENANCE_UNAVAILABLE_MESSAGE : String(error?.message || 'Queued sync failed.')
+          recovery: getDraftSyncRecovery(error)
         }
       } finally {
         authorityRequestsRef.current.delete(controller)
@@ -2371,6 +2386,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
 
     offlineSyncInFlightRef.current = requestEpoch
     let successfulSyncs = 0
+    let failedSyncs = 0
     let acknowledgedSelectionEpoch: number | null = null
     try {
       for (const queuedEntry of queuedEntries) {
@@ -2446,6 +2462,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           continue
         }
 
+        failedSyncs += 1
         if (syncResult.status === 'conflict') {
           setOfflineDraftQueue((current) => {
             const existing = current[syncResult.key]
@@ -2456,7 +2473,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
                 ...existing,
                 syncState: 'conflict',
                 pendingWrite: undefined,
-                lastError: syncResult.message
+                lastError: null
               }
             }
           })
@@ -2481,7 +2498,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
                 ...existing,
                 syncState: 'error',
                 ...(syncResult.discardPendingWrite ? { pendingWrite: undefined } : {}),
-                lastError: syncResult.message
+                lastError: syncResult.recovery
               }
             }
           })
@@ -2491,8 +2508,15 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       if (offlineSyncInFlightRef.current === requestEpoch) offlineSyncInFlightRef.current = null
     }
 
-    if (successfulSyncs > 0) {
-      void refetch()
+    if (authorityEpochRef.current !== requestEpoch || authorityScopeRef.current !== requestScope) return
+    if (successfulSyncs > 0) void refetch()
+    if (successfulSyncs > 0 && failedSyncs > 0) {
+      message.warning(t('common:requestError.draftSyncPartial', {
+        defaultValue: 'Synced {{saved}} of {{total}} offline drafts. The rest are still on this device.',
+        saved: successfulSyncs,
+        total: successfulSyncs + failedSyncs
+      }))
+    } else if (successfulSyncs > 0) {
       message.success(
         t('option:notesSearch.offlineSyncCompleteToast', {
           defaultValue: 'Synced {{count}} queued offline draft(s).',
@@ -3024,7 +3048,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         return
       }
       const parsed = JSON.parse(raw)
-      setOfflineDraftQueue(Object.fromEntries(Object.entries(normalizeOfflineDraftQueue(parsed)).filter(([key]) => !isSurfaceOfflineDraft(key))))
+      const drafts = Object.entries(normalizeOfflineDraftQueue(parsed))
+        .filter(([key]) => !isSurfaceOfflineDraft(key))
+        .map(([key, draft]) => [key, { ...draft, lastError: normalizeDraftRecovery(draft.lastError) }])
+      setOfflineDraftQueue(Object.fromEntries(drafts))
     } catch {
       setOfflineDraftQueue({})
     } finally {
@@ -3201,9 +3228,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       })
     }
     if (currentOfflineDraft?.syncState === 'error') {
-      return t('option:notesSearch.offlineSyncErrorStatus', {
-        defaultValue: 'Queued sync failed. Will retry automatically on reconnect.'
-      })
+      return describeDraftSyncFailure(currentOfflineDraft.lastError, t)
     }
     if (currentOfflineDraft?.syncState === 'queued' && saveState.status === 'offline-queued') {
       return t('option:notesSearch.offlineSavedOnDeviceStatus', {
@@ -3316,7 +3341,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
 
   // ---- leave guard (NS-01) ----
   const flushBeforeLeave = React.useCallback(
-    () => confirmDiscardIfDirtyRef.current(undefined, { trigger: 'leave' }),
+    (onStay?: () => void) => confirmDiscardIfDirtyRef.current(undefined, { trigger: 'leave', onStay }),
     []
   )
   const leaveGuard = React.useMemo<NotesLeaveGuardState>(
@@ -3360,11 +3385,11 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   }, [selectedLastSavedAt, selectedVersion, t])
 
   const saveStatusDetail = React.useMemo(() => {
-    const where = serverHost
+    const where = saveIndicator === 'saved' && serverHost
       ? `${t('option:notesSearch.storedOnServer', { defaultValue: 'Stored on' })} ${serverHost}`
       : null
     return [revisionSummaryText, where].filter(Boolean).join(' · ')
-  }, [revisionSummaryText, serverHost, t])
+  }, [revisionSummaryText, saveIndicator, serverHost, t])
 
   const provenanceSummaryText = React.useMemo(() => {
     const history = resolveKnowledgeNoteProvenance(originalMetadata)
@@ -3374,8 +3399,9 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       history.provenance?.origin === 'knowledge_qa' ||
       history.provenance?.origin === 'reviewed_sources'
     ) {
+      const { origin, trust_state, evidence_origin, thread_id } = history.provenance
       const originLabel =
-        history.provenance.origin === 'reviewed_sources'
+        origin === 'reviewed_sources'
           ? t('option:notesSearch.provenanceReviewedSources', {
               defaultValue: 'Origin: Reviewed Sources',
             })
@@ -3384,11 +3410,9 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             })
       return [
         originLabel,
-        history.provenance.trust_state,
-        history.provenance.evidence_origin,
-        history.provenance.thread_id
-          ? `Session: ${history.provenance.thread_id}`
-          : null,
+        isKnowledgeAnswerTrustState(trust_state) ? getKnowledgeAnswerTrustLabel(trust_state) : null,
+        evidence_origin ? getEvidenceOriginLabel(normalizeEvidenceOrigin(evidence_origin)) : null,
+        thread_id ? `Session: ${thread_id}` : null,
       ]
         .filter(Boolean)
         .join(' · ')

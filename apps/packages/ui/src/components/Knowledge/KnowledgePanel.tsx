@@ -1,3 +1,4 @@
+import { MarkdownPreview } from "@/components/Common/MarkdownPreview"
 import React from "react"
 import { Modal } from "antd"
 import { X } from "lucide-react"
@@ -324,7 +325,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
             <h3 className="text-sm font-semibold text-text">
               {t("sidepanel:knowledge.title", "Search & Context")}
             </h3>
-            <p className="mt-0.5 text-[11px] leading-4 text-text-muted">
+            <p className="mt-0.5 text-caption leading-4 text-text-muted">
               {t(
                 "sidepanel:knowledge.scopeNote",
                 "Search and insert context for this chat. Open /knowledge for the full QA workspace."
@@ -333,7 +334,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
           </div>
           <button
             onClick={() => setOpenState(false)}
-            className="p-1 text-text-muted hover:text-text transition-colors rounded"
+            className="p-1 text-text-muted hover:text-text transition-colors rounded-lg"
             aria-label={t("common:close", "Close")}
           >
             <X className="h-4 w-4" />
@@ -377,6 +378,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
             onSearch={qaSearch.runQASearch}
             loading={qaSearch.loading}
             queryError={qaSearch.queryError}
+            searchError={qaSearch.searchError}
             response={qaSearch.response}
             hasAttemptedSearch={qaSearch.hasAttemptedSearch}
             timedOut={qaSearch.timedOut}
@@ -408,6 +410,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
             onSearch={fileSearch.runSearch}
             loading={fileSearch.loading}
             queryError={fileSearch.queryError}
+            searchError={fileSearch.searchError}
             results={fileSearch.results}
             sortMode={fileSearch.sortMode}
             onSortModeChange={fileSearch.setSortMode}
@@ -467,13 +470,13 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
             <button
               onClick={settings.applySettings}
               disabled={activeTab === "file-search"}
-              className="px-3 py-1.5 text-sm text-text bg-surface2 rounded hover:bg-surface3 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              className="px-3 py-1.5 text-sm text-text bg-surface2 rounded-lg hover:bg-text/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {t("sidepanel:rag.apply", "Apply")}
             </button>
             <button
               onClick={handleApplyAndSearch}
-              className="px-3 py-1.5 text-sm text-white bg-accent rounded hover:bg-accent/90 transition-colors"
+              className="px-3 py-1.5 text-sm text-white bg-accent rounded-lg hover:bg-accent/90 transition-colors"
             >
               {t("sidepanel:rag.applyAndSearch", "Apply & Search")}
             </button>
@@ -489,16 +492,14 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
           width={600}
         >
           {previewItem && (
-            <div className="space-y-4">
+            <div className="space-y-4 [overflow-wrap:anywhere]">
               {previewItem.source && (
                 <p className="text-xs text-text-muted">
                   {t("sidepanel:rag.source", "Source")}: {previewItem.source}
                 </p>
               )}
-              <p className="text-sm text-text whitespace-pre-wrap">
-                {previewItem.snippet}
-              </p>
-              <div className="flex gap-2 pt-2 border-t border-border">
+              <MarkdownPreview content={previewItem.snippet} variant="document" headingOffset={2} allowExternalImages={false} />
+              <div className="flex flex-wrap gap-2 pt-2 border-t border-border">
                 <button
                   onClick={() => {
                     void (async () => {
@@ -509,7 +510,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
                       setPreviewItem(null)
                     })()
                   }}
-                  className="px-3 py-1.5 text-sm bg-accent text-white rounded hover:bg-accent/90"
+                  className="px-3 py-1.5 text-sm bg-accent text-white rounded-lg hover:bg-accent/90"
                 >
                   {t("sidepanel:rag.actions.insert", "Insert")}
                 </button>
@@ -518,7 +519,7 @@ const KnowledgePanelBase: React.FC<KnowledgePanelProps> = ({
                     askWithResolvedContext(previewItem)
                     setPreviewItem(null)
                   }}
-                  className="px-3 py-1.5 text-sm bg-surface2 text-text rounded hover:bg-surface3"
+                  className="px-3 py-1.5 text-sm bg-surface2 text-text rounded-lg hover:bg-text/10"
                 >
                   {t("sidepanel:rag.actions.ask", "Ask")}
                 </button>

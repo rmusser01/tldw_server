@@ -12,6 +12,7 @@
  *                     │                          ├─400/401/404/422▶ error-fatal (no retry until an edit)
  *                     └──edited / backoff timer──┴─network/5xx───▶ error-retryable ─(retries spent)─▶ offline-queued
  */
+import { isRequestConfigScopeChangedError } from '@/services/tldw/request-scope-change'
 import { NOTE_AUTOSAVE_DELAY_MS, type SaveIndicatorState } from './notes-manager-utils'
 
 /** Backoff between automatic retries of a transient (network or 5xx) failure. */
@@ -227,6 +228,9 @@ export function classifyNoteSaveError(error: unknown): NoteSaveFailure | null {
   const rawMessage =
     typeof error === 'string' ? error : String((error as { message?: unknown } | null)?.message || '')
   const message = stripRequestSuffix(rawMessage)
+  if (isRequestConfigScopeChangedError(error) || (status == null && message === 'request_config_scope_changed')) {
+    return { kind: 'validation', status, message: 'request_config_scope_changed' }
+  }
   const lower = rawMessage.toLowerCase()
   const failure = (kind: NoteSaveFailureKind): NoteSaveFailure => ({ kind, status, message })
   if (

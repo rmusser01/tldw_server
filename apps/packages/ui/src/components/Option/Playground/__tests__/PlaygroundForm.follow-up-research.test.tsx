@@ -192,7 +192,7 @@ vi.mock("@tanstack/react-query", () => ({
   })
 }))
 
-vi.mock("antd", () => {
+vi.mock("antd", async (importOriginal) => {
   const InputComponent = ({
     value,
     onChange,
@@ -300,6 +300,7 @@ vi.mock("antd", () => {
   ModalComponent.confirm = vi.fn()
 
   return {
+    ConfigProvider: (await importOriginal<typeof import("antd")>()).ConfigProvider,
     Checkbox: ({
       children,
       checked,

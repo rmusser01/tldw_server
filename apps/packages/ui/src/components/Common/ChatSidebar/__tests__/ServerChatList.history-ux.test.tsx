@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { useWorkspaceListDensity } from "@/components/Common/WorkspaceListDensity"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import React from "react"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -51,6 +53,8 @@ const mocks = vi.hoisted(() => ({
   setPinnedChatIds: vi.fn(),
   pins: [] as string[],
   realRow: false,
+  densityTrial: false,
+  chipTrial: false,
   connected: true,
   ownerCurrent: true,
   verificationState: "ready" as "ready" | "pending" | "error",
@@ -85,7 +89,8 @@ vi.mock("@tanstack/react-query", () => ({
   })
 }))
 
-vi.mock("antd", () => ({
+vi.mock("antd", async (importOriginal) => ({
+  ConfigProvider: (await importOriginal<typeof import("antd")>()).ConfigProvider,
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   Dropdown: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   Empty: ({ description }: { description?: React.ReactNode }) => (
@@ -96,12 +101,14 @@ vi.mock("antd", () => ({
     <input {...props} />
   ),
   Modal: ({ open, children, title, onOk, onCancel }: { open?: boolean; children?: React.ReactNode; title?: string; onOk?: () => void; onCancel?: () => void }) => open ? <div role="dialog" aria-label={title}>{children}<button onClick={onOk}>Confirm deletion</button><button onClick={onCancel}>Cancel</button></div> : null,
-  Select: () => <div data-testid="chat-filter-select" />,
+  Select: ({ id }: { id?: string }) => <select id={id} data-testid="chat-filter-select" />,
   message: antdMessage
 }))
 
 vi.mock("@plasmohq/storage/hook", () => ({
-  useStorage: () => [mocks.pins, mocks.setPinnedChatIds]
+  useStorage: (key: string) => key === "ff_workspaceListDensity"
+    ? [mocks.densityTrial, vi.fn()]
+    : key === "ff_workspaceFilterChips" ? [mocks.chipTrial, vi.fn()] : [mocks.pins, mocks.setPinnedChatIds]
 }))
 
 vi.mock("wxt/browser", () => ({
@@ -254,6 +261,8 @@ import { ServerChatList } from "../ServerChatList"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 beforeEach(() => {
   mocks.realRow = false
+  mocks.densityTrial = false
+  mocks.chipTrial = false
   mocks.connected = true
   mocks.ownerCurrent = true
   mocks.verificationState = "ready"
@@ -328,6 +337,75 @@ describe("Server chat history list (CS-08, CS-10)", () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it("clears the active type and returns focus without clearing the chat search", () => {
+    showHistory([])
+    mocks.chatTypeFilter = "archived"
+    const clearSearch = vi.fn()
+    const panel = <ServerChatList searchQuery="trip" onClearSearch={clearSearch} />
+    const { rerender } = render(panel)
+    expect(screen.queryByRole("button", { name: "Remove filter Archived" })).toBeNull()
+    mocks.chipTrial = true
+    rerender(<ServerChatList searchQuery="trip" onClearSearch={clearSearch} />)
+    const remove = screen.getByRole("button", { name: "Remove filter Archived" })
+    remove.focus()
+    fireEvent.click(remove)
+    expect(mocks.setChatTypeFilter).toHaveBeenCalledWith("all")
+    expect(clearSearch).not.toHaveBeenCalled()
+    expect(screen.getByTestId("chat-filter-select")).toHaveFocus()
+    mocks.chatTypeFilter = "all"
+    showHistory([createChat({ title: "Trip plan" })])
+    rerender(panel)
+    expect(screen.getByText("Select Trip plan")).toBeInTheDocument()
+    expect(screen.getByTestId("chat-filter-select")).toHaveFocus()
+    expect(screen.queryByRole("button", { name: /^Remove filter / })).toBeNull()
+  })
+
+  it("changes saved chat row spacing without replacing the selected chat", () => {
+    function History() {
+      const density = useWorkspaceListDensity()
+      return <>{density.toggle}<ServerChatList searchQuery="" compact={density.compact} /></>
+    }
+    mocks.realRow = true
+    storeState.value.serverChatId = "chat-1"
+    showHistory([createChat({ id: "chat-1", title: "Research plan" })])
+    const view = render(<History />)
+    expect(screen.queryByRole("button", { name: "Compact rows" })).toBeNull()
+    mocks.densityTrial = true
+    view.rerender(<History />)
+    const toggle = screen.getByRole("button", { name: "Compact rows" })
+    const row = screen.getByText("Research plan").closest(".group")
+    expect(row).toHaveClass("py-2")
+    toggle.focus()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveFocus()
+    expect(toggle).toHaveAttribute("aria-pressed", "true")
+    expect(row).toHaveClass("py-1", "bg-surface")
+    fireEvent.click(toggle)
+    expect(row).toHaveClass("py-2")
+  })
+
+  it("exposes the open server chat independently of bulk selection", () => {
+    mocks.realRow = true
+    showHistory([
+      createChat({ id: "chat-1", title: "Field notes" }),
+      createChat({ id: "chat-2", title: "Trip plan" })
+    ])
+    storeState.value.serverChatId = "chat-1"
+    const view = render(<ServerChatList searchQuery="" selectionMode />)
+    const first = screen.getByText("Field notes").closest("button")
+    const second = screen.getByText("Trip plan").closest("button")!
+    expect(first).toHaveAttribute("aria-current", "true")
+    fireEvent.click(second)
+    expect(screen.getByRole("checkbox", { name: /Trip plan/ })).toBeChecked()
+    expect(second).not.toHaveAttribute("aria-current")
+    expect(first).toHaveAttribute("aria-current", "true")
+
+    storeState.value.serverChatId = "chat-2"
+    view.rerender(<ServerChatList searchQuery="" compact />)
+    expect(screen.getByText("Field notes").closest("button")).not.toHaveAttribute("aria-current")
+    expect(screen.getByText("Trip plan").closest("button")).toHaveAttribute("aria-current", "true")
   })
 
   it("groups chats under Today, This week and Older (CS-08)", () => {
@@ -567,13 +645,14 @@ describe("Server chat history list (CS-08, CS-10)", () => {
   it("confirms a permanent delete (CS-10)", async () => {
     mocks.chatTypeFilter = "trash"
     showHistory([createChat({ id: "chat-1", title: "Old chat" })])
-    render(<ServerChatList searchQuery="" />)
+    render(<LiveAnnouncer><ServerChatList searchQuery="" /></LiveAnnouncer>)
 
     fireEvent.click(screen.getByRole("button", { name: "delete" }))
 
     await waitFor(() =>
       expect(antdMessage.success).toHaveBeenCalledWith("Chat permanently deleted.")
     )
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("Chat permanently deleted.")
   })
 
   it("names the search that found nothing and offers to clear it (CS-10)", () => {

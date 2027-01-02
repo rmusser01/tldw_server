@@ -243,6 +243,13 @@ describe("NotesManagerPage stage 3 toolbar and metrics", () => {
       textarea.focus()
       textarea.setSelectionRange(0, 5)
 
+      for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+        for (const key of ["b", "i"]) {
+          expect(fireEvent.keyDown(textarea, { key, ...modifier, ...flags })).toBe(true)
+        }
+        expect(textarea.value).toBe("hello world")
+        expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 5])
+      }
       expect(fireEvent.keyDown(textarea, { key: "b", ...modifier })).toBe(false)
       await waitFor(() => expect(textarea.value).toBe("**hello** world"))
 
@@ -355,6 +362,7 @@ describe("NotesManagerPage stage 3 toolbar and metrics", () => {
     ) as HTMLTextAreaElement
 
     expect(screen.getByTestId("notes-editor-metrics")).toHaveClass("text-caption")
+    expect(screen.getByTestId("notes-editor-metrics")).not.toHaveClass("ant-typography")
     expect(screen.queryByTestId("notes-editor-provenance")).not.toBeInTheDocument()
     expect(screen.getByTestId("notes-editor-metrics")).toHaveTextContent(
       "0 words · 0 chars · 0 mins read"

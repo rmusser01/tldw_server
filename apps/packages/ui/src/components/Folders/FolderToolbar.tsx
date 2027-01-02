@@ -21,6 +21,7 @@ import {
 import { useFolderActions, useFolderViewMode, useFolderIsLoading } from "@/store/folder"
 import { useTranslation } from "react-i18next"
 import { useState } from "react"
+import { describeChatFolderCreateRequestError } from "@/utils/server-error-message"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 
 interface FolderToolbarProps {
@@ -49,19 +50,19 @@ export const FolderToolbar = ({ compact = false }: FolderToolbarProps) => {
 
   // Handle create folder
   const handleCreateFolder = async () => {
-    if (!newFolderName.trim()) return
+    if (isCreating || !newFolderName.trim()) return
 
     setIsCreating(true)
     try {
-      await createFolder(newFolderName.trim())
+      const folder = await createFolder(newFolderName.trim())
+      if (!folder) {
+        message.error(describeChatFolderCreateRequestError(null, t).copy)
+        return
+      }
       setNewFolderName("")
       setNewFolderModalOpen(false)
-    } catch (e: any) {
-      // Surface folder creation failures so users aren't left without feedback.
-      // If this becomes noisy, we can refine the error messaging based on error codes.
-      // eslint-disable-next-line no-console
-      console.error("Failed to create folder:", e)
-      message.error(e?.message || t("common:error.createFolder"))
+    } catch (error) {
+      message.error(describeChatFolderCreateRequestError(error, t).copy)
     } finally {
       setIsCreating(false)
     }
@@ -90,8 +91,8 @@ export const FolderToolbar = ({ compact = false }: FolderToolbarProps) => {
     }
   ]
 
-  if (compact) {
-    return (
+  const toolbar = compact
+    ? (
       <div className="flex items-center gap-1">
         <Tooltip title={viewMode === 'folders' ? t("common:dateView") : t("common:folderView")}>
           <Button
@@ -130,11 +131,7 @@ export const FolderToolbar = ({ compact = false }: FolderToolbarProps) => {
           </>
         )}
       </div>
-    )
-  }
-
-  return (
-    <>
+    ) : (
       <div className="flex items-center justify-between px-2 py-1 border-b border-border">
         <div className="flex items-center gap-1">
           <Button
@@ -153,7 +150,7 @@ export const FolderToolbar = ({ compact = false }: FolderToolbarProps) => {
             onClick={() => setViewMode('date')}
             className={`${TOOLBAR_FOCUS_RING_CLASS} flex items-center gap-1`}
           >
-            {t("common:date")}
+            {t("common:dateView")}
           </Button>
         </div>
 
@@ -203,8 +200,11 @@ export const FolderToolbar = ({ compact = false }: FolderToolbarProps) => {
           </div>
         )}
       </div>
+    )
 
-      {/* New Folder Modal */}
+  return (
+    <>
+      {toolbar}
       <Modal
         open={newFolderModalOpen}
         onCancel={() => {
@@ -235,6 +235,7 @@ export const FolderToolbar = ({ compact = false }: FolderToolbarProps) => {
         width={350}
       >
         <Input
+          aria-label={t("common:folderName")}
           placeholder={t("common:folderName")}
           value={newFolderName}
           onChange={(e) => setNewFolderName(e.target.value)}

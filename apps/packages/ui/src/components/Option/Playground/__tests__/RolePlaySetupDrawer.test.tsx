@@ -560,8 +560,8 @@ describe("RolePlaySetupDrawer", () => {
     renderDrawer()
     const sections = await screen.findByRole("region", { name: "Character & scene sections" })
     expect(sections.closest(".text-body")).toHaveClass("break-words")
-    expect(within(sections).getByRole("heading", { name: "Character" })).toHaveClass("text-label")
-    expect(within(sections).getByRole("heading", { name: "Behavior" })).toHaveClass("text-label")
+    expect(within(sections).getByRole("heading", { name: "Character" })).toHaveClass("text-label", "uppercase")
+    expect(within(sections).getByRole("heading", { name: "Behavior" })).toHaveClass("text-label", "uppercase")
   })
 
   it("opens Saved setups from the footer", async () => {
@@ -983,7 +983,7 @@ describe("RolePlaySetupDrawer", () => {
     await screen.findByText(/\d+ tokens/)
     expect(screen.getByRole("heading", { name: "Avatar" })).toBeInTheDocument()
     expect(screen.getByText("Clockwork owl")).toBeInTheDocument()
-    expect(screen.getByText("Decoration only; doesn't change the conversation")).toBeInTheDocument()
+    expect(screen.getByText("For display only. This does not change the chat.")).toBeInTheDocument()
     fireEvent.change(screen.getByRole("textbox", { name: "Scene notes" }), {
       target: { value: "Edited scene" }
     })

@@ -1212,7 +1212,7 @@ export const CharacterSelect: React.FC<Props> = ({
             </span>
             <button
               type="button"
-              className="rounded p-0.5 text-text-subtle transition hover:bg-surface2"
+              className="rounded-lg p-0.5 text-text-subtle transition hover:bg-surface2"
               onMouseDown={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
@@ -1443,7 +1443,7 @@ export const CharacterSelect: React.FC<Props> = ({
       {
         key: "__mood_portraits_heading__",
         label: (
-          <div className="w-full text-left text-[11px] font-semibold uppercase tracking-wide text-text-subtle">
+          <div className="w-full text-left text-label font-semibold uppercase tracking-wide text-text-subtle">
             {t("option:characters.moodPortraits", {
               defaultValue: "Mood portraits"
             })}
@@ -1477,12 +1477,12 @@ export const CharacterSelect: React.FC<Props> = ({
             <div className="font-medium text-text">
               {emptyTitle}
             </div>
-            <div className="mt-1 text-[11px] text-text-muted">
+            <div className="mt-1 text-caption text-text-muted">
               {emptyDescription}
             </div>
             <button
               type="button"
-              className="mt-2 inline-flex items-center rounded border border-border bg-surface px-2 py-1 text-xs font-medium text-primary hover:border-primary hover:text-primaryStrong">
+              className="mt-2 inline-flex min-h-7 items-center rounded-lg border border-border bg-surface px-2 py-1 text-control font-medium text-primary hover:border-primary hover:text-primaryStrong">
               {emptyCreateLabel}
             </button>
           </div>
@@ -1641,7 +1641,7 @@ export const CharacterSelect: React.FC<Props> = ({
         popupRender={(menu) => (
           <div
             data-testid="character-select-popup"
-            className="w-64 rounded-lg border border-border bg-surface text-text shadow-lg"
+            className="w-64 max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-surface text-text shadow-lg"
             ref={menuContainerRef}
           >
             <div className="px-2 py-2 border-b border-border flex items-center gap-2">
@@ -1698,7 +1698,8 @@ export const CharacterSelect: React.FC<Props> = ({
         )}
         menu={{
           items: menuItems,
-          activeKey: selectedCharacter?.id,
+          // A controlled activeKey would pin the arrow keys to one item.
+          selectedKeys: selectedCharacter?.id ? [selectedCharacter.id] : [],
           className: `character-select-menu no-scrollbar ${
             menuDensity === "compact"
               ? "menu-density-compact"
@@ -1710,17 +1711,18 @@ export const CharacterSelect: React.FC<Props> = ({
         <Tooltip
           title={
             selectedCharacter?.name
-              ? `${selectedCharacter.name} — ${clearLabel}`
+              ? `${selectLabel}: ${selectedCharacter.name}`
               : selectLabel
           }>
-          <div className="relative inline-flex">
+          <div className="inline-flex items-center">
             <IconButton
               ariaLabel={
                 (selectedCharacter?.name
-                  ? `${selectedCharacter.name} — ${clearLabel}`
+                  ? `${selectLabel}: ${selectedCharacter.name}`
                   : selectLabel) as string
               }
               hasPopup="menu"
+              ariaExpanded={dropdownOpen}
               className={`h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0 ${className}`}>
               {selectedCharacter?.avatar_url ? (
                 <img
@@ -1740,7 +1742,7 @@ export const CharacterSelect: React.FC<Props> = ({
                   event.stopPropagation()
                   void applySelection(null)
                 }}
-                className="absolute -top-2 -right-2 flex h-5 w-5 items-center justify-center rounded-full bg-text text-[10px] font-semibold text-bg shadow-sm hover:bg-text-muted"
+                className="ml-1 inline-flex h-7 w-7 items-center justify-center rounded-lg text-body font-semibold text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
                 aria-label={clearLabel}
                 title={clearLabel}>
                 ×

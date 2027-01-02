@@ -96,30 +96,34 @@ describe("bounded source result", () => {
     } }] }, "rag").sources[0].metadata.score).toBe(-12.5)
   })
   it("enforces scalar, UTF8, source-count and aggregate limits without truncating", () => {
-    expect(service.parseHistoryDurableResult(result([source("\u{1f600}".repeat(1000))]), "rag").sources[0].pageContent.length).toBe(2000)
+    expect(service.parseHistoryDurableResult(result([source("\u{1f600}".repeat(8000))]), "rag").sources[0].pageContent.length).toBe(16000)
     expect(service.parseHistoryDurableResult(result(Array.from({ length: 20 }, (_, i) => source(String(i)))), "rag").sources).toHaveLength(20)
     for (const input of [
-      result([source("x".repeat(1001))]), result([source("\u{1f600}".repeat(1001))]),
+      result([source("x".repeat(8001))]), result([source("\u{1f600}".repeat(8001))]),
       result([{ ...source(), name: "\u00e9".repeat(501) }]),
       result([{ ...source(), type: "x".repeat(129) }]),
       result([{ ...source(), url: "x".repeat(2049) }]),
       result(Array.from({ length: 21 }, (_, i) => source(String(i)))),
-      result(Array.from({ length: 17 }, (_, i) => source(String(i).padEnd(1000, "x"))))
+      result(Array.from({ length: 9 }, (_, i) => source(String(i).padEnd(8000, "x"))))
     ]) expect(() => service.parseHistoryDurableResult(input, "rag")).toThrow()
   })
   it("rejects escaped JSON budget overflow and duplicate excerpts with different locators", () => {
-    expect(() => service.parseHistoryDurableResult(result(Array.from({ length: 16 }, (_, i) => source(String(i) + "\u0001".repeat(999)))), "rag")).toThrow()
+    expect(() => service.parseHistoryDurableResult(result(Array.from({ length: 8 }, (_, i) => source(String(i) + "\u0001".repeat(7999)))), "rag")).toThrow()
     expect(() => service.parseHistoryDurableResult(result([source(), { ...source(), url: "different" }]), "rag")).toThrow()
   })
-  it("accepts exactly 16000 scalars and exactly 65536 canonical UTF8 bytes", () => {
-    const sources = Array.from({ length: 16 }, (_, i) => ({ ...source(String(i).padEnd(1000, "x")),
-      name: "n".repeat(900), metadata: { source: "s".repeat(1000), title: "t".repeat(1000), selection_reason: "" }
+  it("accepts exactly 64000 scalars and exactly 262144 canonical UTF8 bytes", () => {
+    const sources = Array.from({ length: 8 }, (_, i) => ({ ...source(String(i) + "\u{1f600}".repeat(7999)),
+      metadata: { selection_reason: "r" }
     }))
     const input = { version: 1, sources }
-    for (const item of sources) item.metadata.selection_reason = "r"
-    const remaining = 65536 - new TextEncoder().encode(JSON.stringify(input)).length
-    sources[0].metadata.selection_reason += "r".repeat(remaining)
-    expect(service.parseHistoryDurableResult(input, "rag").sources).toHaveLength(16)
+    let remaining = 262144 - new TextEncoder().encode(JSON.stringify(input)).length
+    for (const item of [...sources].reverse()) {
+      const extra = Math.min(remaining, item === sources[0] ? 998 : 999)
+      item.metadata.selection_reason += "r".repeat(extra)
+      remaining -= extra
+    }
+    expect(remaining).toBe(0)
+    expect(service.parseHistoryDurableResult(input, "rag").sources).toHaveLength(8)
     sources[0].metadata.selection_reason += "r"
     expect(() => service.parseHistoryDurableResult(input, "rag")).toThrow()
   })

@@ -172,6 +172,7 @@ def test_api_purge_and_empty_trash_without_sync_publish_nothing(tmp_path, monkey
     assert resp.status_code == 200
     body = resp.json()
     assert body["purged"] is True
+    assert body["sync_tombstone_queued"] is False
     assert body["sync_retention_active"] is False
     assert body["sync_tombstone_published"] is False
     assert "permanently deleted" in body["message"].lower()
@@ -180,6 +181,7 @@ def test_api_purge_and_empty_trash_without_sync_publish_nothing(tmp_path, monkey
     assert resp_empty.status_code == 200
     body_empty = resp_empty.json()
     assert body_empty["purged_count"] == 1
+    assert body_empty["sync_queued_count"] == 0
     assert body_empty["sync_retention_active"] is False
     assert body_empty["sync_tombstone_published"] is False
     assert db.get_note_by_id(n2, include_deleted=True) is None
@@ -203,6 +205,7 @@ def test_api_purge_never_fails_because_of_sync(tmp_path, monkeypatch):
     assert resp_single.status_code == 200, resp_single.text
     body_single = resp_single.json()
     assert body_single["purged"] is True
+    assert body_single["sync_tombstone_queued"] is True
     assert body_single["sync_retention_active"] is True
     assert body_single["sync_tombstone_published"] is False
     assert "cloud backup" not in body_single["message"].lower()
@@ -212,6 +215,7 @@ def test_api_purge_never_fails_because_of_sync(tmp_path, monkeypatch):
     assert resp_empty.status_code == 200, resp_empty.text
     body_empty = resp_empty.json()
     assert body_empty["purged_count"] == 1
+    assert body_empty["sync_queued_count"] == 1
     assert body_empty["sync_retention_active"] is True
     assert body_empty["sync_tombstone_published"] is False
     assert db.get_note_by_id(n2, include_deleted=True) is None
@@ -253,6 +257,7 @@ def test_api_empty_trash_reports_the_notes_it_skipped_and_the_ones_that_failed(t
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert (body["purged_count"], body["skipped_count"], body["failed_count"]) == (1, 1, 1)
+    assert body["sync_queued_count"] == 1
     # Sync is down, so the purged note's tombstone waits in the outbox (decision 35).
     assert body["message"] == (
         "Permanently deleted 1 note(s) from Trash. The deletion of 1 note(s) is queued for Sync: synced "

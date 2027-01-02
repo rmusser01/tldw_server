@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "sro-joint-actors-negative",
+      "text": "Congress should hold annual SRO oversight hearings, and the SEC and FTC should publish a detailed annual report on SRO supervision. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Congress should:\n\n- l Conduct annual oversight hearings on SROs."
+        },
+        {
+          "id": "P2",
+          "quote": "Require the SEC and the CFTC to publish a detailed annual report on SRO supervision."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The reporting requirement names the CFTC, not the FTC.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "sro-joint-actors-positive",
+      "text": "Congress should hold annual SRO oversight hearings, and the SEC and CFTC should publish a detailed annual report on SRO supervision. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Congress should:\n\n- l Conduct annual oversight hearings on SROs."
+        },
+        {
+          "id": "P2",
+          "quote": "Require the SEC and the CFTC to publish a detailed annual report on SRO supervision."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Congress holds hearings and the SEC and CFTC jointly report.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

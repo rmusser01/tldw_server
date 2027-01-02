@@ -154,7 +154,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
         type="button"
         aria-label="Close avatar controls"
         onClick={onClose}
-        className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
       >
         <X aria-hidden="true" className="h-4 w-4" />
       </button>
@@ -237,7 +237,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
             : ""}
         </div>
         {ambientPreferenceMessage ? (
-          <div role="status" className="text-warning">{ambientPreferenceMessage}</div>
+          <div role="status" className="text-warn">{ambientPreferenceMessage}</div>
         ) : null}
       </div>
       {liveControl ? (
@@ -254,7 +254,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
                     void liveControl.focusSession(sessionId)
                   }
                 }}
-                className="w-full rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-text"
+                className="w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-xs text-text"
               >
                 {sessionOptions.map((session) => (
                   <option key={session.sessionId} value={session.sessionId}>
@@ -268,7 +268,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
           {needsApproval ? (
             <div
               data-testid="persona-buddy-approval-needed"
-              className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs font-medium text-text"
+              className="rounded-md border border-warn/40 bg-warn/10 px-2.5 py-2 text-xs font-medium text-text"
             >
               Needs approval
             </div>
@@ -291,7 +291,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
               onClick={() =>
                 void liveControl.startTextSession(normalizedPersonaId || null)
               }
-              className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-border bg-surface px-2 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-border bg-surface px-2 py-1.5 text-xs font-medium text-text hover:bg-surface2"
             >
               <Sparkles aria-hidden="true" className="h-3.5 w-3.5" />
               Start
@@ -302,7 +302,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
                 void liveControl.stopSession(focusedSession?.sessionId)
               }
               disabled={!focusedSession}
-              className="inline-flex flex-1 items-center justify-center gap-1 rounded-md border border-border bg-surface px-2 py-1.5 text-xs font-medium text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-border bg-surface px-2 py-1.5 text-xs font-medium text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Square aria-hidden="true" className="h-3.5 w-3.5" />
               Stop
@@ -312,7 +312,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
             <Link
               data-testid="persona-buddy-voice-link"
               to={liveRoute}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
             >
               {isListening ? (
                 <MicOff aria-hidden="true" className="h-3.5 w-3.5" />
@@ -330,7 +330,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
               value={draft}
               onChange={handleDraftChange}
               rows={3}
-              className="w-full resize-none rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-text"
+              className="w-full resize-none rounded-lg border border-border bg-surface px-2 py-1.5 text-xs text-text"
               placeholder="Message your avatar"
             />
           </label>
@@ -341,7 +341,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
             type="button"
             onClick={handleSend}
             disabled={sending || !draft.trim()}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Send aria-hidden="true" className="h-3.5 w-3.5" />
             Send
@@ -351,7 +351,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
       <Link
         data-testid="persona-buddy-open-live-link"
         to={liveRoute}
-        className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+        className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
       >
         {t("personaBuddy.openLive", "Open Full Live View")}
       </Link>
@@ -359,7 +359,7 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
         <Link
           data-testid="persona-buddy-open-visuals-link"
           to={visualsRoute}
-          className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+          className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
         >
           <Palette aria-hidden="true" className="h-3.5 w-3.5" />
           <span>{t("personaBuddy.openVisuals", "Choose/Change avatar")}</span>

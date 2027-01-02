@@ -129,9 +129,7 @@ export async function resolveExtensionId(
     return extensionIdFromManifestKey
   }
 
-  const activeTargets = context
-    .backgroundPages()
-    .concat(context.serviceWorkers())
+  const activeTargets = [...context.backgroundPages(), ...context.serviceWorkers()]
     .map((target) => target.url())
     .filter(Boolean)
 

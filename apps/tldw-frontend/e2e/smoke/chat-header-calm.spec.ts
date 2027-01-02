@@ -81,7 +81,7 @@ for (const viewport of [
       const exitFocus = page.getByRole('button', { name: 'Exit focus', exact: true });
       if (await exitFocus.isVisible()) await exitFocus.click();
       const header = page.getByTestId('chat-conversation-header');
-      const view = page.getByRole('group', { name: 'Conversation view', exact: true });
+      const view = page.getByRole('group', { name: 'Chat view', exact: true });
       await expect(header).toBeVisible();
       await expect(header.getByRole('heading')).toBeVisible();
       await expect(
@@ -116,7 +116,7 @@ for (const viewport of [
       );
       const axe = await new AxeBuilder({ page })
         .include('[data-testid="chat-conversation-header"]')
-        .include('[role="group"][aria-label="Conversation view"]')
+        .include('[role="group"][aria-label="Chat view"]')
         .analyze();
       expect(axe.violations).toEqual([]);
       await page.screenshot({
@@ -127,6 +127,7 @@ for (const viewport of [
       await more.click();
       const menu = page.getByRole('menu');
       await expect(menu).toBeVisible();
+      await expect(menu).toBeInViewport({ ratio: 1 });
       await expect(
         menu.getByRole('menuitem', { name: 'Open settings', exact: true })
       ).toBeVisible();
@@ -139,7 +140,7 @@ for (const viewport of [
       expect(await menu.evaluate((node) => node.contains(document.activeElement))).toBe(true);
       if (viewport.name === 'mobile')
         await expect(
-          menu.getByRole('menuitem', { name: 'Share conversation', exact: true })
+          menu.getByRole('menuitem', { name: 'Share chat', exact: true })
         ).toHaveAttribute('aria-disabled', 'true');
       const menuAxe = await new AxeBuilder({ page }).include('#chat-header-actions-menu').analyze();
       expect(menuAxe.violations).toEqual([]);
@@ -215,7 +216,7 @@ for (const viewport of [
       else {
         await more.click();
         await expect(
-          page.getByRole('menuitem', { name: 'Share conversation', exact: true })
+          page.getByRole('menuitem', { name: 'Share chat', exact: true })
         ).toHaveAttribute('aria-disabled', 'true');
         await page.keyboard.press('Escape');
       }

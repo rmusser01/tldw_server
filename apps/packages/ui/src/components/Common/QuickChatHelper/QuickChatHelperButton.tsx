@@ -98,25 +98,25 @@ export const QuickChatHelperButton: React.FC<QuickChatHelperButtonProps> = ({
     variant === "floating"
       ? classNames(
           "flex items-center justify-center",
-          "w-12 h-12 rounded-full",
+          "size-11 rounded-lg",
           "bg-primary hover:bg-primaryStrong",
           "text-primary-foreground hover:text-primary-strong-foreground shadow-lg",
           "transition-all duration-200",
-          "hover:scale-105 active:scale-95",
+          "hover:scale-105",
           "focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2",
           "focus-visible:ring-offset-surface"
         )
       : appearance === "ghost"
         ? classNames(
             "flex items-center justify-center",
-            "p-2 rounded-lg",
+            "size-8 shrink-0 rounded-lg [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11",
             "text-text-muted hover:text-text",
             "hover:bg-surface",
             "focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           )
         : classNames(
             "flex items-center justify-center",
-            "w-9 h-9 rounded-full",
+            "size-10 shrink-0 rounded-lg [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11",
             "bg-primary hover:bg-primaryStrong",
             "text-primary-foreground hover:text-primary-strong-foreground shadow-sm",
             "transition-colors duration-150",

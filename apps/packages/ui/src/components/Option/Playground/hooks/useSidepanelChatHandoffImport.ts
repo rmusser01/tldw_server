@@ -186,7 +186,7 @@ export function useSidepanelChatHandoffImport({
             : part === "history"
               ? t(
                   "playground:sidepanelHandoff.skippedHistory",
-                  "Conversation history"
+                  "Chat history"
                 )
               : t(
                   "playground:sidepanelHandoff.skippedAttachments",
@@ -550,7 +550,7 @@ export function useSidepanelChatHandoffImport({
             setConflictFeedback(
               t(
                 "playground:sidepanelHandoff.settingsUnavailable",
-                "Wait for this conversation to finish loading, or uncheck settings to import text only."
+                "Wait for this chat to finish loading, or uncheck settings to import text only."
               )
             )
             return
@@ -600,7 +600,7 @@ export function useSidepanelChatHandoffImport({
           setConflictFeedback(
             t(
               "playground:sidepanelHandoff.settingsUnavailable",
-              "Wait for this conversation to finish loading, or uncheck settings to import text only."
+              "Wait for this chat to finish loading, or uncheck settings to import text only."
             )
           )
           return

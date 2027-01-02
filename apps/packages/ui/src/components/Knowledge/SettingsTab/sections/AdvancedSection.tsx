@@ -121,7 +121,7 @@ export const AdvancedSection: React.FC<AdvancedSectionProps> = ({
       visible={sectionVisible}
       helperText={t(
         "sidepanel:rag.advancedHelper",
-        "Expert settings for fine-tuning RAG behavior"
+        "Fine-tune how sources are found and ranked"
       )}
     >
       {/* Query Expansion */}
@@ -347,7 +347,7 @@ export const AdvancedSection: React.FC<AdvancedSectionProps> = ({
                 />
                 <SettingField
                   type="number"
-                  label={t("sidepanel:rag.vlmLateChunkTopK", "Late chunk top_k")}
+                  label={t("sidepanel:rag.vlmLateChunkTopK", "Late chunk result limit")}
                   value={settings.vlm_late_chunk_top_k_docs}
                   onChange={(val) => onUpdate("vlm_late_chunk_top_k_docs", val)}
                   min={1}
@@ -394,7 +394,7 @@ export const AdvancedSection: React.FC<AdvancedSectionProps> = ({
                 />
                 <SettingField
                   type="number"
-                  label={t("sidepanel:rag.claimsTopK", "Claims top_k")}
+                  label={t("sidepanel:rag.claimsTopK", "Claim result limit")}
                   value={settings.claims_top_k}
                   onChange={(val) => onUpdate("claims_top_k", val)}
                   min={1}

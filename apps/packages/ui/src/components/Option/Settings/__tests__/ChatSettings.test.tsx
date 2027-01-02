@@ -177,7 +177,7 @@ describe("ChatSettings background image controls", () => {
         return ["project_docs", setQuickChatDocsNamespaceMock, { isLoading: false }] as const
       }
       if (key === "quickChatDocsProjectMediaIds") {
-        return [[], setQuickChatDocsMediaIdsMock, { isLoading: false }] as const
+        return ["101", setQuickChatDocsMediaIdsMock, { isLoading: false }] as const
       }
       if (key === "quickChatWorkflowGuidesV1") {
         return [
@@ -331,8 +331,11 @@ describe("ChatSettings background image controls", () => {
     render(<ChatSettings />)
 
     expect(screen.getByText("Rendering preview")).toBeInTheDocument()
-    expect(screen.getByText("Safe Markdown")).toBeInTheDocument()
-    expect(screen.getAllByText("SillyTavern-compatible").length).toBeGreaterThan(0)
+    for (const title of ["Safe Markdown", "SillyTavern-compatible"]) {
+      const caption = screen.getAllByText(title).find((node) => node.tagName === "P")
+      expect(caption).toHaveClass("text-caption", "[overflow-wrap:anywhere]")
+      expect(caption?.parentElement).toHaveClass("min-w-0")
+    }
     expect(screen.getByText("Rich text element styles")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Reset rich text styles" })).toBeInTheDocument()
   })
@@ -358,6 +361,15 @@ describe("ChatSettings background image controls", () => {
 
   it("updates quick chat docs scope settings", () => {
     render(<ChatSettings />)
+
+    expect(screen.getByLabelText("Quick Chat project docs media IDs")).toHaveAccessibleDescription(
+      /Applied media ID filter/
+    )
+    expect(screen.getByText(/Applied media ID filter/)).toHaveClass("text-caption", "[overflow-wrap:anywhere]")
+    for (const input of screen.getAllByLabelText(/^Quick Chat project docs/)) {
+      expect(input.closest(".group")).toHaveClass("flex-wrap")
+      expect(input.parentElement).toHaveClass("min-w-0")
+    }
 
     fireEvent.click(
       screen.getByRole("switch", {
@@ -524,7 +536,7 @@ describe("ChatSettings max tool calls per turn", () => {
     useChatSettingsMock.mockReturnValue(state)
     render(<ChatSettings />)
 
-    const input = screen.getByRole("spinbutton", { name: "Max tool calls per turn" })
+    const input = screen.getByRole("spinbutton", { name: "Maximum tool calls per reply" })
     expect(input).toHaveValue(250)
 
     fireEvent.change(input, { target: { value: "400" } })
@@ -541,7 +553,7 @@ describe("ChatSettings max tool calls per turn", () => {
     render(<ChatSettings />)
 
     const row = screen
-      .getByRole("spinbutton", { name: "Max tool calls per turn" })
+      .getByRole("spinbutton", { name: "Maximum tool calls per reply" })
       .closest(".group") as HTMLElement
     fireEvent.click(within(row).getByRole("button", { name: "Reset to default" }))
     expect(state.setMaxToolCallsPerTurn).toHaveBeenCalledWith(250)

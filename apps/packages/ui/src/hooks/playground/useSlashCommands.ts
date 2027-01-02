@@ -1,3 +1,4 @@
+import { useSlashCommandInput } from "../useSlashCommandInput"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import type { SlashCommandItem } from "@/types/slash-command"
@@ -490,38 +491,12 @@ export function useSlashCommands({
     [slashCommands]
   )
 
-  const slashMatch = React.useMemo(
-    () => currentMessage.match(/^\s*\/([\w-]*)$/),
-    [currentMessage]
+  // An account refused Notes isn't offered /note (W7-9b); a typed one still resolves.
+  const offered = React.useMemo(
+    () => notesReadable ? slashCommands : slashCommands.filter(command => command.command !== "note"),
+    [notesReadable, slashCommands]
   )
-  const slashQuery = slashMatch?.[1] ?? ""
-  const showSlashMenu = Boolean(slashMatch)
-  const [slashActiveIndex, setSlashActiveIndex] = React.useState(0)
-
-  const filteredSlashCommands = React.useMemo(() => {
-    // An account refused Notes isn't offered /note (W7-9b); a typed one still resolves.
-    const offered = notesReadable ? slashCommands : slashCommands.filter((command) => command.command !== "note")
-    if (!slashQuery) return offered
-    const q = slashQuery.toLowerCase()
-    return offered.filter((command) => {
-      if (command.command.startsWith(q)) return true
-      if (command.label.toLowerCase().includes(q)) return true
-      return (command.keywords || []).some((keyword) =>
-        keyword.toLowerCase().includes(q)
-      )
-    })
-  }, [notesReadable, slashCommands, slashQuery])
-
-  React.useEffect(() => {
-    if (!showSlashMenu) {
-      setSlashActiveIndex(0)
-      return
-    }
-    setSlashActiveIndex((prev) => {
-      if (filteredSlashCommands.length === 0) return 0
-      return Math.min(prev, filteredSlashCommands.length - 1)
-    })
-  }, [showSlashMenu, filteredSlashCommands.length, slashQuery])
+  const suggestions = useSlashCommandInput(currentMessage, offered)
 
   const parseSlashInput = React.useCallback((text: string) => {
     const trimmed = text.trimStart()
@@ -765,12 +740,7 @@ export function useSlashCommands({
   return {
     slashCommands,
     slashCommandLookup,
-    slashMatch,
-    slashQuery,
-    showSlashMenu,
-    slashActiveIndex,
-    setSlashActiveIndex,
-    filteredSlashCommands,
+    ...suggestions,
     parseSlashInput,
     parseImageSlashCommand,
     parseSlashCommand,

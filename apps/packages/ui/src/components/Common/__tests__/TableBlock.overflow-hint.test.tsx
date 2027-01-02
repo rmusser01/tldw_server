@@ -64,7 +64,8 @@ describe("TableBlock horizontal overflow hint (XS-14)", () => {
     box.scrollWidth = 600
     box.clientWidth = 320
     render(<Table />)
-    expect(screen.getByText("Scroll for more columns →")).toBeInTheDocument()
+    expect(screen.getByText("Scroll for more columns →")).toHaveClass("text-caption")
+    expect(screen.getByRole("button", { name: "View" })).toHaveClass("text-control", "min-h-7")
     expect(screen.getByTestId("table-scroll-fade")).toBeInTheDocument()
     const region = screen.getByRole("region", { name: "Table: Option, Pros, Cons" })
     expect(region).toHaveAttribute("tabindex", "0")

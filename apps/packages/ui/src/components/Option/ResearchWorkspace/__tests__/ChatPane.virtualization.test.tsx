@@ -60,6 +60,7 @@ const connectionStoreState = {
 }
 
 const workspaceStoreState = {
+  currentNote: { title: "", content: "", keywords: [], isDirty: false },
   sources: [] as Array<Record<string, unknown>>,
   sourceFolders: [] as Array<{ id: string; parentFolderId: string | null }>,
   sourceFolderMemberships: [] as Array<{ sourceId: string; folderId: string }>,
@@ -152,6 +153,9 @@ vi.mock("@/store/model", () => ({
     selector({ apiProvider: undefined })
 }))
 
+const request = vi.hoisted(() => ({ controller: null as AbortController | null }))
+vi.mock("@/context", () => ({ usePageAssist: () => request }))
+
 vi.mock("@/hooks/useMessageOption", () => ({
   useMessageOption: () => messageOptionState
 }))
@@ -159,14 +163,18 @@ vi.mock("@/hooks/useMessageOption", () => ({
 vi.mock("@/components/Common/Playground/Message", () => ({
   PlaygroundMessage: ({
     message,
-    isStreaming
+    isStreaming, dynamicUISurface, headingOffset, isPending
   }: {
+    dynamicUISurface?: string
+    headingOffset?: number
+    isPending?: boolean
     message: string
     isStreaming?: boolean
   }) => (
-    <div data-testid="playground-message" data-is-streaming={isStreaming ? "true" : "false"}>
+    <article data-transcript-message="" tabIndex={-1} data-surface={dynamicUISurface} data-depth={headingOffset}
+      data-pending={isPending} data-testid="playground-message" data-is-streaming={isStreaming ? "true" : "false"}>
       <span>{message}</span>
-    </div>
+    </article>
   )
 }))
 
@@ -252,12 +260,12 @@ const renderChatPane = () => {
 }
 
 const transcriptScrollContainer = () =>
-  document.querySelector('[role="log"][aria-label="Chat messages"]') as HTMLElement
+  document.querySelector('[data-chat-scroll-container]') as HTMLElement
 
 // jsdom has no layout: give the virtualizer a measurable viewport (via
 // offsetHeight/offsetWidth) and measurable rows (via getBoundingClientRect),
 // plus a recordable element.scrollTo, per the VirtualChatTimeline lifecycle
-// test pattern. 160px rows in a 640px viewport -> ~4-row window + overscan 3.
+// test pattern. 160px rows in a 640px viewport -> ~4-row window + overscan 4.
 
 // jsdom does not implement Element.scrollIntoView; the focus-target reveal
 // path calls it, so install a no-op when absent.
@@ -368,7 +376,61 @@ describe("ChatPane virtualized transcript (Stage 3, WP-04)", () => {
     messageOptionState.streaming = false
     messageOptionState.isProcessing = false
     mockOnSubmit.mockResolvedValue(undefined)
+    request.controller = null
     mockGetWorkspaceChatSession.mockReturnValue(null)
+  })
+
+  it("links to the log, navigates workspace articles and clears busy only when the reply settles", () => {
+    request.controller = new AbortController()
+    messageOptionState.messages = buildMessages(2, "▋")
+    const page = renderChatPane()
+    const log = screen.getByRole("log", { name: "Chat messages" })
+    expect(log).not.toContainElement(screen.getByTestId("chat-reply-announcer"))
+    const skip = screen.getByRole("link", { name: "Skip to messages" })
+    expect(skip).toHaveAttribute("href", "#" + log.id)
+    expect(log).toHaveAttribute("tabindex", "0")
+    expect(log).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown")
+    expect(log).toHaveAttribute("aria-busy", "true")
+    const [first, last] = screen.getAllByRole("article")
+    expect(last).toHaveAttribute("data-pending", "true")
+    expect(first).toHaveAttribute("data-surface", "workspace")
+    expect(first).toHaveAttribute("data-depth", "1")
+    fireEvent.click(skip)
+    expect(log).toHaveFocus()
+    fireEvent.keyDown(log, { altKey: true, key: "ArrowUp" })
+    expect(last).toHaveFocus()
+    fireEvent.keyDown(last, { altKey: true, key: "ArrowUp" })
+    expect(first).toHaveFocus()
+    messageOptionState.streaming = true
+    messageOptionState.messages = buildMessages(2, "partial")
+    page.rerender(<MemoryRouter><ChatPane /></MemoryRouter>)
+    expect(log).toHaveAttribute("aria-busy", "true")
+    messageOptionState.streaming = false
+    messageOptionState.isProcessing = true
+    page.rerender(<MemoryRouter><ChatPane /></MemoryRouter>)
+    expect(log).toHaveAttribute("aria-busy", "true")
+    messageOptionState.isProcessing = false
+    page.rerender(<MemoryRouter><ChatPane /></MemoryRouter>)
+    expect(log).not.toHaveAttribute("aria-busy")
+    expect(first).toHaveFocus()
+  })
+
+  it("retains the streaming reply and focused article when scrolling away", async () => {
+    applyLayoutStubs()
+    messageOptionState.messages = buildMessages(1000)
+    messageOptionState.streaming = true
+    renderChatPane()
+    const log = screen.getByRole("log")
+    const first = (await screen.findByText("content 0")).closest("article")!
+    expect(screen.getByText("content 999")).toBeInTheDocument()
+    first.focus()
+    const container = transcriptScrollContainer()
+    container.scrollTop = 80_000
+    fireEvent.scroll(container)
+    await waitFor(() => expect(log.querySelector('[data-index="1"]')).toBeNull())
+    expect(first).toHaveFocus()
+    expect(screen.getByText("content 999")).toBeInTheDocument()
+    expect(log.querySelectorAll("article").length).toBeLessThan(60)
   })
 
   it("renders a bounded window for a 1,000-message transcript, not 1,000 shells", async () => {
@@ -383,7 +445,7 @@ describe("ChatPane virtualized transcript (Stage 3, WP-04)", () => {
     })
     const renderedRows = document.querySelectorAll("[data-chat-message-id]").length
     // Plan success criterion: <= ~20 shells; e2e bound is < 60. The windowed
-    // subset with overscan 3 must stay far below the fixture size.
+    // subset with overscan 4 must stay far below the fixture size.
     expect(renderedRows).toBeLessThan(60)
     expect(renderedRows).toBeLessThan(1000)
     // The top-of-transcript window renders the first messages.
@@ -513,7 +575,7 @@ describe("ChatPane virtualized transcript (Stage 3, WP-04)", () => {
     // The virtualizer drove the container toward the target index (~950 of
     // 1000 rows). jsdom does not emit scroll events for programmatic
     // scrollTo, so replay each programmatic scroll as a scroll event (what a
-    // real browser does asynchronously) until scrollToIndex's verify loop
+    // real browser does asynchronously) until the shared timeline
     // lands the window on the target row.
     await waitFor(
       () => {
@@ -572,7 +634,8 @@ describe("ChatPane transcript source guards (Stage 3, WP-04)", () => {
       "utf8"
     )
     expect(source).not.toMatch(/msg-\$\{idx\}/)
-    expect(source).toContain("useVirtualizer")
+    expect(source).toContain("<VirtualChatTimeline")
+    expect(source).toContain("getKey={(index) => stableMessageId(messages[index])}")
     expect(source).toContain("stableMessageId")
     expect(source).toContain("getRowRetrievalDiagnostics")
   })

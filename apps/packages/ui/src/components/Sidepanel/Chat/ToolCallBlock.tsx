@@ -23,6 +23,7 @@ import { classNames } from "@/libs/class-name"
 import { RecipeCard } from "@/components/Common/RecipeCard/RecipeCard"
 import type { ToolCall, ToolCallResult } from "@/types/tool-calls"
 import { parseRecipeCardToolResult } from "@/utils/recipe-card-ui"
+import { clipPlainText } from "@/utils/plain-text-preview"
 
 interface ToolCallBlockProps {
   toolCalls: ToolCall[]
@@ -97,13 +98,11 @@ const formatArgsPreview = (
       case "search_glob":
         return args.pattern || ""
       case "git_commit":
-        return args.message
-          ? `"${args.message.substring(0, 40)}${args.message.length > 40 ? "..." : ""}"`
+        return typeof args.message === "string" && args.message
+          ? `"${clipPlainText(args.message, 40)}"`
           : ""
       case "exec_run":
-        return args.command
-          ? `${args.command.substring(0, 50)}${args.command.length > 50 ? "..." : ""}`
-          : ""
+        return typeof args.command === "string" ? clipPlainText(args.command, 50) : ""
       case "web_search":
         return args.query || ""
       case "web_fetch":
@@ -158,9 +157,48 @@ const formatResult = (content: string): string => {
     }
     return content
   } catch {
-    // Not JSON, return as-is (truncated if too long)
-    return content.length > 200 ? content.substring(0, 200) + "..." : content
+    return clipPlainText(content, 200)
   }
+}
+
+function ToolOutput({ label, className, children }: {
+  label: string
+  className: string
+  children: React.ReactElement
+}) {
+  const labelId = React.useId()
+  const pane = React.useRef<HTMLDivElement>(null)
+  const [scrollable, setScrollable] = React.useState(false)
+
+  React.useLayoutEffect(() => {
+    const node = pane.current
+    if (!node) return
+    const measure = () => setScrollable(
+      node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth
+    )
+    measure()
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    // Cooking mode can grow the content without changing the capped pane height.
+    if (node.firstElementChild) observer.observe(node.firstElementChild)
+    return () => observer.disconnect()
+  }, [children.type])
+
+  return (
+    <div>
+      <div id={labelId} className="mb-1 text-label uppercase text-text-muted">{label}</div>
+      <div
+        ref={pane}
+        role={scrollable ? "region" : undefined}
+        aria-labelledby={scrollable ? labelId : undefined}
+        tabIndex={scrollable ? 0 : undefined}
+        className={classNames("overflow-auto rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus", className)}
+      >
+        {children}
+      </div>
+    </div>
+  )
 }
 
 export const ToolCallBlock: React.FC<ToolCallBlockProps> = ({
@@ -231,7 +269,7 @@ export const ToolCallBlock: React.FC<ToolCallBlockProps> = ({
             <button
               type="button"
               onClick={() => toggleExpand(call.id)}
-              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-caption transition-colors hover:bg-surface2"
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-caption transition-colors hover:bg-surface2"
               aria-expanded={isExpanded}
               title={getToolDisplayName(call.function.name)}
             >
@@ -272,38 +310,29 @@ export const ToolCallBlock: React.FC<ToolCallBlockProps> = ({
             {isExpanded && (
               <div className="border-t border-border/40 px-2 py-2 space-y-2">
                 {/* Arguments */}
-                <div>
-                  <div className="mb-1 text-label uppercase text-text-muted">
-                    {t("common:arguments", "Arguments")}
-                  </div>
-                  <pre className="max-h-32 overflow-x-auto rounded bg-surface p-2 text-caption">
+                <ToolOutput label={t("common:arguments", "Arguments")} className="max-h-32 bg-surface">
+                  <pre className="m-0 w-max min-w-full p-2 text-caption">
                     {formatFullArgs(call.function.arguments)}
                   </pre>
-                </div>
+                </ToolOutput>
 
                 {/* Result */}
                 {result && (
-                  <div>
-                    <div className="mb-1 text-label uppercase text-text-muted">
-                      {t("common:result", "Result")}
-                    </div>
+                  <ToolOutput
+                    label={t("common:result", "Result")}
+                    className={recipePayload ? "max-h-96" : classNames(
+                      "max-h-48",
+                      result.error ? "bg-danger/10 text-danger" : "bg-surface"
+                    )}
+                  >
                     {recipePayload ? (
-                      <div className="max-h-96 overflow-y-auto overflow-x-hidden">
-                        <RecipeCard payload={recipePayload} />
-                      </div>
+                      <RecipeCard payload={recipePayload} />
                     ) : (
-                      <pre
-                        className={classNames(
-                          "max-h-48 overflow-x-auto rounded p-2 text-caption",
-                          result.error
-                            ? "bg-danger/10 text-danger"
-                            : "bg-surface"
-                        )}
-                      >
+                      <pre className="m-0 w-max min-w-full p-2 text-caption">
                         {formatResult(result.content)}
                       </pre>
                     )}
-                  </div>
+                  </ToolOutput>
                 )}
               </div>
             )}

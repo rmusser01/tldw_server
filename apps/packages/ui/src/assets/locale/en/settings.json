@@ -1125,6 +1125,10 @@
       "copilotResumeLastChat": {
         "label": "Resume the last chat when opening the Sidebar (Copilot)"
       },
+      "maxToolCallsPerTurn": {
+        "label": "Maximum tool calls per reply",
+        "description": "Limit how many times the assistant can use tools for one reply. The server may set a lower limit."
+      },
       "turnOnChatWithWebsite": {
         "label": "Enable Chat with Website by default (Copilot)"
       },

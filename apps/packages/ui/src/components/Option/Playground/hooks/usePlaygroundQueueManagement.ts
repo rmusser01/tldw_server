@@ -405,7 +405,7 @@ export function usePlaygroundQueueManagement(
           throw new QueuedRequestBlockedError(
             t(
               "playground:composer.roleplayResumeContext",
-              "This conversation uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
+              "This chat uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
             )
           )
         assertReady()

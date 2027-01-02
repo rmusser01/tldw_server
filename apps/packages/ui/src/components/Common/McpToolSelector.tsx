@@ -1,5 +1,5 @@
 import React from "react"
-import { Button, Input, Switch } from "antd"
+import { Input, Switch } from "antd"
 
 import { getDesignSystemState } from "@/design-system"
 import type { ChatToolFilterCounts, ResolvedMcpTool } from "@/utils/chat-tools"
@@ -105,23 +105,23 @@ export const McpToolSelector: React.FC<McpToolSelectorProps> = ({
 
   if (!hasMcp) {
     return (
-      <div className="text-xs text-text-muted">
-        {t("mcpToolSelector.unavailable", "MCP tools unavailable")}
+      <div className="text-caption text-text-muted">
+        {t("mcpToolSelector.unavailable", "Model tools unavailable")}
       </div>
     )
   }
 
   if (healthState === "unhealthy") {
     return (
-      <div className="text-xs text-text-muted">
-        {t("mcpToolSelector.unhealthy", "MCP tools are offline")}
+      <div className="text-caption text-text-muted">
+        {t("mcpToolSelector.unhealthy", "Model tools are offline")}
       </div>
     )
   }
 
   if (toolsLoading) {
     return (
-      <div className="text-xs text-text-muted">
+      <div className="text-caption text-text-muted">
         {t("mcpToolSelector.loading", "Loading tools...")}
       </div>
     )
@@ -129,15 +129,15 @@ export const McpToolSelector: React.FC<McpToolSelectorProps> = ({
 
   if (discoveredTools.length === 0) {
     return (
-      <div className="text-xs text-text-muted">
-        {t("mcpToolSelector.empty", "No MCP tools discovered")}
+      <div className="text-caption text-text-muted">
+        {t("mcpToolSelector.empty", "No model tools discovered")}
       </div>
     )
   }
 
   return (
-    <div className="flex flex-col gap-2" data-testid="mcp-tool-selector">
-      <div className="flex flex-wrap items-center gap-1 text-[11px] text-text-muted">
+    <div className="flex min-w-0 flex-col gap-2 [overflow-wrap:anywhere]" data-testid="mcp-tool-selector">
+      <div className="flex flex-wrap items-center gap-1 text-caption text-text-muted">
         <span className="rounded border border-border px-1.5 py-0.5">
           {t("mcpToolSelector.countEnabled", "{{count}} enabled", {
             count: toolCounts.chatEnabled
@@ -161,27 +161,27 @@ export const McpToolSelector: React.FC<McpToolSelectorProps> = ({
           </span>
         )}
         {onReset && toolCounts.disabled > 0 && (
-          <Button
-            size="small"
-            type="link"
-            className="h-auto p-0 text-[11px]"
+          <button
+            type="button"
+            className="min-h-7 rounded-lg px-2 text-control text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:min-h-11"
             onClick={onReset}
           >
             {t("mcpToolSelector.reset", "Reset")}
-          </Button>
+          </button>
         )}
       </div>
       <Input
         size="small"
+        className="min-h-7 !rounded-lg !text-control [@media(pointer:coarse)]:min-h-11"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
         placeholder={t("mcpToolSelector.searchPlaceholder", "Search tools")}
-        aria-label={t("mcpToolSelector.searchAriaLabel", "Search MCP tools")}
+        aria-label={t("mcpToolSelector.searchAriaLabel", "Search model tools")}
       />
       <div className={compact ? "flex max-h-48 flex-col gap-2 overflow-auto" : "flex max-h-72 flex-col gap-3 overflow-auto"}>
         {groupedTools.map(([groupLabel, tools]) => (
           <div key={groupLabel} className="flex flex-col gap-1">
-            <div className="text-[11px] font-medium uppercase text-text-muted">
+            <div className="text-label font-medium uppercase text-text-muted">
               {groupLabel}
             </div>
             {tools.map((tool) => {
@@ -190,34 +190,35 @@ export const McpToolSelector: React.FC<McpToolSelectorProps> = ({
               return (
                 <div
                   key={`${tool.chatName}-${tool.rawName}`}
-                  className="flex items-start justify-between gap-3 rounded border border-border px-2 py-1.5"
+                  className="flex min-w-0 items-start justify-between gap-3 rounded-lg border border-border px-2 py-1.5"
                 >
                   <div className="min-w-0">
-                    <div className="truncate text-sm text-text">
+                    <div className="text-sm text-text [overflow-wrap:anywhere]">
                       {tool.displayName}
                     </div>
                     {tool.description && !compact && (
-                      <div className="line-clamp-2 text-[11px] text-text-muted">
+                      <div className="line-clamp-2 text-caption text-text-muted">
                         {tool.description}
                       </div>
                     )}
                     <div
                       className={
                         status.muted
-                          ? "text-[11px] text-text-muted"
-                          : "text-[11px] text-accent"
+                          ? "text-caption text-text-muted"
+                          : "text-caption text-accent"
                       }
                     >
                       {status.label}
                     </div>
                   </div>
                   <Switch
+                    className="shrink-0"
                     size="small"
                     checked={!tool.disabled && tool.canExecute && !tool.colliding}
                     disabled={switchDisabled}
                     aria-label={t(
                       "mcpToolSelector.toggleAriaLabel",
-                      "{{name}} MCP tool",
+                      "{{name}} model tool",
                       { name: tool.displayName }
                     )}
                     onChange={(checked) =>

@@ -1,3 +1,5 @@
+import { toolbar } from "@/styles/tokens/toolbar";
+
 export type CockpitRailTone =
   | "success"
   | "warning"
@@ -6,18 +8,19 @@ export type CockpitRailTone =
   | "focus"
   | "muted";
 
+const actionLabel = `${toolbar.textControl} min-w-0 max-w-full py-1 [overflow-wrap:anywhere]`;
+const focusRing = "focus:outline-none focus-visible:ring-2 focus-visible:ring-focus";
+
 export const cockpitRailStyles = {
   stack: "flex min-w-0 flex-col text-sm",
   section: "min-w-0 border-b border-border/70 pb-4 pt-2 last:border-b-0",
-  heading: "text-sm font-semibold text-text",
+  heading: "text-body font-semibold text-text",
   value: "mt-1 text-sm font-medium text-text",
   muted: "mt-1 text-xs text-text-muted",
-  action:
-    "inline-flex min-h-9 items-center rounded-md border border-border/70 bg-surface px-2.5 py-1 text-xs font-medium text-text hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus",
-  clearAction:
-    "inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-md px-1.5 py-1 text-xs font-medium text-text-muted hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus",
-  collapseAction:
-    "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border/70 bg-surface2 text-text-muted hover:bg-surface hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus",
+  action: `${actionLabel} border border-border/70 bg-surface text-text hover:bg-surface2 ${focusRing}`,
+  clearAction: `${actionLabel} text-text-muted hover:bg-surface2 ${focusRing}`,
+  sourceAction: `${toolbar.iconButton} text-text-muted hover:bg-surface2 ${focusRing}`,
+  collapseAction: `${toolbar.iconButton} border border-border/70 bg-surface2 text-text-muted hover:bg-surface ${focusRing}`,
   inset: "rounded-md border border-border/60 bg-bg/70 px-2.5 py-2",
   compactInset: "rounded-md border border-border/60 bg-bg/70 px-2 py-1.5",
   emptyInset:
@@ -25,8 +28,8 @@ export const cockpitRailStyles = {
   tag: "rounded border border-border/70 bg-surface2 px-2 py-0.5",
   inlineTag:
     "flex items-center gap-1 rounded border border-border/70 bg-surface2 px-2 py-0.5",
-  pill: "shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold",
-  smallPill: "rounded-full border px-1.5 py-0.5 text-[10px]",
+  pill: "max-w-full rounded-full border px-2 py-0.5 text-caption [overflow-wrap:anywhere] font-semibold",
+  smallPill: "max-w-full [overflow-wrap:anywhere] rounded-full border px-1.5 py-0.5 text-caption",
 };
 
 export const cockpitRailDisabledActionClass = `${cockpitRailStyles.action} disabled:cursor-not-allowed disabled:opacity-55 disabled:hover:bg-surface2`;

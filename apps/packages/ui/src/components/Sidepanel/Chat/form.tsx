@@ -35,9 +35,9 @@ import {
   Select,
   Space,
   Switch,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { MenuButton } from "@/components/a11y/MenuButton"
 import { menuCheckboxItem } from "@/components/a11y/menu-checkbox-item"
 import { SidepanelPersistenceSwitch } from "./SidepanelPersistenceSwitch"
@@ -112,7 +112,7 @@ import { PromptAssistComposerAction } from "@/components/Chat/composer/PromptAss
 import { ContextChips } from "@/components/Sidepanel/Chat/ContextChips"
 import { SlashCommandMenu } from "@/components/Sidepanel/Chat/SlashCommandMenu"
 import { MentionsMenu, type MentionMenuItem } from "@/components/Sidepanel/Chat/MentionsMenu"
-import { useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { handleSuggestionKey, isComposerComposing, leftSuggestionArea, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import {
   shouldEnableOptionalResource,
   useChatSurfaceCoordinatorStore
@@ -181,6 +181,7 @@ import {
 import { createSafeStorage } from "@/utils/safe-storage"
 import {
   describeAttachmentCheckError,
+  describeChatDocumentHandoffError,
   describeChatRequestError,
   describeVoiceConversationError,
   describeVoiceConversationWarning
@@ -576,7 +577,6 @@ export const SidepanelForm = ({
   )
   const documentWebUiHandoffRef = React.useRef<AbortController | null>(null)
   React.useLayoutEffect(() => () => documentWebUiHandoffRef.current?.abort(), [])
-  const [mentionActiveIndex, setMentionActiveIndex] = React.useState(0)
   const [dictationAutoFallbackEnabled] = useStorage(
     "dictation_auto_fallback",
     false
@@ -602,7 +602,7 @@ export const SidepanelForm = ({
     clearSelectedDocuments,
     clearSubmittedDocuments,
     reloadTabs,
-    handleMentionsOpen
+    tabNotice
   } = useTabMentions(textareaRef, { includeActive: true })
 
   const hasWarnedPrivateMode = React.useRef(false)
@@ -929,7 +929,7 @@ export const SidepanelForm = ({
   const personaHistoryUnavailable = isProtectedTrackedPersonaUnavailable(Boolean(greetingHistorySelection),
     effectiveAssistantState.mode === "tracked_persona" ? "persona" : null, "tracked")
   const personaSubmitDisabledReason = personaHistoryUnavailable
-    ? t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.") : null
+    ? t("option:assistant.trackedPersonaUnavailable", "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat.") : null
   personaSubmitDisabledReasonRef.current = personaSubmitDisabledReason
   const getHandoffInputRevision = form.getRevision
   const handoffInputRevision = getHandoffInputRevision()
@@ -969,10 +969,9 @@ export const SidepanelForm = ({
     } catch (error) {
       if (!current()) return false
       if (contextFiles.length === 0) throw error
-      console.error("[Sidepanel] Failed to create document handoff draft:", error)
       notification.error({
         message: t("sidepanel:composer.documentHandoffFailedTitle", "Could not open documents in chat"),
-        description: t("sidepanel:composer.documentHandoffFailedDescription", "Try again, or remove the files and open chat without them.")
+        description: describeChatDocumentHandoffError(error, t)
       })
       return false
     }
@@ -1266,7 +1265,7 @@ export const SidepanelForm = ({
               error.message === "native_history_persona_unsupported"
                 ? t(
                     "playground:characterRail.nativePersonaUnavailable",
-                    "Saved persona chats cannot start in this view. Use an overlay personality instead; your current chat and draft are still here."
+                    "Persona chats are unavailable here. You can still choose a reply style. Your current chat and draft are unchanged."
                   )
                 : nativeCharacterPreflightMessage(error, t) ??
                   t(
@@ -1388,6 +1387,14 @@ export const SidepanelForm = ({
   // form; non-images trigger a toast. The shared primitive centralizes
   // the decision tree (unsupported-type check, image vs non-image branch,
   // base64 encoding); we supply Sidepanel-specific toast callbacks.
+  const message = useAnnouncingMessage()
+  const rejectImage = () => message.error({
+    content: t(
+      "sidepanel:composer.imageTypeError",
+      "Please select an image file"
+    ),
+    duration: 3
+  })
   const attachmentHandler = useComposerAttachments({
     chatMode: "normal",
     captureImageOwnership: () => captureDraftOwnership().isImageCurrent,
@@ -1397,23 +1404,15 @@ export const SidepanelForm = ({
       message.success({
         content: t("sidepanel:composer.imageUploaded", {
           defaultValue: "Image added: {{name}}",
-          name:
-            file.name.length > 20
-              ? `${file.name.slice(0, 17)}...`
-              : file.name
+          name: file.name.length > 20
+            ? `${file.name.slice(0, 17)}...`
+            : file.name
         }),
         duration: 2
       })
     },
-    onNonImageRejected: () => {
-      message.error({
-        content: t(
-          "sidepanel:composer.imageTypeError",
-          "Please select an image file"
-        ),
-        duration: 3
-      })
-    },
+    onNonImageRejected: rejectImage,
+    onUnsupportedType: rejectImage,
     onImageReadError: () => {
       message.error({
         content: t(
@@ -1460,8 +1459,8 @@ export const SidepanelForm = ({
     sttSettings,
     dictationModeOverride,
     dictationAutoFallbackEnabled: Boolean(dictationAutoFallbackEnabled),
-    onTranscript: (text) => {
-      const nextMessage = appendDictationTranscript(form.values.message, text)
+    onTranscript: (text, session) => {
+      const nextMessage = appendDictationTranscript(form.values.message, text, session)
       form.setFieldValue("message", nextMessage)
     }
   })
@@ -1654,6 +1653,9 @@ export const SidepanelForm = ({
   const {
     filteredSlashCommands,
     showSlashMenu,
+    handleSlashKeyDown,
+    dismissSlashMenu,
+    openSlashMenu,
     slashActiveIndex,
     setSlashActiveIndex,
     applySlashCommand,
@@ -1904,33 +1906,17 @@ export const SidepanelForm = ({
     return [...filteredStatic, ...tabItems]
   }, [filteredTabs, mentionQuery, staticMentionItems, tabMentionsEnabled])
 
-  const showMentionMenu = Boolean(mentionPosition) && tabMentionsEnabled
+  const syncTabMention = (input: HTMLTextAreaElement) => {
+    if (tabMentionsEnabled) handleTextChange(input.value, input.selectionStart)
+  }
+  const showMentionMenu = Boolean(mentionPosition) && tabMentionsEnabled && !showSlashMenu
+  const [mentionActiveIndex, setMentionActiveIndex] = useSuggestionSelection(
+    mentionItems, showMentionMenu ? `${mentionPosition?.start}:${mentionQuery}` : null,
+    { loading: tabNotice?.loading }
+  )
   // The textarea points into whichever suggestion menu shows (AX-12).
   const slashCombobox = useComposerCombobox({ open: showSlashMenu, count: filteredSlashCommands.length, activeIndex: slashActiveIndex })
   const mentionCombobox = useComposerCombobox({ open: showMentionMenu, count: mentionItems.length, activeIndex: mentionActiveIndex })
-
-  React.useEffect(() => {
-    if (!showMentionMenu) {
-      setMentionActiveIndex(0)
-      return
-    }
-    setMentionActiveIndex((prev) => {
-      if (mentionItems.length === 0) return 0
-      return Math.min(prev, mentionItems.length - 1)
-    })
-  }, [mentionItems.length, showMentionMenu])
-
-  React.useEffect(() => {
-    if (!showMentionMenu) return
-    let cancelled = false
-    void handleMentionsOpen().catch((error) => {
-      if (cancelled) return
-      console.error("Failed to open mentions menu:", error)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [handleMentionsOpen, showMentionMenu])
 
   const handleMentionSelect = React.useCallback(
     (item: MentionMenuItem) => {
@@ -2228,7 +2214,7 @@ export const SidepanelForm = ({
         "message",
         t(
           "playground:composer.roleplayResumeContext",
-          "This conversation uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
+          "This chat uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
         )
       )
       return
@@ -2471,78 +2457,19 @@ export const SidepanelForm = ({
   }, [sendCurrentFormMessage])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (showMentionMenu) {
-      if (e.key === "ArrowDown" && mentionItems.length > 0) {
-        e.preventDefault()
-        setMentionActiveIndex((prev) =>
-          prev + 1 >= mentionItems.length ? 0 : prev + 1
-        )
-        return
-      }
-      if (e.key === "ArrowUp" && mentionItems.length > 0) {
-        e.preventDefault()
-        setMentionActiveIndex((prev) =>
-          prev <= 0 ? mentionItems.length - 1 : prev - 1
-        )
-        return
-      }
-      if (
-        (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) &&
-        mentionItems.length > 0
-      ) {
-        e.preventDefault()
-        const item = mentionItems[mentionActiveIndex]
-        if (item) {
-          handleMentionSelect(item)
-        }
-        return
-      }
-      if (e.key === "Escape") {
-        e.preventDefault()
-        closeMentions()
-        return
-      }
-    }
-    if (showSlashMenu) {
-      if (e.key === "ArrowDown" && filteredSlashCommands.length > 0) {
-        e.preventDefault()
-        setSlashActiveIndex((prev) =>
-          prev + 1 >= filteredSlashCommands.length ? 0 : prev + 1
-        )
-        return
-      }
-      if (e.key === "ArrowUp" && filteredSlashCommands.length > 0) {
-        e.preventDefault()
-        setSlashActiveIndex((prev) =>
-          prev <= 0 ? filteredSlashCommands.length - 1 : prev - 1
-        )
-        return
-      }
-      if (
-        (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) &&
-        filteredSlashCommands.length > 0
-      ) {
-        e.preventDefault()
-        const command = filteredSlashCommands[slashActiveIndex]
-        if (command) {
-          handleSlashCommandPick(command)
-        }
-        return
-      }
-      if (e.key === "Escape") {
-        e.preventDefault()
-        form.setFieldValue(
-          "message",
-          form.values.message.replace(/^\s*\//, "")
-        )
-        return
-      }
-    }
+    if (e.defaultPrevented || isComposerComposing(e, typing)) return
+    if (showMentionMenu && handleSuggestionKey(e, {
+      items: mentionItems,
+      activeIndex: mentionActiveIndex,
+      setActiveIndex: setMentionActiveIndex,
+      select: handleMentionSelect,
+      dismiss: closeMentions
+    })) return
+    if (showSlashMenu && handleSlashKeyDown(e, handleSlashCommandPick)) return
     if (!isConnectionReady) {
       if (handleChatInputKeyDown({ e, sendWhenEnter, typing, isSending: false })) e.preventDefault()
       return
     }
-    if (e.key === "Process" || e.key === "229") return
     if (
       handleChatInputKeyDown({
         e,
@@ -2724,12 +2651,12 @@ export const SidepanelForm = ({
   }, [micStart, micStop, notification, sttClose, sttConnect, t, wsSttActive])
 
   const voiceChatSettingsContent = (
-    <div className="flex w-64 flex-col gap-2 text-xs">
-      <div className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+    <div className="flex w-64 max-w-[calc(100vw-3rem)] flex-col gap-2 break-words text-caption">
+      <div className="text-label font-semibold uppercase tracking-wide text-text-muted">
         {t("playground:voiceChat.settingsTitle", "Voice chat settings")}
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.modelLabel", "Voice model")}
         </span>
         <Select
@@ -2740,7 +2667,7 @@ export const SidepanelForm = ({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.pauseLabel", "Auto-send pause (ms)")}
         </span>
         <InputNumber
@@ -2754,7 +2681,7 @@ export const SidepanelForm = ({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.triggerLabel", "Trigger phrases")}
         </span>
         <Input
@@ -2776,7 +2703,7 @@ export const SidepanelForm = ({
         />
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.ttsModeLabel", "TTS mode")}
         </span>
         <Radio.Group
@@ -2794,7 +2721,7 @@ export const SidepanelForm = ({
         </Radio.Group>
       </div>
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.sourceLabel", "Input source")}
         </span>
         <AudioSourcePicker
@@ -2818,7 +2745,7 @@ export const SidepanelForm = ({
         />
       </div>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.autoResume", "Auto resume")}
         </span>
         <Switch
@@ -2828,7 +2755,7 @@ export const SidepanelForm = ({
         />
       </div>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-text-muted">
+        <span className="text-control text-text-muted">
           {t("playground:voiceChat.bargeIn", "Barge-in")}
         </span>
         <Switch
@@ -3087,7 +3014,7 @@ export const SidepanelForm = ({
           throw new QueuedRequestBlockedError(
             t(
               "playground:composer.roleplayResumeContext",
-              "This conversation uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
+              "This chat uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
             )
           )
         assertPreparationCurrent()
@@ -3380,7 +3307,7 @@ export const SidepanelForm = ({
           "message",
           t(
             "playground:composer.roleplayResumeContext",
-            "This conversation uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
+            "This chat uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
           )
         )
         return
@@ -3786,7 +3713,7 @@ export const SidepanelForm = ({
                     )}
                     {contextChips.length > 0 && (
                       <div className="px-2 pb-2">
-                        <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-text-subtle">
+                        <div className="mb-1 text-label font-semibold uppercase tracking-[0.2em] text-text-subtle">
                           {t("playground:composer.contextLabel", "Context")}
                         </div>
                         {wrapComposerProfile(
@@ -3828,6 +3755,7 @@ export const SidepanelForm = ({
                           <MentionsMenu
                             open={showMentionMenu}
                             items={mentionItems}
+                            tabNotice={tabNotice}
                             activeIndex={mentionActiveIndex}
                             onActiveIndexChange={setMentionActiveIndex}
                             onSelect={handleMentionSelect}
@@ -3859,30 +3787,23 @@ export const SidepanelForm = ({
                             }}
                             placeholder={debouncedPlaceholder || `${t("playground:composer.calmPlaceholder", "Write a message…")} (${composerShortcutHint(t, false)})`}
                             {...messageInputProps}
-                            onChange={(event) => {
+                            onBlur={event => {
+                              if (!leftSuggestionArea(event)) return
+                              if (showSlashMenu) dismissSlashMenu()
+                              if (showMentionMenu) closeMentions()
+                            }}
+                            onChange={event => {
                               messageInputProps.onChange(event)
-                              if (tabMentionsEnabled && textareaRef.current) {
-                                handleTextChange(
-                                  event.target.value,
-                                  textareaRef.current.selectionStart || 0
-                                )
-                              }
+                              syncTabMention(event.currentTarget)
                             }}
-                            onSelect={() => {
-                              if (tabMentionsEnabled && textareaRef.current) {
-                                handleTextChange(
-                                  textareaRef.current.value,
-                                  textareaRef.current.selectionStart || 0
-                                )
-                              }
-                            }}
+                            onSelect={event => syncTabMention(event.currentTarget)}
                           />
                         </div>
                       )}
                       {/* Draft saved indicator */}
                       {draftSaved && (
                         <span
-                          className="absolute bottom-1 right-2 text-label text-text-muted transition-opacity pointer-events-none"
+                          className="absolute bottom-1 right-2 text-caption text-text-muted transition-opacity pointer-events-none"
                           role="status"
                           aria-live="polite"
                         >
@@ -3935,7 +3856,7 @@ export const SidepanelForm = ({
                             </div>
                           )}
                           {!form.errors.message && isConnectionReady && !streaming && isProMode && (
-                            <div className="px-2 py-1 text-label text-text-subtle">
+                            <div className="px-2 py-1 text-caption text-text-subtle">
                               {!selectedModel ? (
                                 <span className="flex items-center gap-1">
                                   <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -4067,7 +3988,7 @@ export const SidepanelForm = ({
                                         type="button"
                                         onClick={openUploadDialog}
                                         data-testid="chat-upload-image-inline"
-                                        className="inline-flex min-h-8 min-w-8 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-md border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                                        className="inline-flex min-h-8 min-w-8 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 items-center justify-center rounded-lg border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                                         aria-label={t(
                                           "playground:actions.upload",
                                           "Attach image"
@@ -4092,7 +4013,7 @@ export const SidepanelForm = ({
                                           type="button"
                                           onClick={handleVoiceChatToggle}
                                           disabled={!voiceChatAvailable || isSending}
-                                          className={`rounded-md border p-1 transition hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 ${voiceChatToneClass}`}
+                                          className={`rounded-lg border p-1 transition hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 ${voiceChatToneClass}`}
                                           aria-label={voiceChatStatusLabel}
                                         >
                                           <Headphones className="h-4 w-4" />
@@ -4101,7 +4022,7 @@ export const SidepanelForm = ({
                                       <Popover content={voiceChatSettingsContent} trigger="click">
                                         <button
                                           type="button"
-                                          className="rounded-md border border-border p-1 text-text-muted hover:bg-surface2 hover:text-text"
+                                          className="rounded-lg border border-border p-1 text-text-muted hover:bg-surface2 hover:text-text"
                                           aria-label={t(
                                             "playground:voiceChat.settingsButton",
                                             "Voice chat settings"
@@ -4134,7 +4055,7 @@ export const SidepanelForm = ({
                                           type="button"
                                           onClick={handleDictationToggle}
                                           disabled={!speechAvailable || voiceChatEnabled}
-                                          className={`rounded-md border border-border p-1 text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50 ${
+                                          className={`rounded-lg border border-border p-1 text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50 ${
                                             speechAvailable &&
                                             ((speechUsesServer && isServerDictating) ||
                                               (!speechUsesServer && isListening))
@@ -4186,7 +4107,7 @@ export const SidepanelForm = ({
                                         onClick={() =>
                                           setCharacterControlsOpen(true)
                                         }
-                                        className="inline-flex h-8 w-8 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 items-center justify-center rounded-md border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                                        className="inline-flex h-8 w-8 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 items-center justify-center rounded-lg border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                                         aria-label={t(
                                           "playground:characterRail.title",
                                           "Character controls"
@@ -4202,7 +4123,7 @@ export const SidepanelForm = ({
                                       type="button"
                                       onClick={stopStreamingFromUi}
                                       data-testid="chat-stop-streaming"
-                                      className="rounded-md border border-border p-1 text-text-muted hover:bg-surface2 hover:text-text"
+                                      className="rounded-lg border border-border p-1 text-text-muted hover:bg-surface2 hover:text-text"
                                       title={t(
                                         "playground:composer.stopStreaming",
                                         "Stop streaming response"
@@ -4234,7 +4155,7 @@ export const SidepanelForm = ({
                                           }
                                         : undefined
                                     }
-                                    className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-2 rounded-l-md border border-border bg-surface px-3 text-sm text-text transition-colors hover:bg-surface2"
+                                    className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center gap-2 rounded-l-lg border border-border bg-surface px-3 text-sm text-text transition-colors hover:bg-surface2"
                                   >
                                     {!shouldQueuePrimaryAction && sendWhenEnter ? (
                                       <svg
@@ -4282,7 +4203,7 @@ export const SidepanelForm = ({
                                           type: "group",
                                           label: t(
                                             "playground:composer.coreTools",
-                                            "Conversation options"
+                                            "Chat options"
                                           ),
                                           children: [
                                             menuCheckboxItem(
@@ -4308,7 +4229,7 @@ export const SidepanelForm = ({
                                         type="button"
                                         aria-label={deliveryOptionsLabel}
                                         title={deliveryOptionsLabel}
-                                        className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-r-md border border-l-0 border-border bg-surface px-2 text-text transition-colors hover:bg-surface2"
+                                        className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-r-lg border border-l-0 border-border bg-surface px-2 text-text transition-colors hover:bg-surface2"
                                       >
                                         <svg
                                           xmlns="http://www.w3.org/2000/svg"
@@ -4336,7 +4257,7 @@ export const SidepanelForm = ({
                                   <button
                                     type="button"
                                     onClick={() => setOpenModelSettings(true)}
-                                    className={`rounded-md p-1 text-text-muted hover:bg-surface2 hover:text-text ${
+                                    className={`rounded-lg p-1 text-text-muted hover:bg-surface2 hover:text-text ${
                                       streaming ? "border border-border" : ""
                                     }`}
                                     title={t(
@@ -4367,7 +4288,7 @@ export const SidepanelForm = ({
                                 <button
                                   type="button"
                                   onClick={openUploadDialog}
-                                  className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-full border border-border p-0 text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                                  className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-lg border border-border p-0 text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                                   aria-label={t(
                                     "playground:actions.upload",
                                     "Attach image"
@@ -4380,7 +4301,7 @@ export const SidepanelForm = ({
                                   <ImageIcon className="h-4 w-4" />
                                 </button>
                               </Tooltip>
-                              <span className="text-[10px] font-medium leading-none text-text-subtle">
+                              <span className="text-caption font-medium leading-tight text-text-muted">
                                 {t("playground:actions.uploadShort", "Image")}
                               </span>
                             </div>
@@ -4398,13 +4319,13 @@ export const SidepanelForm = ({
                                       type="button"
                                       onClick={handleVoiceChatToggle}
                                       disabled={!voiceChatAvailable || isSending}
-                                      className={`h-11 w-11 min-h-[44px] min-w-[44px] rounded-full border p-0 transition hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 ${voiceChatToneClass}`}
+                                      className={`h-11 w-11 min-h-[44px] min-w-[44px] rounded-lg border p-0 transition hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 ${voiceChatToneClass}`}
                                       aria-label={voiceChatStatusLabel}
                                     >
                                       <Headphones className="h-4 w-4" />
                                     </button>
                                   </Tooltip>
-                                  <span className="text-[10px] font-medium leading-none text-text-subtle">
+                                  <span className="text-caption font-medium leading-tight text-text-muted">
                                     {t("playground:voiceChat.toggleShort", "Voice")}
                                   </span>
                                 </div>
@@ -4412,7 +4333,7 @@ export const SidepanelForm = ({
                                   <Popover content={voiceChatSettingsContent} trigger="click">
                                     <button
                                       type="button"
-                                      className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-full border border-border p-0 text-text-muted hover:bg-surface2"
+                                      className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-lg border border-border p-0 text-text-muted hover:bg-surface2"
                                       aria-label={t(
                                         "playground:voiceChat.settingsButton",
                                         "Voice chat settings"
@@ -4421,7 +4342,7 @@ export const SidepanelForm = ({
                                       <Settings2 className="h-3.5 w-3.5" />
                                     </button>
                                   </Popover>
-                                  <span className="text-[10px] font-medium leading-none text-text-subtle">
+                                  <span className="text-caption font-medium leading-tight text-text-muted">
                                     {t("playground:voiceChat.settingsShort", "Config")}
                                   </span>
                                 </div>
@@ -4448,7 +4369,7 @@ export const SidepanelForm = ({
                                       type="button"
                                       onClick={handleDictationToggle}
                                       disabled={!speechAvailable || voiceChatEnabled}
-                                      className={`h-11 w-11 min-h-[44px] min-w-[44px] rounded-full border border-border p-0 text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 ${
+                                      className={`h-11 w-11 min-h-[44px] min-w-[44px] rounded-lg border border-border p-0 text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 ${
                                         speechAvailable &&
                                         ((speechUsesServer && isServerDictating) ||
                                           (!speechUsesServer && isListening))
@@ -4487,7 +4408,7 @@ export const SidepanelForm = ({
                                       <MicIcon className="h-4 w-4" />
                                     </button>
                                   </Tooltip>
-                                  <span className="text-[10px] font-medium leading-none text-text-subtle">
+                                  <span className="text-caption font-medium leading-tight text-text-muted">
                                     {t("playground:actions.speechShort", "Dictate")}
                                   </span>
                                 </div>
@@ -4504,7 +4425,7 @@ export const SidepanelForm = ({
                                       onClick={() =>
                                         setCharacterControlsOpen(true)
                                       }
-                                      className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-full border border-border p-0 text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                                      className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-lg border border-border p-0 text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                                       aria-label={t(
                                         "playground:characterRail.title",
                                         "Character controls"
@@ -4513,7 +4434,7 @@ export const SidepanelForm = ({
                                       <UserCircle2 className="h-4 w-4" />
                                     </button>
                                   </Tooltip>
-                                  <span className="text-[10px] font-medium leading-none text-text-subtle">
+                                  <span className="text-caption font-medium leading-tight text-text-muted">
                                     {t("playground:characterRail.shortLabel", "Character")}
                                   </span>
                                 </div>
@@ -4528,7 +4449,7 @@ export const SidepanelForm = ({
                                     type="button"
                                     onClick={stopStreamingFromUi}
                                     data-testid="chat-stop-streaming"
-                                    className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-full border border-border p-0 text-text-muted hover:bg-surface2 hover:text-text"
+                                    className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-lg border border-border p-0 text-text-muted hover:bg-surface2 hover:text-text"
                                     aria-label={t(
                                       "playground:composer.stopStreaming",
                                       "Stop streaming response"
@@ -4541,7 +4462,7 @@ export const SidepanelForm = ({
                                     <StopCircleIcon className="h-4 w-4" />
                                   </button>
                                 </Tooltip>
-                                <span className="text-[10px] font-medium leading-none text-text-subtle">
+                                <span className="text-caption font-medium leading-tight text-text-muted">
                                   {t("playground:composer.stopShort", "Stop")}
                                 </span>
                               </div>
@@ -4562,7 +4483,7 @@ export const SidepanelForm = ({
                               ariaLabel={primaryActionAriaLabel}
                               disabled={!isConnectionReady || Boolean(personaSubmitDisabledReason)}
                               title={primaryActionTitle}
-                              className="min-h-[44px] rounded-full px-4 text-[11px] font-semibold uppercase tracking-[0.12em]"
+                              className="!min-h-11 !rounded-lg px-4 !text-control font-semibold"
                             >
                               {primaryActionLabel}
                             </Button>
@@ -4630,11 +4551,7 @@ export const SidepanelForm = ({
                           },
                         ]
                         const handleV5PaletteTrigger = () => {
-                          const current = form.values.message
-                          form.setFieldValue(
-                            "message",
-                            current.endsWith("/") ? current : `${current}/`
-                          )
+                          openSlashMenu(value => form.setFieldValue("message", value))
                           textareaRef.current?.focus()
                         }
                         const v5ComposerFacets = [
@@ -4690,7 +4607,7 @@ export const SidepanelForm = ({
                             : []),
                         ]
                         const v5ActionButtonClass =
-                          "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+                          "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
                         const v5InlineSlot = (
                           <>
                               <>
@@ -4880,12 +4797,11 @@ export const SidepanelForm = ({
                             }
                             variant="primary"
                             size="sm"
-                            shape="pill"
                             ariaLabel={primaryActionAriaLabel}
                             disabled={!isConnectionReady || Boolean(personaSubmitDisabledReason)}
                             title={primaryActionTitle}
                             data-testid="chat-send"
-                            className="min-h-10 whitespace-nowrap px-3 text-[11px] font-semibold uppercase tracking-[0.08em]"
+                            className="!min-h-10 !rounded-lg whitespace-nowrap px-3 !text-control font-semibold"
                           >
                             {primaryActionLabel}
                           </Button>

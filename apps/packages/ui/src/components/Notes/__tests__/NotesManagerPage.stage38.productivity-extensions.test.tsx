@@ -286,6 +286,7 @@ describe("NotesManagerPage stage 38 productivity extensions", () => {
     await waitFor(() => {
       expect(screen.getByPlaceholderText("Title")).toHaveValue("Original note (Copy)")
     })
+    expect(screen.getByPlaceholderText("Title")).toHaveFocus()
     expect(screen.getByPlaceholderText("Write your note here... (Markdown supported)")).toHaveValue(
       "Original body text"
     )

@@ -174,7 +174,7 @@ export const QuickChatGuidesPanel: React.FC<Props> = ({
                     <p className="mt-0.5 text-xs text-text-muted line-clamp-2">
                       {t(tutorial.descriptionKey, tutorial.descriptionFallback)}
                     </p>
-                    <p className="mt-1 text-[11px] text-text-subtle">
+                    <p className="mt-1 text-caption text-text-subtle">
                       {t("tutorials:steps", {
                         count: tutorial.steps.length,
                         defaultValue: "{count, plural, one {# step} other {# steps}}"
@@ -261,7 +261,7 @@ export const QuickChatGuidesPanel: React.FC<Props> = ({
                 {guide.tags.map((tag) => (
                   <span
                     key={`${guide.id}-${tag}`}
-                    className="inline-flex items-center rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text-muted"
+                    className="inline-flex items-center rounded-full border border-border bg-surface2 px-2 py-0.5 text-caption text-text-muted"
                   >
                     {tag}
                   </span>

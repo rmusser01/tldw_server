@@ -4,6 +4,13 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+const titleTrial = vi.hoisted(() => ({ enabled: false }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (key: string, fallback: unknown) => [
+    key === "ff_workspaceTitle" ? titleTrial.enabled : fallback, vi.fn()
+  ]
+}))
+
 // Pin the notes authority scope like the other Notes stage suites. Without it,
 // whether the notes list loads depends on ambient connection state, so this
 // suite passed or failed depending on which test files ran beside it.
@@ -403,6 +410,21 @@ describe("NotesManagerPage stage 44 notes studio view", { timeout: 60_000 }, () 
     }
   })
 
+  it("keeps one title heading above Studio sections in preview and split", async () => {
+    renderPage()
+    const checkOutline = async () => {
+      const sheet = await screen.findByTestId("notes-studio-view")
+      expect(screen.getAllByRole("heading", { level: 2, name: "Studio note" })).toHaveLength(1)
+      expect(sheet).toHaveAccessibleName("Studio preview")
+      expect(within(sheet).getByRole("heading", { level: 3, name: "Key Questions" })).toBeVisible()
+      expect(within(sheet).getByTestId("notes-studio-heading")).toHaveTextContent("Studio note")
+    }
+    await checkOutline()
+    fireEvent.click(screen.getByRole("button", { name: "Split" }))
+    await screen.findByPlaceholderText("Title")
+    await checkOutline()
+  })
+
   it("applies accented handwriting to headings, cues, and prompts, not dense body text", async () => {
     currentTemplate = "cornell"
     currentHandwritingMode = "accented"
@@ -487,6 +509,7 @@ describe("NotesManagerPage stage 44 notes studio view", { timeout: 60_000 }, () 
     fireEvent.click(await screen.findByTestId("notes-input-mode-wysiwyg"))
 
     const staleBanner = await screen.findByTestId("notes-studio-stale-banner")
+    expect(screen.getAllByRole("button", { name: "Continue editing plain note" })).toHaveLength(1)
     fireEvent.click(
       within(staleBanner).getByRole("button", { name: "Continue editing plain note" })
     )
@@ -499,6 +522,25 @@ describe("NotesManagerPage stage 44 notes studio view", { timeout: 60_000 }, () 
       screen.getByPlaceholderText("Write your note here... (Markdown supported)")
     ).toBeInTheDocument()
     expect(screen.queryByTestId("notes-wysiwyg-editor")).not.toBeInTheDocument()
+  })
+
+  it("offers title editing only when Studio displays the title field", async () => {
+    titleTrial.enabled = true
+    try {
+      renderPage()
+      await screen.findByTestId("notes-studio-view")
+      const editor = within(screen.getByTestId("notes-editor-region"))
+      expect(editor.queryByTitle("Edit note title")).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "Continue editing plain note" }))
+      const field = await screen.findByPlaceholderText("Title")
+      fireEvent.click(editor.getByRole("button", { name: "Studio note" }))
+      expect(field).toHaveFocus()
+      fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+      await screen.findByTestId("notes-studio-view")
+      expect(editor.queryByTitle("Edit note title")).toBeNull()
+    } finally {
+      titleTrial.enabled = false
+    }
   })
 
   it("lets a non-stale Studio note reopen Markdown editing and marks preview stale after body edits", async () => {
@@ -531,5 +573,8 @@ describe("NotesManagerPage stage 44 notes studio view", { timeout: 60_000 }, () 
     expect(diagramCard).toBeInTheDocument()
     expect(diagramCard.innerHTML).toContain("<svg")
     expect(diagramCard.innerHTML).toContain("Diagram")
+    expect(within(diagramCard).getByText("flowchart")).toHaveClass("border-border")
+    fireEvent.click(screen.getByTestId("notes-studio-print-preview-toggle"))
+    expect(within(diagramCard).getByText("flowchart")).toHaveClass("border-[#e2ddd3]")
   })
 })

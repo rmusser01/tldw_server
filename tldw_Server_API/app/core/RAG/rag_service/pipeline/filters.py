@@ -153,6 +153,20 @@ async def apply_security_filter(rcfg: RagRunConfig, state: "PipelineState") -> N
         try:
             if up.SecurityFilter and up.SensitivityLevel:
                 security_filter = up.SecurityFilter()
+                security_user_id = up._resolve_security_user_id(rcfg.scope.user_id, rcfg.scope.feedback_user_id)
+                # AuthNZ already established this authority. Never infer an
+                # admin role from client metadata or a requested user ID.
+                if (
+                    state.authorization_cache_error is None
+                    and state.authorization_cache_scope is not None
+                    and state.authorization_cache_scope["is_admin"] is True
+                    and state.authorization_cache_scope["user_id"] is not None
+                    and str(state.authorization_cache_scope["user_id"]) == security_user_id
+                ):
+                    access_controller = getattr(security_filter, "access_controller", None)
+                    set_user_role = getattr(access_controller, "set_user_role", None)
+                    if callable(set_user_role):
+                        set_user_role(security_user_id, "admin")
                 sensitivity_map = {
                     "public": up.SensitivityLevel.PUBLIC,
                     "internal": up.SensitivityLevel.INTERNAL,
@@ -228,7 +242,7 @@ async def apply_security_filter(rcfg: RagRunConfig, state: "PipelineState") -> N
                         ]
                         filtered_payloads = filter_documents(
                             serialized_docs,
-                            user_id=up._resolve_security_user_id(rcfg.scope.user_id, rcfg.scope.feedback_user_id),
+                            user_id=security_user_id,
                             max_sensitivity=sensitivity_value,
                             mask_pii=bool(rcfg.safety.redact_pii),
                         )

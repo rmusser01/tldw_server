@@ -18,7 +18,7 @@ _pending_controller: subprocess.Popen | None = None
 def run_isolated_probe(
     argv: Sequence[str],
     *,
-    timeout_s: float = 10.0,
+    timeout_s: float = 60.0,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run a probe only inside independently established process-tree containment.
 
@@ -26,7 +26,7 @@ def run_isolated_probe(
     triggers cleanup even if the probe hard-exits or inherits open output pipes.
     No timeout supplied by pytest is part of this containment guarantee.
     """
-    if type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or not 0 < timeout_s <= 10:
+    if type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or not 0 < timeout_s <= 60:
         raise ValueError("invalid probe deadline")
     if not argv or any(type(arg) is not str for arg in argv) or sum(map(len, argv)) > 65536:
         raise ValueError("invalid probe argv")
@@ -149,7 +149,7 @@ def run_isolated_probe(
             raise RuntimeError("probe containment cleanup unconfirmed")
         if not confirmed.is_set():
             raise RuntimeError("probe containment unconfirmed")
-        reader.join(0.1)
+        reader.join(2)
         if reader.is_alive() or read_failed.is_set() or process.returncode != 0 or len(captured) > 200000:
             raise RuntimeError("probe containment controller failed")
         return final_result[0]

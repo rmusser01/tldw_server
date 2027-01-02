@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputOptions,
     parse_structured_output,
 )
+from tldw_Server_API.app.core.Media.page_provenance import page_spans_for_range
 
 from .types import DataSource, Document
 
@@ -80,7 +81,7 @@ def _split_into_strips(
         strip_size_tokens: Target size for each strip in tokens
 
     Returns:
-        List of strip dictionaries with text, start_offset, end_offset
+        List of strip dictionaries with text and its exact start_offset and end_offset in the original
     """
     if not text:
         return []
@@ -89,16 +90,17 @@ def _split_into_strips(
 
     # Split into sentences
     sentence_pattern = r'(?<=[.!?])\s+(?=[A-Z])'
-    sentences = re.split(sentence_pattern, text)
+    breaks = [match.span() for match in re.finditer(sentence_pattern, text)]
+    sentences = zip([0, *(end for _, end in breaks)], [*(start for start, _ in breaks), len(text)])
 
     strips: list[dict[str, Any]] = []
     current_strip: list[str] = []
     current_tokens = 0
-    current_start = 0
+    current_start = current_end = 0
 
-    char_offset = 0
-
-    for sentence in sentences:
+    for start, end in sentences:
+        sentence = text[start:end].strip()
+        start += len(text[start:end]) - len(text[start:end].lstrip())
         sentence_tokens = _estimate_tokens(sentence)
 
         # If adding this sentence would exceed the limit and we have content,
@@ -108,16 +110,17 @@ def _split_into_strips(
             strips.append({
                 "text": strip_text,
                 "start_offset": current_start,
-                "end_offset": char_offset,
+                "end_offset": current_end,
             })
             current_strip = []
             current_tokens = 0
-            current_start = char_offset
 
         # Add sentence to current strip
-        current_strip.append(sentence.strip())
+        if not current_strip:
+            current_start = start
+        current_strip.append(sentence)
         current_tokens += sentence_tokens
-        char_offset += len(sentence) + 1  # +1 for space
+        current_end = start + len(sentence)
 
     # Don't forget the last strip
     if current_strip:
@@ -125,10 +128,29 @@ def _split_into_strips(
         strips.append({
             "text": strip_text,
             "start_offset": current_start,
-            "end_offset": char_offset,
+            "end_offset": current_end,
         })
 
     return strips
+
+
+def _pages_of_strips(document: Any, strips: list[KnowledgeStrip]) -> Optional[dict[str, Any]]:
+    """Name only the pages the strips stand on; None when the passage has at most one page anyway."""
+    metadata = getattr(document, "metadata", None) or {}
+    spans = metadata.get("page_spans")
+    if not isinstance(spans, list) or len(spans) < 2:
+        return None
+    start = metadata.get("start_char")
+    if type(start) is int and metadata.get("end_char") == start + len(document.content):
+        spans = [
+            span
+            for span in spans
+            if any(page_spans_for_range([span], start + s.start_offset, start + s.end_offset) for s in strips)
+        ]
+    else:
+        # A page the strip may not stand on is worse than no page.
+        spans = []
+    return {"page_spans": spans, "page_number": spans[0]["page_number"] if spans else None}
 
 
 def _score_strip_relevance(
@@ -556,6 +578,7 @@ Respond with a JSON array of objects.
 
             # Calculate combined score (average of strip scores)
             avg_score = sum(s.relevance_score for s in doc_strip_list) / len(doc_strip_list)
+            pages = _pages_of_strips(original_doc, doc_strip_list)
 
             # Create new document with filtered content
             rebuilt_doc = Document(
@@ -566,13 +589,14 @@ Respond with a JSON array of objects.
                 # Cite the selected text under its original source, not the synthetic strip ID.
                 source_document_id=getattr(original_doc, "source_document_id", None) or doc_id,
                 source_document_metadata=getattr(original_doc, "source_document_metadata", {}),
-                page_number=getattr(original_doc, "page_number", None),
+                page_number=pages["page_number"] if pages else getattr(original_doc, "page_number", None),
                 section_title=getattr(original_doc, "section_title", None),
                 paragraph_number=getattr(original_doc, "paragraph_number", None),
                 chunk_index=getattr(original_doc, "chunk_index", None),
                 total_chunks=getattr(original_doc, "total_chunks", None),
                 metadata={
                     **original_metadata,
+                    **(pages or {}),
                     "original_doc_id": doc_id,
                     "strip_count": len(doc_strip_list),
                     "strip_ids": [s.strip_id for s in doc_strip_list],

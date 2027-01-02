@@ -280,7 +280,7 @@ it("a throwing child loader reports saved copy without calling it a fork failure
   options.historySelection.loadConversation.mockRejectedValue(new Error("opening failed"))
   expect(await createBranchMessage(options)(request)).toEqual(committed)
   expect(options.notification.error).not.toHaveBeenCalled()
-  expect(options.notification.warning).toHaveBeenCalledWith(expect.objectContaining({message: "Copy saved; opening failed"}))
+  expect(options.notification.warning).toHaveBeenCalledWith({message: "Copy saved but could not open", description: "Open the saved copy from History."})
 })
 it.each(["unknown", "partial"])("retains native %s after deferred response without local fallback", async state => {
   const native = {kind: "native", owner_key: "local", conversation_id: "source", scope: {type: "workspace", workspaceId: "original"}}
@@ -297,7 +297,7 @@ it.each(["unknown", "partial"])("retains native %s after deferred response witho
   expect(options.historySelection.loadConversation).not.toHaveBeenCalled()
 })
 
-it("reports outcome recording failure with the known child, without opening or copying again", async () => {
+it("retains the known child privately on outcome recording failure, without opening or copying again", async () => {
   expect(i18n.exists("playground:historySelection.copyRecordFailed")).toBe(true)
   expect(
     i18n.exists("playground:historySelection.copyRecordFailedDetail")
@@ -312,9 +312,9 @@ it("reports outcome recording failure with the known child, without opening or c
   expect(finishForkOperation).toHaveBeenCalledTimes(1)
   expect(options.notification.error).not.toHaveBeenCalled()
   expect(options.notification.warning).toHaveBeenCalledWith({
-    message: "Copy saved; recovery record update failed",
+    message: "Copy saved but recovery details could not be updated",
     description:
-      "Saved copy: child. Its recovery record could not be updated. Reason: storage unavailable"
+      "Check History before creating another branch."
   })
 })
 
@@ -372,7 +372,7 @@ it("keeps same-owner loader failure feedback when the intended handoff retires t
   })
   expect(await createBranchMessage(options)(request)).toEqual(committed)
   expect(options.notification.warning).toHaveBeenCalledWith(
-    expect.objectContaining({ message: 'Copy saved; opening failed' })
+    expect.objectContaining({ message: 'Copy saved but could not open' })
   );
   expect(forks.commit).toHaveBeenCalledOnce();
 });
@@ -449,7 +449,7 @@ describe('native Copy acknowledged finder refresh', () => {
     expect(await createBranchMessage(options)(request)).toEqual(nativeFinderResult);
     expect(notificationsAtRecord).toBe(2);
     expect(options.notification.warning).toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'Copy saved; recovery record update failed' })
+      expect.objectContaining({ message: 'Copy saved but recovery details could not be updated' })
     );
     expect(options.historySelection.loadConversation).not.toHaveBeenCalled();
   });

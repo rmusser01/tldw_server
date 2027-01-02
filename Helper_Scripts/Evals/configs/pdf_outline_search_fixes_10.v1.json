@@ -1,0 +1,355 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "ash",
+      "url": "https://pubs.usgs.gov/fs/fs027-00/fs027-00.pdf",
+      "source_sha256": "707328e8bbbabf1b4c2115c170e489096397f69b83eac3b607c7b438b0b8c9d6",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare what dry and wet volcanic ash do to buildings and electrical equipment. Give the weight of a dry layer of ash 4 inches thick and say how the weight of wet ash compares, say which kind of roof is more likely to collapse, explain why wet ash causes electrical failures and which equipment is most at risk, and say why hospitals need backup power. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "d943c40760fbcde4b4d0bec9d1138b1fdd33d95a5231b6ece2364f13401479d1"
+            }
+          ],
+          "expected_source_facts": [
+            "A dry layer 4 inches thick weighs 120 to 200 pounds per square yard. Wet ash can weigh twice as much.",
+            "Flat roofs are more likely to collapse than steeply pitched ones.",
+            "Wet ash conducts electricity, so it can cause short circuits and failure of electronic components, especially high-voltage circuits and transformers.",
+            "Power outages are common in ash-fall areas, so backup power is important for critical facilities such as hospitals."
+          ],
+          "evidence_anchors": [
+            "120 to 200 pounds per square yard",
+            "more likely to collapse than steeply pitched ones",
+            "wet ash conducts electricity",
+            "such as hospitals"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about what volcanic ash is and how it spreads. Include what it is made of and how large the particles are, two properties that set it apart from the ash of burned wood, one way an explosive eruption produces it, how far ash clouds can travel, how the falling ash changes with distance from the volcano, and two things people should do to reduce health risks. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "cc9839d5728e9d616de7003cc01d17e98964fd6bc9818795cc68d427b6860522"
+            },
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "d943c40760fbcde4b4d0bec9d1138b1fdd33d95a5231b6ece2364f13401479d1"
+            }
+          ],
+          "expected_source_facts": [
+            "Ash is small jagged pieces of rock, minerals and volcanic glass less than 1/12 inch (2 millimeters) in diameter.",
+            "Two of: it is not a product of combustion, it is hard, does not dissolve in water, is extremely abrasive, is mildly corrosive, conducts electricity when wet.",
+            "One of: gases dissolved in magma expand and escape violently; water heated by magma flashes into steam; the force shatters rock and shreds magma.",
+            "Ash clouds can travel thousands of miles, and some circle the Earth.",
+            "Farther downwind the falling ash typically becomes smaller in size and forms a thinner layer.",
+            "Two of: avoid breathing ash, wear dust masks and goggles, do not use contact lenses, stay indoors when possible."
+          ],
+          "evidence_anchors": [
+            "does not dissolve in water",
+            "abruptly flashes into steam",
+            "some even circle the Earth",
+            "forms a thinner layer",
+            "wear dust masks and goggles"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "copyright",
+      "url": "https://www.copyright.gov/circs/circ01.pdf",
+      "source_sha256": "a37450360b4b440cb10ccfd9ce37cb92ea8193884c5700948df942aa1c62920f",
+      "pdf_pages": 10,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "For works created on or after January 1, 1978, compare how long copyright lasts for a work by an individual author with how long it lasts for a work made for hire. Also give the rule for a joint work and for an anonymous work. Then explain the initial term, the renewal, and the longest total term for works that were published or registered before 1978. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "10688b15bdddeccf963e4e1b33b603f4e1275adc454de14962e8bca8fb9a918b"
+            }
+          ],
+          "expected_source_facts": [
+            "Individual author: the life of the author plus seventy years after the author's death.",
+            "Work made for hire: 95 years from publication or 120 years from creation, whichever is shorter. The same rule applies to anonymous works.",
+            "Joint work: seventy years after the last surviving author's death.",
+            "Published or registered before 1978: an initial term of twenty-eight years, renewable for another sixty-seven years, for a total of up to ninety-five years."
+          ],
+          "evidence_anchors": [
+            "life of the author plus seventy years",
+            "last surviving author",
+            "120 years from creation, whichever is shorter",
+            "twenty-eight years",
+            "up to ninety-five years"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about why someone might register a copyright. Include whether copyright exists without registration, the three parts of an application, what registration is needed for before a U.S. work can be enforced in court, the time limit after publication for statutory damages and attorneys' fees, the time limit for registration to count as evidence that the copyright is valid, and what sets the effective date of registration. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "e94e7f9fa37b56e56566335d981ffc9e29e5ac97e7e9b29757a1abbcbed9feab"
+            },
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "10688b15bdddeccf963e4e1b33b603f4e1275adc454de14962e8bca8fb9a918b"
+            },
+            {
+              "pdf_page": 5,
+              "extracted_page_sha256": "591fdb09297644cae0d43eff98ed00813b3a2ea2bb9d0ce3cb533e969133faeb"
+            }
+          ],
+          "expected_source_facts": [
+            "Copyright exists automatically once an original work is fixed. Registration is not mandatory.",
+            "An application has a completed application form, a nonrefundable filing fee and a nonreturnable deposit, which is a copy or copies of the work.",
+            "Registration, or refusal, is necessary before an infringement suit may be filed for a U.S. work.",
+            "Statutory damages, attorneys' fees and costs are available if registration is made before infringement or within three months after publication.",
+            "Registration before or within five years of publication is prima facie evidence that the copyright is valid.",
+            "The effective date is the day the Office receives all the required elements in proper form."
+          ],
+          "evidence_anchors": [
+            "Copyright exists automatically",
+            "nonrefundable filing fee",
+            "Before an infringement suit may be filed",
+            "within three months after publication",
+            "within five years of publication",
+            "receives in proper form"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mold",
+      "url": "https://www.epa.gov/sites/default/files/2016-10/documents/moldguide12.pdf",
+      "source_sha256": "738e541ab270d2eb15d9430f5bce3d21fe5f8225e62699ad46156759fe3f46a6",
+      "pdf_pages": 20,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare how to deal with mold on hard surfaces with how to deal with mold on absorbent or porous materials such as ceiling tiles and carpet, and explain why the two differ. Then say how large a moldy area people can usually clean up themselves, what kind of water damage calls for a professional, and why moldy surfaces should not simply be painted over. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 6,
+              "extracted_page_sha256": "24f951bf07937d5ac4b957da25b95c82537e4c955e88048a973ae550b6860584"
+            },
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "fa480556c43059af44e440b387faf10049b775de9832894ab672e1cc8330ff06"
+            },
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "7359a17f484fc6a8c2eb33ac5a646fdc427795abbdd2ae95fcae74850debb697"
+            },
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "84dace962e209f1aebe980af2b012d2670f2f58391f3d4036b2b8e5c399280e7"
+            }
+          ],
+          "expected_source_facts": [
+            "Hard surfaces: scrub the mold off with detergent and water and dry completely.",
+            "Absorbent or porous materials may have to be thrown away if they become moldy, because mold grows in the empty spaces and crevices and may be difficult or impossible to remove completely.",
+            "People can handle a moldy area of less than about 10 square feet themselves in most cases.",
+            "Damage caused by sewage or other contaminated water calls for a professional with experience of it.",
+            "Paint applied over moldy surfaces is likely to peel. The mold should be cleaned up and the surface dried first."
+          ],
+          "evidence_anchors": [
+            "less than about 10 square feet",
+            "caused by sewage",
+            "detergent and water, and dry completely",
+            "may have to be thrown away",
+            "is likely to peel"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about preventing mold at home. Include what the key to mold control is, how quickly wet materials should be dried, the recommended indoor humidity, two ways to lower humidity, one way to prevent condensation on cold surfaces, what happens if mold is cleaned up but the water problem is not fixed, and whether all mold spores can be removed from a home. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "f0f05dfe372aef79bdc01648405a9f2b55b9ab77f4932bef59f9adeaa8302121"
+            },
+            {
+              "pdf_page": 5,
+              "extracted_page_sha256": "551889953d9b992bc4b71c2fb78ea93c32976f447793884ad19008ee8fb68a33"
+            },
+            {
+              "pdf_page": 12,
+              "extracted_page_sha256": "b508f7f0736a85619966b04b28f8d75b3ff4ce7178e35372ab6f9c0ce9247163"
+            },
+            {
+              "pdf_page": 13,
+              "extracted_page_sha256": "a674f234535f002852ba73260ed9613d3515ef92d33dd339407b1917e6843764"
+            },
+            {
+              "pdf_page": 14,
+              "extracted_page_sha256": "675579fa7f75aabc4d81e8b833abf72ca03b14d154076752e42d3da5ddf5ec34"
+            }
+          ],
+          "expected_source_facts": [
+            "The key to mold control is moisture control.",
+            "Wet or damp materials should be dried within 24 to 48 hours.",
+            "Indoor relative humidity should be below 60 percent, ideally between 30 and 50 percent.",
+            "Two of: vent appliances that produce moisture to the outside; use air conditioners or dehumidifiers; run the bathroom fan or open the window when showering; use exhaust fans or open windows when cooking or washing dishes.",
+            "One of: cover cold surfaces such as cold water pipes with insulation; reduce humidity; increase ventilation or air movement; increase air temperature.",
+            "If the water problem is not fixed, the mold will most likely come back.",
+            "It is impossible to get rid of all mold and mold spores indoors."
+          ],
+          "evidence_anchors": [
+            "key to mold control is moisture control",
+            "24-48 hours",
+            "below 60 percent",
+            "Cover cold surfaces",
+            "the mold problem will come back",
+            "impossible to get rid of all mold"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hospice",
+      "url": "https://www.medicare.gov/publications/02154-medicare-hospice-benefits.pdf",
+      "source_sha256": "b6ca0800c5ecb95a4af994134d21f5a8f5ecb41e995fd20a4f0c60747d3492b3",
+      "pdf_pages": 20,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare what a person pays for outpatient prescription drugs with what they pay for inpatient respite care under the Medicare hospice benefit, including the booklet's example for respite care. Then say how long each respite stay can last and how often respite care is available, whether there is a deductible for hospice care, and what can happen if someone goes to the hospital without the hospice provider arranging it. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "f120b3d47855b122f4b29828c895c0cb6a453d8877c8875661ad8b5b14a672b4"
+            },
+            {
+              "pdf_page": 10,
+              "extracted_page_sha256": "bc8e052ebbe06c0c567c9d7c5ae8052e162582e96470f9f785a2e9662b1cadd5"
+            }
+          ],
+          "expected_source_facts": [
+            "Drugs: a copayment of up to $5 per prescription for outpatient drugs for pain and symptom management.",
+            "Respite care: 5% of the Medicare-approved amount. If Medicare approves $100 per day, the person pays $5 per day and Medicare pays $95.",
+            "A respite stay can last up to 5 days each time. It is available more than once but only on an occasional basis.",
+            "There is no deductible for hospice care.",
+            "Without the hospice provider's arrangements, the person might be responsible for the entire cost of the hospital care."
+          ],
+          "evidence_anchors": [
+            "up to $5 per prescription",
+            "approves $100 per day",
+            "up to 5 days each time",
+            "no deductible",
+            "responsible for the entire cost"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about who can get Medicare hospice care and how long it can last. Include the part of Medicare a person must have, what doctors must certify, the kind of care the person agrees to accept in place of a cure, what must be signed, the length of the benefit periods, what has to happen for care to continue past the first period, and whether a person can stop hospice care and return to it. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 6,
+              "extracted_page_sha256": "8c871c7f2beeffd5333dad0a5a86f65f4a44575ccf335928882e4a87184233b4"
+            },
+            {
+              "pdf_page": 10,
+              "extracted_page_sha256": "bc8e052ebbe06c0c567c9d7c5ae8052e162582e96470f9f785a2e9662b1cadd5"
+            },
+            {
+              "pdf_page": 11,
+              "extracted_page_sha256": "df20fddd1693c7c8b04193645ee4853808a9e942859227f166a57b5103f04b35"
+            }
+          ],
+          "expected_source_facts": [
+            "The person must have Medicare Part A.",
+            "The hospice doctor and the regular doctor, if there is one, certify that the person is terminally ill, with a life expectancy of 6 months or less.",
+            "The person accepts comfort (palliative) care instead of care to cure the illness, and signs a statement choosing hospice care.",
+            "There are two 90-day benefit periods followed by an unlimited number of 60-day periods.",
+            "At the start of each later period the hospice medical director or other hospice doctor must recertify that the person is terminally ill.",
+            "The person can stop hospice care at any time and, if eligible, go back to it at any time."
+          ],
+          "evidence_anchors": [
+            "If you have Medicare Part A",
+            "You accept comfort care",
+            "You sign a statement",
+            "two 90-day benefit periods",
+            "must recertify",
+            "go back to hospice care at any time"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hydro",
+      "url": "https://www.usbr.gov/power/edu/pamphlet.pdf",
+      "source_sha256": "67a573d638d3c5689cbdac3f4fce6c7b0bdca37c230e66bfff47834c5c29c5ec",
+      "pdf_pages": 26,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare a reaction turbine with an impulse turbine. For each, say what makes it turn and where the wheel sits or what surrounds it, and say which type is most widely used. Then name the three things that determine the type of turbine to be used, and say how many watts equal one horsepower. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "297a69cc5afead5f5fb6974e97ea7abeab1a939bb107bd93add4fb35c663d22f"
+            },
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "419b691afea5df0d81803bec86bbb548287cdf3618150b29a7d0fab1ba5098e4"
+            },
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "b103e52b7a4a4e37061f3f45a61a36ff76e4db96beeb97e3896d13142afd2b9a"
+            }
+          ],
+          "expected_source_facts": [
+            "Reaction turbine: the wheel operates completely submerged. Water under pressure at a central point escapes from the ends of the blades and causes rotation, like a rotating lawn sprinkler.",
+            "Impulse turbine: the kinetic energy of water striking its buckets or blades causes rotation. The wheel is covered by a housing.",
+            "Reaction turbines are the most widely used.",
+            "The head, the discharge at the site and the desired rotational speed of the generator determine the type.",
+            "One horsepower equals 746 watts."
+          ],
+          "evidence_anchors": [
+            "desired rotational speed of the generator",
+            "wheel completely submerged",
+            "type most widely used",
+            "covered by a housing",
+            "746 watts"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about how hydropower helps meet peak demand for electricity. Include when the highest peaks usually occur, why nuclear and fossil fuel plants are poorly suited to short periods of high demand, what lets hydroelectric generators respond, how pumped storage works and when its water is pumped, and why building pumped storage is generally cheaper than conventional hydropower. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 11,
+              "extracted_page_sha256": "4c6c1781d2dd2da630f6eea24d314f2290e520b3389b6bfc9a3e2530f42eb055"
+            },
+            {
+              "pdf_page": 12,
+              "extracted_page_sha256": "28f180d8a8b0e706119d15cd0c4bd55aa50f02c9abd5637f13bcf81ffb45278b"
+            }
+          ],
+          "expected_source_facts": [
+            "The highest peaks are usually during summer daylight hours, when air conditioners are running.",
+            "Nuclear and fossil fuel plants have long startup times and operational requirements that make them inefficient for short peaks and better for baseload.",
+            "Hydroelectric generators can be started or stopped almost instantly.",
+            "In pumped storage, water is pumped to a pool above the powerplant and later flows back through the turbine-generators when demand is high.",
+            "The water is pumped when demand is low, such as during the middle of the night.",
+            "Pumped storage reservoirs are relatively small, so construction costs are generally low compared with conventional hydropower."
+          ],
+          "evidence_anchors": [
+            "summer daylight hours",
+            "long startup times",
+            "started or stopped almost instantly",
+            "middle of the night",
+            "reservoirs are relatively small"
+          ]
+        }
+      ]
+    }
+  ]
+}

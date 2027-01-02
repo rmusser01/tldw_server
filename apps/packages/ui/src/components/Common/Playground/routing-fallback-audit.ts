@@ -1,3 +1,7 @@
+import { stripInternalModelPrefix } from "@/utils/chat-model-id"
+import { usableReplyModel } from "@/utils/chat-model-label"
+import type { SavedGenerationMetadata } from "./message-usage"
+
 type StringRecord = Record<string, unknown>
 
 const asRecord = (value: unknown): StringRecord | null => {
@@ -5,14 +9,16 @@ const asRecord = (value: unknown): StringRecord | null => {
   return value as StringRecord
 }
 
-const pickString = (sources: unknown[]): string | null => {
+const pickString = (sources: unknown[], normalize?: (text: string) => string): string | null => {
   for (const entry of sources) {
     if (typeof entry !== "string") continue
-    const trimmed = entry.trim()
-    if (trimmed.length > 0) return trimmed
+    const text = normalize ? normalize(entry.trim()) : entry.trim()
+    if (text) return text
   }
   return null
 }
+
+const pickModel = (sources: unknown[]) => pickString(sources, stripInternalModelPrefix)
 
 const pickNumber = (sources: unknown[]): number | null => {
   for (const entry of sources) {
@@ -54,7 +60,8 @@ export type FallbackAudit = {
 }
 
 export const resolveFallbackAudit = (
-  generationInfo: unknown
+  generationInfo: unknown,
+  saved?: SavedGenerationMetadata | null
 ): FallbackAudit | null => {
   const info = asRecord(generationInfo)
   if (!info) return null
@@ -73,7 +80,7 @@ export const resolveFallbackAudit = (
     routing?.requestedProvider,
     info.api_provider
   ])
-  const requestedModel = pickString([
+  const requestedModel = pickModel([
     info.requested_model,
     info.requestedModel,
     routing?.requested_model,
@@ -92,7 +99,7 @@ export const resolveFallbackAudit = (
     info.fallback_provider,
     info.fallbackProvider
   ])
-  const resolvedModel = pickString([
+  const resolvedModel = pickModel([
     info.resolved_model,
     info.resolvedModel,
     routing?.resolved_model,
@@ -131,7 +138,11 @@ export const resolveFallbackAudit = (
   ])
 
   const requestedTarget = buildTarget(requestedProvider, requestedModel)
-  const resolvedTarget = buildTarget(resolvedProvider, resolvedModel)
+  // Saved metadata names the reply. Only the routing record can establish a fallback.
+  const recordedModel = stripInternalModelPrefix(usableReplyModel(saved?.model) ?? "")
+  const resolvedTarget = recordedModel && resolvedModel
+    ? buildTarget(saved?.provider ?? (recordedModel === resolvedModel ? resolvedProvider : null), recordedModel)
+    : buildTarget(resolvedProvider, resolvedModel)
   const explicitFallbackApplied =
     info.used_fallback === true ||
     info.usedFallback === true ||

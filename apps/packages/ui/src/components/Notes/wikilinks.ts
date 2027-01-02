@@ -13,6 +13,7 @@
 export type WikilinkCandidate = {
   id: string
   title: string
+  ambiguous?: boolean
 }
 
 export type WikilinkToken = {
@@ -89,6 +90,52 @@ export const collapseWikilinkTitle = (title: string): string =>
 
 export const normalizeWikilinkTitle = (title: string): string =>
   collapseWikilinkTitle(title).toLowerCase()
+
+/** Server search treats spaces literally, but links resolve with whitespace collapsed. */
+export async function lookupWikilinkTitles(
+  query: string,
+  search: (term: string) => Promise<WikilinkCandidate[]>
+): Promise<WikilinkCandidate[]> {
+  const literal = query.trim()
+  const collapsed = collapseWikilinkTitle(literal)
+  if (collapsed === literal) return search(literal)
+  const [original, normalized] = await Promise.all([search(literal), search(collapsed)])
+  return original.concat(normalized)
+}
+
+/** A hidden result or the open note can share a title with a visible option. */
+export function getWikilinkSuggestions(
+  candidates: readonly WikilinkCandidate[],
+  query: string,
+  currentId: string | null,
+  order: "source" | "title" = "source"
+): WikilinkCandidate[] {
+  const search = normalizeWikilinkTitle(query)
+  const seen = new Set<string>()
+  const counts = new Map<string, number>()
+  const exact: WikilinkCandidate[] = []
+  const matches: WikilinkCandidate[] = []
+  for (const candidate of candidates) {
+    const title = normalizeWikilinkTitle(candidate.title)
+    if (!title || !title.includes(search) || !candidate.id || seen.has(candidate.id)) continue
+    seen.add(candidate.id)
+    counts.set(title, (counts.get(title) ?? 0) + 1)
+    if (candidate.id === currentId) continue
+    if (title === search) exact.push(candidate)
+    else matches.push(candidate)
+  }
+  if (order === "title") {
+    matches.sort((a, b) => {
+      const aStarts = normalizeWikilinkTitle(a.title).startsWith(search)
+      const bStarts = normalizeWikilinkTitle(b.title).startsWith(search)
+      if (aStarts !== bStarts) return aStarts ? -1 : 1
+      return a.title.localeCompare(b.title) || a.id.localeCompare(b.id)
+    })
+  }
+  return exact.concat(matches).slice(0, 8).map(({ id, title }) => ({
+    id, title, ambiguous: (counts.get(normalizeWikilinkTitle(title)) ?? 0) > 1
+  }))
+}
 
 /** Return the lower-case UUID an `[[id:...]]` link names, or null if malformed. */
 export const canonicalWikilinkNoteId = (value: string | null | undefined): string | null => {

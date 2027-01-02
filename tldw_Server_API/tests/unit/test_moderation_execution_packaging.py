@@ -13,6 +13,7 @@ from packaging.requirements import Requirement
 
 from tldw_Server_API.app.core.Moderation.execution_models import ExecutionBounds
 from tldw_Server_API.app.core.Moderation.execution_protocol import (
+    READY,
     decode_response,
     encode_request,
     snapshot_redaction_batch_request,
@@ -114,7 +115,7 @@ runpy.run_path({str(worker)!r}, run_name='__main__')
     )
     assert child.returncode == 0
     assert child.stderr == b""
-    response = decode_response(child.stdout, request)
+    response = decode_response(child.stdout.removeprefix(READY), request)
     assert response.reason is None
     if operation == "evaluate":
         assert response.result.action == action

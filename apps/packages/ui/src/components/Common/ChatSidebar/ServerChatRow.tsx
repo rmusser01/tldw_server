@@ -44,6 +44,7 @@ const STATE_ICON_BY_VALUE: Record<ConversationState, React.ReactElement> = {
 }
 
 type ServerChatRowCommonProps = {
+  compact?: boolean
   chat: ServerChatHistoryItem
   isTrashView: boolean
   isArchivedView?: boolean
@@ -395,7 +396,8 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
   return (
     <div
       className={cn(
-        "group relative flex min-w-0 items-center gap-2 rounded-md px-2 py-2",
+        "group relative flex min-w-0 items-center gap-2 rounded-md px-2",
+        props.compact ? "py-1" : "py-2",
         isActive
           ? "bg-surface text-text"
           : "text-text hover:bg-surface",
@@ -413,8 +415,9 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
         />
       ) : null}
       <button
-        className="flex flex-col overflow-hidden flex-1 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-1 rounded"
+        className="flex flex-col overflow-hidden flex-1 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-1 rounded-lg"
         onClick={handleRowClick}
+        aria-current={isActive ? "true" : undefined}
         aria-label={showReference ? `${chat.title} · ${reference}` : undefined}
         disabled={disabled || (selectionMode && readOnly)}>
         <span className="flex w-full min-w-0 items-center gap-1.5">
@@ -484,7 +487,7 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
                 {...triggerProps}
                 type="button"
                 onClick={(event) => event.stopPropagation()}
-                className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus h-9 w-9 sm:min-w-0 sm:min-h-0"
+                className="inline-flex size-10 items-center justify-center rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11"
                 aria-label={menuLabel}>
                 <MoreHorizontal className="size-3.5" aria-hidden="true" />
               </button>

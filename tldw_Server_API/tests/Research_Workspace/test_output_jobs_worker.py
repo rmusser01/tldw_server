@@ -1773,6 +1773,41 @@ def test_worker_rejects_payload_user_id_mismatch() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lease_id", ["mine", "theirs"])
+async def test_worker_marks_the_output_failed_when_the_media_database_does_not_open(
+    monkeypatch: pytest.MonkeyPatch, lease_id: str,
+) -> None:
+    from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerLeaseLost
+    from tldw_Server_API.tests.Research_Workspace.test_section_summary_jobs import Jobs, Workspace
+
+    worker, output_jobs = _worker_module(), _output_jobs_module()
+    workspace, manager = Workspace(), Jobs()
+    workspace.row["status"], manager.lease_id = "generating", lease_id
+
+    async def _open_notes_db(user_id: int) -> Any:
+        return workspace
+
+    def _locked(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("/private/path/media.db is locked")
+
+    monkeypatch.setattr(worker, "open_research_workspace_output_notes_db", _open_notes_db)
+    monkeypatch.setattr(worker, "managed_media_database", _locked)
+    job = {
+        "id": 10, "lease_id": "mine", "job_type": output_jobs.RESEARCH_WORKSPACE_OUTPUT_JOB_TYPE, "owner_user_id": "7",
+        "payload": {"user_id": "7", "workspace_id": "ws", "artifact_id": "summary-1", "artifact_type": "summary"},
+    }
+    if lease_id == "theirs":  # The new worker's output is left alone.
+        with pytest.raises(WorkerLeaseLost):
+            await worker.process_research_workspace_output_job(job, job_manager=manager)
+        assert workspace.row["status"] == "generating"
+        return
+    with pytest.raises(output_jobs.ResearchWorkspaceOutputJobError, match="^section_output_failed$") as error:
+        await worker.process_research_workspace_output_job(job, job_manager=manager)
+    assert error.value.retryable is True
+    assert (workspace.row["status"], workspace.row["producer_metadata"]["error"]) == ("failed", "section_output_failed")
+
+
+@pytest.mark.asyncio
 async def test_worker_processes_valid_job_with_open_databases(
     monkeypatch: pytest.MonkeyPatch,
     fake_job_manager: Any,

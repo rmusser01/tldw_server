@@ -1,0 +1,260 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "solar",
+      "url": "https://www1.eere.energy.gov/buildings/publications/pdfs/building_america/29236.pdf",
+      "source_sha256": "7b24e896c092e41fcd99f387c0edec55580346bfab3b7cf9c5f3103219e2f74c",
+      "pdf_pages": 4,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the window guidance for heating and cooling climates. Give the recommended orientation or shading and both the solar heat gain coefficient and U-factor thresholds for each. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "f7dc748a976eb276293c1887e7c897c162a6c6ff6c2a99d88aeda0c21bda834e"
+            },
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "2c5393391b6cfe85500ce9ad71801dee9953da39791321a2c53651f0d4c7592f"
+            }
+          ],
+          "expected_source_facts": [
+            "For heating use south-facing glass, usually SHGC 0.60 or higher and U-factor 0.35 or less.",
+            "For cooling favor north-facing and generously shaded south-facing windows, SHGC below 0.55 and U-factor below 0.4."
+          ],
+          "evidence_anchors": [
+            "0.60",
+            "0.35",
+            "0.55",
+            "0.4"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain how passive solar site orientation, overhangs and heat storage work together. Include the tolerance around due south and its winter gain, both seasons, two materials and the limitation during long periods with little sun. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "f7dc748a976eb276293c1887e7c897c162a6c6ff6c2a99d88aeda0c21bda834e"
+            },
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "2c5393391b6cfe85500ce9ad71801dee9953da39791321a2c53651f0d4c7592f"
+            }
+          ],
+          "expected_source_facts": [
+            "Keep southern exposure clear. Within 30 degrees of due south gives about 90 percent of optimal winter gain.",
+            "Overhangs shade summer sun and admit low winter sun.",
+            "Two of concrete, masonry, wallboard and water store daytime heat and release it as temperatures fall. Prolonged low sunshine often requires backup heat."
+          ],
+          "evidence_anchors": [
+            "90 percent",
+            "overhangs",
+            "thermal mass"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wells",
+      "url": "https://pubs.usgs.gov/gip/gw_ruralhomeowner/pdf/gw_ruralhomeowner.pdf",
+      "source_sha256": "47bc76e8490f947827e8a98e7ba5c9ac69e5664f9a0c025787c657ae9fb5e47d",
+      "pdf_pages": 38,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare driven and drilled wells. Describe construction, depth or depth limitations, and the contamination risk or protection specified for each. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 15,
+              "extracted_page_sha256": "97d16bd7e96199dd4073226a323e6f5eb7aac75ccad71c38e4a015427183c544"
+            }
+          ],
+          "expected_source_facts": [
+            "Pipe driven into sand or gravel reaches only shallow water vulnerable to nearby surface contamination.",
+            "Drilled wells use percussion or rotary machinery, may exceed 1,000 feet and require sealing around the casing against surface drainage."
+          ],
+          "evidence_anchors": [
+            "Driven wells",
+            "Drilled wells",
+            "1,000 feet"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain how pumping affects neighboring wells. Cover the cone of depression, how it differs in deeper confined systems, how aquifer yield affects depth at a fixed withdrawal rate, and when closely spaced domestic wells can steadily lower the water table, including the exception. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 16,
+              "extracted_page_sha256": "c03fd262f569d9a26d84f14f6ad6e512bc46283184401ab9240d5a0a9ba748cd"
+            },
+            {
+              "pdf_page": 19,
+              "extracted_page_sha256": "68c2ada0d41b5665b8772ec0e86cc7fd805053b0354fe48b69068952a70e143d"
+            }
+          ],
+          "expected_source_facts": [
+            "Pumping lowers water levels around the well and can lower levels in nearby wells reached by the cone.",
+            "In deeper confined systems pressure declines and the cone spreads farther. At equal withdrawal cones are deeper in low-yielding aquifers.",
+            "Close domestic wells can cause steady decline when pumpage exceeds recharge unless water returns through septic systems."
+          ],
+          "evidence_anchors": [
+            "decline in the pressure",
+            "rate of withdrawal",
+            "natural recharge",
+            "septic systems"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eclipses",
+      "url": "https://science.gsfc.nasa.gov/attic/sunearthday.nasa.gov/2006/materials/eclipse_poster.pdf",
+      "source_sha256": "bfa3fda1074a202f977825f5dfdd0d8a2a8a3fbae20f4cdee3f0da17faa107d7",
+      "pdf_pages": 7,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare partial, total and annular solar eclipses. For each give what is visible and the typical limit or approximate width of the viewing path or band reported by the poster. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "dca87e520e0df0cf07a0ef173a6dd9b7ef04aeb7cd1e8bf1fb7545cfcc433dd7"
+            }
+          ],
+          "expected_source_facts": [
+            "Partial covers part of the disk and has a band about 4,000 miles wide.",
+            "Total hides the bright disk and its path rarely exceeds 170 miles.",
+            "Annular leaves a bright ring and its path rarely exceeds 230 miles."
+          ],
+          "evidence_anchors": [
+            "170 miles",
+            "230 miles",
+            "4000 miles"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Describe the sequence of a total solar eclipse. Explain what produces Baily’s beads and the diamond ring, why the corona becomes visible, how long totality typically lasts and its stated maximum, and what reappears as it ends. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "3c72577c69c728ff407aa92f0ddc1eedb0b5b028844ec1a2fcc040126b9de2e0"
+            }
+          ],
+          "expected_source_facts": [
+            "Partial coverage increases. Sunlight through valleys at the Moon’s edge produces beads. The final bright flash plus corona forms the ring.",
+            "The hidden bright disk reveals the faint corona during totality. Totality rarely lasts over a few minutes, maximum about seven.",
+            "The beads and ring reappear as the Sun is uncovered, the corona fades and daylight returns."
+          ],
+          "evidence_anchors": [
+            "deep valleys",
+            "diamond ring",
+            "seven minutes"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "berries",
+      "url": "https://extension.oregonstate.edu/sites/default/files/documents/54611/five-strawberry-growing-strategies.pdf",
+      "source_sha256": "4552719f25e63c33b161a56e51384f22842bb8abab238227f0cd346002d5ffbb",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare June bearing and day neutral strawberries in the guide by harvest pattern, typical use, runner production and preferred growing system. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "43a497bba19b0495b1149ddbf0828aa4b9d5508feaad99c22a47a483d5b5fdff"
+            }
+          ],
+          "expected_source_facts": [
+            "June bearing has one large early summer crop mostly at once, suited to jam or freezing, many runners and matted rows.",
+            "Day neutral gives fewer at once for longer, frequent fresh eating, fewer runners and containers."
+          ],
+          "evidence_anchors": [
+            "matted row",
+            "fresh berries",
+            "containers"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain how the Klamath strawberry guide addresses cold injury. Include the temperature range and what it depends on, why flowering matters, the significance of the first flowers, and the competing risks around the crown. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "29b57fe7b4a36e98e5b1fcfdb1af463c29b79e893e1c881ee7a07ae2fb60b4d0"
+            }
+          ],
+          "expected_source_facts": [
+            "Cold damage can occur at 10 to 20 F depending on development stage. Protect plants during cold snaps.",
+            "Frozen pollen prevents fruit on that flower. First flowers have the best potential for large fruit.",
+            "Actively growing crowns are vulnerable to cold but too much mulch near the crown smothers the growing tip."
+          ],
+          "evidence_anchors": [
+            "10 to 20F",
+            "Frozen pollen",
+            "growing tip"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bat",
+      "url": "https://www.nps.gov/common/uploads/teachers/lessonplans/Animal%20Exploration%20-%20All%20About%20Bats.pdf",
+      "source_sha256": "4604005f452601c42c2baf003bb049228bc309df82169a4f94f9a90680461cec",
+      "pdf_pages": 5,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the lesson’s Invitation and Exploration stages. Give the allotted times, how students mark similarities and differences, and how the second stage demonstrates locating an object by sound. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "63ffe69c3e639b116d14d7390716a4597bd5fb7b1bd83ea7183588ca66bdef9d"
+            },
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "2ac758f19f11bb4983201c455f4ca3fb5999818642d81f5deab3127620573f1f"
+            }
+          ],
+          "expected_source_facts": [
+            "Invitation takes 5–7 minutes. Pairs circle similarities and mark differences with an X on the skeleton comparison.",
+            "Exploration takes 20 minutes. In the game a blindfolded bat calls bat and the moth responds moth to reveal its location."
+          ],
+          "evidence_anchors": [
+            "5-7 minutes",
+            "circle",
+            "20 minutes",
+            "blindfolded"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain how real bats use echolocation and how the Bat/Moth activity models it. Include the sound and echoes, navigation and hunting, the two volunteers’ goals and call sequence, and when and why the trees break their silence. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "2ac758f19f11bb4983201c455f4ca3fb5999818642d81f5deab3127620573f1f"
+            }
+          ],
+          "expected_source_facts": [
+            "High-pitched chirps return as echoes that map surroundings to avoid obstacles and catch prey.",
+            "Blindfolded bat tries to tag the moth, which tries to avoid it. Each bat call requires a moth response.",
+            "Trees form a circle and stay silent unless bumped. They say tree to distinguish contact from tagging the moth."
+          ],
+          "evidence_anchors": [
+            "high-pitched chirps",
+            "tag the moth",
+            "remain silent"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -2,16 +2,66 @@ import { describe, expect, it } from "vitest"
 import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import {
   buildServerLogHint,
+  describeConversationSettingsFailure,
   describeChatHistoryLoadError,
+  describeChatRequestScopeChange,
+  describeNotesAttachmentUploadFailures,
+  describeNotesBulkWriteError,
   describeChatMetadataRequestError,
   describeChatRequestError,
   describeChatOrganizationRequestErrors,
   describeChatRestoreRequestErrors,
+  describeChatSyncConflictError,
   describeClipPlaybackError,
   extractServerCorrelationId,
   formatServerRequestErrorToast,
   sanitizeServerErrorMessage
 } from "../server-error-message"
+
+describe("describeConversationSettingsFailure", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+  it.each([
+    [new Error("chat_settings_device_save_failed"), "on this device"],
+    [new Error("chat_settings_pending_changed"), "changed elsewhere"],
+    [new Error("chat_settings_size_exceeded"), "too large"],
+    [new Error("chat_settings_server_rejected", { cause: { status: 403 } }), "permission"],
+    [{ status: 401, message: "private response" }, "Sign in again"],
+    [new Error("private response"), "Couldn't confirm"]
+  ] as const)("explains %o without echoing internal details", (error, expected) => {
+    const message = describeConversationSettingsFailure(error, "apply", translate)
+    expect(message).toContain(expected)
+    expect(message).not.toMatch(/chat_settings|private response/)
+  })
+})
+
+describe("describeNotesBulkWriteError", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it("gives one specific hint for matching causes and a check-first hint for mixed outcomes", () => {
+    const limited = { status: 429, message: "internal request" }
+    const warning = (errors: unknown[]) => describeNotesBulkWriteError(errors, "Unconfirmed.", translate, "reviewTrashMoves")
+    expect(warning([limited, limited])).toBe("Unconfirmed. Wait a moment and try again.")
+    for (const errors of [[limited, undefined], [{ status: 403 }, limited], [new Error("private detail")]]) {
+      expect(warning(errors)).toBe("Unconfirmed. Check Notes and Trash before trying again.")
+    }
+  })
+})
+
+describe("describeChatSyncConflictError", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it.each([
+    [{ status: 403, detail: { code: "device_revoked" } }, "This device no longer has permission to sync."],
+    [{ status: 409, details: { detail: { code: "sync_consent_revision_stale" } } }, "Sync settings changed."],
+    [{ status: 409, detail: { code: "conflict_already_resolved" } }, "This conflict was already resolved."],
+    [createServicePromptScopeChangedError(), "The active server or account changed."],
+    [{ status: 500 }, "Check both copies before trying again."]
+  ] as const)("gives safe recovery for %j", (error, hint) => {
+    const copy = describeChatSyncConflictError(Object.assign(new Error("private detail"), error), translate)
+    expect(copy).toContain(hint)
+    expect(copy).not.toContain("private detail")
+  })
+})
 
 describe("describeChatHistoryLoadError", () => {
   const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
@@ -140,6 +190,36 @@ describe("formatServerRequestErrorToast", () => {
     expect(formatServerRequestErrorToast({ detail: "internal_failure" }, "Could not load notes.", translate)).toBe(
       "Could not load notes. Try again."
     )
+  })
+
+  it.each([
+    "request_config_scope_changed",
+    new Error("request_config_scope_changed"),
+    { message: "request_config_scope_changed" },
+    { detail: { error_code: "request_config_scope_changed" } },
+    { status: 412, detail: { error_code: "request_config_scope_changed" } },
+    { code: "request_config_scope_changed" },
+    new Error("wrapper", { cause: createServicePromptScopeChangedError() })
+  ])("recognizes an exact scope change in a request failure (%#)", error => {
+    expect(formatServerRequestErrorToast(error, "Could not load notes.", translate)).toBe(
+      "Could not load notes. The active server or account changed. Reopen the page and try again."
+    )
+  })
+
+  it("keeps HTTP guidance when the status contradicts a legacy code", () => {
+    expect(formatServerRequestErrorToast({ status: 413, code: "request_config_scope_changed" }, "Failed.", translate))
+      .toBe("Failed. Try again with less content.")
+  })
+
+  it("uses the shared hint for Notes uploads without treating a bare code as proof of a refused chat send", () => {
+    const code = "request_config_scope_changed"
+    expect(describeNotesAttachmentUploadFailures([code], translate)).toContain("The active server or account changed.")
+    expect(describeChatRequestScopeChange(code, translate, true)).toBeNull()
+  })
+
+  it("does not infer a scope change from arbitrary response text", () => {
+    expect(formatServerRequestErrorToast(new Error("details request_config_scope_changed"), "Failed.", translate))
+      .toBe("Failed. Try again.")
   })
 
   it("maps a structured request scope change to clear recovery instructions", () => {

@@ -936,7 +936,7 @@ class TestSSENormalization:
             b'data: {"event_type":"stream-start","generation_id":"gen-1"}',
             b'data: {"event_type":"text-generation","text":"Hello"}',
             b'data: {"event_type":"text-generation","text":" world"}',
-            b'data: {"event_type":"stream-end","finish_reason":"end_turn"}',
+            b'data: {"event_type":"stream-end","finish_reason":"MAX_TOKENS"}',
         ]
         mock_response = Mock()
         mock_response.status_code = 200
@@ -955,12 +955,13 @@ class TestSSENormalization:
             api_key="test", model="command-r", streaming=True,
         )
         chunks = list(gen)
-        # Expect two content chunks + DONE
-        assert len(chunks) == 3
+        # Expect two content chunks, the reason why the reply ended, and DONE
+        assert len(chunks) == 4
         assert chunks[0].startswith('data: ')
         assert chunks[0].endswith('\n\n')
         assert chunks[1].startswith('data: ')
         assert chunks[1].endswith('\n\n')
+        assert '"finish_reason": "length"' in chunks[2] or '"finish_reason":"length"' in chunks[2]
         assert '[DONE]' in chunks[-1]
 
     def test_cohere_stream_session_lifecycle(self, monkeypatch):

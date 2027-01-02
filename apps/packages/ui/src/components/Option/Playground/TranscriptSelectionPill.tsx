@@ -19,7 +19,7 @@ export interface TranscriptSelectionPillProps {
 }
 
 const actionClassName =
-  "inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-md px-2.5 text-start font-medium hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+  "inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-lg px-2.5 text-start font-medium hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
 
 export const formatQuotedMarkdown = (text: string): string =>
   text

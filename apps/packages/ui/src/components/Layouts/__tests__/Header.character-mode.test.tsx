@@ -1,5 +1,6 @@
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { Header } from "../Header"
 import { resetServerChatSaveStatus } from "@/store/server-chat-save-status"
@@ -141,7 +142,7 @@ vi.mock("../ChatHeader", () => ({
     onStartSavedChat,
     onStartTemporaryChat,
     onStartCharacterChat,
-    activeCharacterName, persistenceKind, showChatTitle, chatTitle, isEditingTitle, onTitleChange, onTitleEditStart, onTitleCommit
+    activeCharacterName, persistenceKind, showChatTitle, chatTitle, isEditingTitle, onTitleChange, onTitleEditStart, onTitleCancel, onTitleCommit
   }: {
     onOpenCommandPalette?: () => void
     onStartSavedChat?: () => void
@@ -158,11 +159,12 @@ vi.mock("../ChatHeader", () => ({
     isEditingTitle: boolean
     onTitleChange: (value: string) => void
     onTitleEditStart: () => void
+    onTitleCancel: () => void
     onTitleCommit: (value: string) => void
   }) => (
     <div>
       {showChatTitle && (isEditingTitle ? (
-        <input aria-label="Conversation title" value={chatTitle} onChange={(event) => onTitleChange(event.target.value)} onBlur={() => onTitleCommit(chatTitle)} />
+        <input onKeyDown={event => { if (event.key === "Escape") onTitleCancel() }} aria-label="Conversation title" value={chatTitle} onChange={(event) => onTitleChange(event.target.value)} onBlur={() => onTitleCommit(chatTitle)} />
       ) : (
         <button type="button" onClick={onTitleEditStart}>Rename conversation</button>
       ))}
@@ -304,6 +306,7 @@ describe("Header title recovery", () => {
   beforeEach(() => {
     locationPathname = "/chat"
     messageOptionState.temporaryChat = false
+    chatTitle.isCurrent.mockReset().mockReturnValue(true)
     chatTitle.rename.mockReset()
     chatTitle.warning.mockClear()
   })
@@ -314,6 +317,40 @@ describe("Header title recovery", () => {
     fireEvent.change(field, { target: { value: "Title draft" } })
     fireEvent.blur(field)
   }
+
+  it.each([
+    ["confirmed", { title: "Title draft", deviceCopyFailed: false }, true],
+    ["unchanged", { title: "Saved title", deviceCopyFailed: false }, false],
+    ["skipped", undefined, false],
+    ["left Chat", { title: "Title draft", deviceCopyFailed: false }, false],
+    ["superseded", { title: "Title draft", deviceCopyFailed: false }, false]
+  ] as const)("only announces a current title change after acknowledgement (%s)", async (kind, result, expected) => {
+    let finish!: () => void
+    chatTitle.rename.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(result) }))
+    const view = render(<Header />, { wrapper: LiveAnnouncer })
+    submitDraft()
+    const live = screen.getByTestId("live-announcer-polite")
+    expect(live).toBeEmptyDOMElement()
+    if (kind === "left Chat") {
+      locationPathname = "/notes"
+      view.rerender(<Header />)
+    }
+    if (kind === "superseded") chatTitle.isCurrent.mockReturnValueOnce(false)
+    await act(async () => finish())
+    expect(live.textContent).toBe(expected ? "Chat title updated." : "")
+  })
+
+  it("discards a cancelled title draft without requesting a rename", () => {
+    render(<Header />)
+    const edit = () => fireEvent.click(screen.getByRole("button", { name: "Rename conversation" }))
+    edit()
+    const field = screen.getByRole("textbox", { name: "Conversation title" })
+    fireEvent.change(field, { target: { value: "Discard me" } })
+    fireEvent.keyDown(field, { key: "Escape" })
+    edit()
+    expect(screen.getByRole("textbox", { name: "Conversation title" })).toHaveValue("Saved title")
+    expect(chatTitle.rename).not.toHaveBeenCalled()
+  })
 
   it("shows shared recovery and reopens the submitted title for editing", async () => {
     chatTitle.rename.mockRejectedValueOnce(Object.assign(new Error("private timeout detail"), { status: 504 }))
@@ -329,10 +366,12 @@ describe("Header title recovery", () => {
 
   it("shows a separate warning for an acknowledged server rename", async () => {
     chatTitle.rename.mockResolvedValueOnce({ deviceCopyFailed: true })
-    render(<Header />)
+    render(<Header />, { wrapper: LiveAnnouncer })
     submitDraft()
 
     await waitFor(() => expect(chatTitle.warning).toHaveBeenCalledWith("Chat title saved. The copy on this device could not be updated."))
+    expect(screen.getByTestId("live-announcer-polite").children).toHaveLength(1)
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("Chat title saved. The copy on this device could not be updated.")
     expect(screen.queryByRole("button", { name: "Retry rename" })).not.toBeInTheDocument()
   })
 })

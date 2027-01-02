@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import React from "react"
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+const announce = vi.hoisted(() => vi.fn())
+vi.mock("@/hooks/useAnnounce", () => ({ useAnnounce: () => announce }))
+vi.mock("antd", () => ({ message: { error: vi.fn() } }))
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { PlaygroundConversationInspector } from "../PlaygroundConversationInspector"
@@ -20,6 +23,8 @@ vi.mock("react-i18next", () => ({
 
 describe("Horizon 1.2: 3-View Conversation Inspector (Context | Usage & Cost | Exchange History)", () => {
   afterEach(() => {
+    vi.unstubAllGlobals()
+    announce.mockClear()
     cleanup()
     clearChatRequestDebugHistory()
     setChatRequestDebugEnabled(false)
@@ -39,7 +44,7 @@ describe("Horizon 1.2: 3-View Conversation Inspector (Context | Usage & Cost | E
       role: "assistant" as const,
       name: "custom-local-unpriced-model",
       modelName: "custom-unpriced-v9",
-      message: "<think>Checking notes</think>Here is the summary.",
+      message: "<think>Checking notes</think>## Summary\n- [x] See **the plan**.<reason>unfinished",
       generationInfo: {
         usage: {
           prompt_tokens: 420,
@@ -58,7 +63,28 @@ describe("Horizon 1.2: 3-View Conversation Inspector (Context | Usage & Cost | E
     }
   ]
 
-  it("switches cleanly between Context, Usage & Cost, and Exchange History views", () => {
+  it.each([
+    [false, "Chat failed.\nTry again."],
+    [true, "Could not complete the chat request."]
+  ] as const)("copies only public Chat error text and hides diagnostics (clipped=%s)", async (clipped, expected) => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal("navigator", { clipboard: { writeText } })
+    const message = "__tldw_error__:" + JSON.stringify({
+      summary: "Chat failed.", hint: "Try again.", detail: "<think>private_trace</think>"
+    })
+    render(<PlaygroundConversationInspector
+      messages={[{ id: "failed", isBot: true, message: clipped ? message.slice(0, -2) : message }]}
+      contextCapacity={{ maxTokens: 1000, source: "model_metadata", estimatedConversationTokens: 10 }}
+    />)
+    fireEvent.click(screen.getByRole("button", { name: /Exchange History/i }))
+    const row = screen.getByTestId("inspector-exchange-item")
+    expect(row).toHaveTextContent(expected.replace("\n", " "))
+    expect(row).not.toHaveTextContent(/private_trace|tldw_error|Thinking/)
+    fireEvent.click(within(row).getByRole("button", { name: "Copy turn content" }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expected))
+  })
+
+  it("switches cleanly between Context, Usage & Cost, and Exchange History views", async () => {
     render(
       <PlaygroundConversationInspector
         contextContent={<div data-testid="context-slot">Context rail</div>}
@@ -80,6 +106,9 @@ describe("Horizon 1.2: 3-View Conversation Inspector (Context | Usage & Cost | E
     expect(screen.getByTestId("context-slot")).toBeInTheDocument()
     expect(screen.getByText(/32k fallback/i)).toBeInTheDocument()
 
+    for (const tab of within(screen.getByRole("group", { name: "Conversation inspector views" })).getAllByRole("button")) {
+      expect(tab).toHaveClass("min-w-0", "min-h-10", "flex-wrap")
+    }
     // Switch to Usage & Cost
     fireEvent.click(screen.getByRole("button", { name: /Usage & Cost/i }))
     expect(inspector).toHaveAttribute("data-inspector-view", "usage")
@@ -100,6 +129,24 @@ describe("Horizon 1.2: 3-View Conversation Inspector (Context | Usage & Cost | E
     expect(items).toHaveLength(2)
     expect(items[0]).toHaveAttribute("data-message-id", "msg-a-1")
     expect(items[1]).toHaveAttribute("data-message-id", "msg-u-1")
+    expect(within(items[0]).getByRole("button", { name: "Copy turn content" })).toHaveClass("size-7")
+    expect(within(items[0]).getByText("Summary See the plan.")).toBeVisible()
+    expect(items[0]).not.toHaveTextContent("unfinished")
+    expect(items[0]).not.toHaveTextContent("Checking notes")
+    const copy = within(items[0]).getByRole("button", { name: "Copy turn content" })
+    vi.stubGlobal("navigator", { clipboard: undefined })
+    fireEvent.click(copy)
+    await waitFor(() => expect(announce).toHaveBeenCalledWith(
+      "Couldn't copy. Check clipboard permissions and try again.", "assertive"
+    ))
+    expect(copy.querySelector(".lucide-check")).toBeNull()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal("navigator", { clipboard: { writeText } })
+    fireEvent.click(copy)
+    await waitFor(() => expect(announce).toHaveBeenCalledWith("Copied"))
+    expect(writeText).toHaveBeenCalledWith(sampleMessages[1].message)
+    expect(copy.querySelector(".lucide-check")).toBeInTheDocument()
+
     // Tool call + reasoning indicators visible and expandable
     expect(within(items[0]).getByText(/1 tool call/i)).toBeInTheDocument()
     expect(within(items[0]).getByText(/Thinking/i)).toBeInTheDocument()

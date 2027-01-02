@@ -91,7 +91,7 @@ const sizeConfig = {
     container: "p-8 max-w-xl",
     icon: "h-10 w-10",
     iconWrapper: "p-4",
-    title: "text-lg",
+    title: "text-xl",
     description: "text-sm",
   },
 } as const;
@@ -169,7 +169,7 @@ export const EmptyState = React.forwardRef<HTMLDivElement, EmptyStateProps>(
       <div
         ref={ref}
         className={cn(
-          "mx-auto text-center",
+          "mx-auto min-w-0 text-center [overflow-wrap:anywhere]",
           sizeStyles.container,
           variantStyles,
           className,
@@ -177,7 +177,7 @@ export const EmptyState = React.forwardRef<HTMLDivElement, EmptyStateProps>(
         data-testid={dataTestId}
         data-ds-component="EmptyState"
       >
-        <div className="space-y-3">
+        <div className="min-w-0 space-y-3">
           {Icon && (
             <div className="flex justify-center">
               <div
@@ -245,9 +245,9 @@ export const EmptyState = React.forwardRef<HTMLDivElement, EmptyStateProps>(
                   key={index}
                   type="button"
                   onClick={suggestion.onClick}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-surface2 px-3 py-1.5 text-xs text-text-muted transition-colors hover:bg-surface hover:text-text"
+                  className="inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-lg bg-surface2 px-3 py-1.5 text-caption text-text-muted transition-colors hover:bg-surface hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
                 >
-                  <suggestion.icon className="size-3.5" aria-hidden />
+                  <suggestion.icon className="size-3.5 shrink-0" aria-hidden />
                   {suggestion.label}
                 </button>
               ))}
@@ -260,6 +260,7 @@ export const EmptyState = React.forwardRef<HTMLDivElement, EmptyStateProps>(
                 <Button
                   variant="primary"
                   size="sm"
+                  className="max-w-full"
                   onClick={primaryAction.onClick}
                   loading={primaryAction.loading}
                   disabled={primaryAction.disabled}
@@ -274,6 +275,7 @@ export const EmptyState = React.forwardRef<HTMLDivElement, EmptyStateProps>(
                 <Button
                   variant="secondary"
                   size="sm"
+                  className="max-w-full"
                   onClick={secondaryAction.onClick}
                   loading={secondaryAction.loading}
                   disabled={secondaryAction.disabled}

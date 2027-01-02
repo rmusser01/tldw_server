@@ -7,13 +7,14 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 
-from tldw_Server_API.app.api.v1.endpoints.media import navigation as navigation_mod
+from tldw_Server_API.app.api.v1.endpoints.media import navigation as navigation_endpoint
 from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
     MediaNavigationContentQueryParams,
     MediaNavigationNode,
     MediaNavigationQueryParams,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.Media import navigation as navigation_mod
 
 
 class _DatabaseErrorDb:
@@ -90,13 +91,21 @@ class _LargePdfStorageBackend:
 
 @pytest.fixture
 def fake_logger(monkeypatch):
-    """Capture only the endpoint log calls for this test."""
+    """Capture the navigation service logs in isolation."""
     captured = MagicMock()
     monkeypatch.setattr(navigation_mod, "logger", captured)
     return captured
 
 
-def test_derive_content_span_swallows_typed_database_errors(fake_logger) -> None:
+@pytest.fixture
+def endpoint_logger(monkeypatch):
+    """Capture only the route's cache and database diagnostics."""
+    captured = MagicMock()
+    monkeypatch.setattr(navigation_endpoint, "logger", captured)
+    return captured
+
+
+def test_unmapped_span_does_not_query_fuzzy_heading_lookup(fake_logger) -> None:
 
     node = MediaNavigationNode(
         id="node-1",
@@ -113,7 +122,7 @@ def test_derive_content_span_swallows_typed_database_errors(fake_logger) -> None
 
     result = navigation_mod._derive_content_span(
         node=node,
-        page_numbers=[],
+        all_nodes=[node],
         media={"type": "document"},
         db=_DatabaseErrorDb(),
         media_id=7,
@@ -122,10 +131,10 @@ def test_derive_content_span_swallows_typed_database_errors(fake_logger) -> None
 
     if result is not None:
         pytest.fail(f"expected None fallback for DatabaseError, got {result!r}")
-    fake_logger.debug.assert_called_once_with("Section heading lookup failed")
+    fake_logger.debug.assert_not_called()
 
 
-def test_derive_content_span_does_not_hide_non_database_failures() -> None:
+def test_unmapped_href_fails_closed_without_heading_lookup() -> None:
     node = MediaNavigationNode(
         id="node-1",
         parent_id=None,
@@ -139,22 +148,22 @@ def test_derive_content_span_does_not_hide_non_database_failures() -> None:
         confidence=0.5,
     )
 
-    with pytest.raises(ValueError):
-        navigation_mod._derive_content_span(
+    assert navigation_mod._derive_content_span(
             node=node,
-            page_numbers=[],
+            all_nodes=[node],
             media={"type": "document"},
             db=_ProgrammerErrorDb(),
             media_id=7,
             content_length=500,
-        )
+        ) is None
 
 
 @pytest.mark.asyncio
-async def test_get_media_navigation_sanitizes_db_fetch_log(fake_logger) -> None:
+async def test_get_media_navigation_sanitizes_db_fetch_log(endpoint_logger) -> None:
+    fake_logger = endpoint_logger
 
     with pytest.raises(HTTPException) as exc_info:
-        await navigation_mod.get_media_navigation(
+        await navigation_endpoint.get_media_navigation(
             media_id=7,
             params=MediaNavigationQueryParams(),
             db=_GetMediaByIdErrorDb(),
@@ -167,10 +176,11 @@ async def test_get_media_navigation_sanitizes_db_fetch_log(fake_logger) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_media_navigation_content_sanitizes_db_fetch_log(fake_logger) -> None:
+async def test_get_media_navigation_content_sanitizes_db_fetch_log(endpoint_logger) -> None:
+    fake_logger = endpoint_logger
 
     with pytest.raises(HTTPException) as exc_info:
-        await navigation_mod.get_media_navigation_content(
+        await navigation_endpoint.get_media_navigation_content(
             media_id=7,
             node_id="dsi:10",
             params=MediaNavigationContentQueryParams(),
@@ -184,17 +194,18 @@ async def test_get_media_navigation_content_sanitizes_db_fetch_log(fake_logger) 
 
 
 @pytest.mark.asyncio
-async def test_get_media_navigation_sanitizes_invalid_cached_payload_log(fake_logger, monkeypatch) -> None:
-    monkeypatch.setattr(navigation_mod, "_navigation_cache", lambda *_args, **_kwargs: navigation_mod._NavigationCache(7, "cachetest", "scope"))
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", lambda _cache_key: ("etag", {}))
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.cache.cache_response", lambda *_args, **_kwargs: "etag")
+async def test_get_media_navigation_sanitizes_invalid_cached_payload_log(endpoint_logger, monkeypatch) -> None:
+    fake_logger = endpoint_logger
+    monkeypatch.setattr(navigation_endpoint, "_navigation_cache", lambda *_args, **_kwargs: navigation_endpoint._NavigationCache(7, "cachetest", "scope"))
+    monkeypatch.setattr(navigation_endpoint._cache, "get_cached_response", lambda _cache_key: ("etag", {}))
+    monkeypatch.setattr(navigation_endpoint._cache, "cache_response", lambda *_args, **_kwargs: "etag")
 
     async def _empty_source_nodes(**_kwargs):
         return [], []
 
-    monkeypatch.setattr(navigation_mod, "_select_source_nodes", _empty_source_nodes)
+    monkeypatch.setattr(navigation_endpoint, "_select_source_nodes", _empty_source_nodes)
 
-    response = await navigation_mod.get_media_navigation(
+    response = await navigation_endpoint.get_media_navigation(
         media_id=7,
         params=MediaNavigationQueryParams(),
         db=_GetMediaByIdDb(),
@@ -206,10 +217,11 @@ async def test_get_media_navigation_sanitizes_invalid_cached_payload_log(fake_lo
 
 
 @pytest.mark.asyncio
-async def test_get_media_navigation_content_sanitizes_invalid_cached_payload_log(fake_logger, monkeypatch) -> None:
-    monkeypatch.setattr(navigation_mod, "_navigation_cache", lambda *_args, **_kwargs: navigation_mod._NavigationCache(7, "cachetest", "scope"))
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", lambda _cache_key: ("etag", {}))
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.cache.cache_response", lambda *_args, **_kwargs: "etag")
+async def test_get_media_navigation_content_sanitizes_invalid_cached_payload_log(endpoint_logger, monkeypatch) -> None:
+    fake_logger = endpoint_logger
+    monkeypatch.setattr(navigation_endpoint, "_navigation_cache", lambda *_args, **_kwargs: navigation_endpoint._NavigationCache(7, "cachetest", "scope"))
+    monkeypatch.setattr(navigation_endpoint._cache, "get_cached_response", lambda _cache_key: ("etag", {}))
+    monkeypatch.setattr(navigation_endpoint._cache, "cache_response", lambda *_args, **_kwargs: "etag")
 
     async def _source_nodes(**_kwargs):
         return [
@@ -229,9 +241,9 @@ async def test_get_media_navigation_content_sanitizes_invalid_cached_payload_log
             }
         ], ["document_structure_index"]
 
-    monkeypatch.setattr(navigation_mod, "_select_source_nodes", _source_nodes)
+    monkeypatch.setattr(navigation_endpoint, "_select_source_nodes", _source_nodes)
 
-    response = await navigation_mod.get_media_navigation_content(
+    response = await navigation_endpoint.get_media_navigation_content(
         media_id=7,
         node_id="dsi:10",
         params=MediaNavigationContentQueryParams(),

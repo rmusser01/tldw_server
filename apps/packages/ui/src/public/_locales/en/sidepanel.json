@@ -72,7 +72,7 @@
     "message": "Flashcards"
   },
   "header_tempPill": {
-    "message": "Temp"
+    "message": "Temporary"
   },
   "header_modesLabel": {
     "message": "Open modes in Web UI"
@@ -171,16 +171,16 @@
     "message": "Connect to your tldw server in Settings to send messages and view media."
   },
   "composer_tempChatConfirmTitle": {
-    "message": "Enable temporary mode?"
+    "message": "Start a Temporary chat?"
   },
   "composer_tempChatConfirmContent": {
-    "message": "This will clear your current conversation. New Temporary messages can remain on this device across reloads until you close or clear the chat. They will not be added to server history."
+    "message": "This will clear your current chat. Messages in the new Temporary chat can stay on this device across reloads until you close or clear the chat. They will not be added to server history."
   },
   "composer_tempChatDisableConfirmTitle": {
-    "message": "Disable temporary mode?"
+    "message": "Leave Temporary chat?"
   },
   "composer_tempChatDisableConfirmContent": {
-    "message": "This will clear your current Temporary conversation. New messages can be stored in chat history."
+    "message": "This will clear your current Temporary chat. New messages can be stored in chat history."
   },
   "composer_tempChatDisabledClearedMessages": {
     "message": "Temporary chat disabled. Previous messages cleared."
@@ -413,6 +413,24 @@
   "connectionBanner_connecting": {
     "message": "Connecting to your tldw server..."
   },
+  "connectionBanner_enterApiKey": {
+    "message": "Enter API Key"
+  },
+  "connectionBanner_apiKeyLabel": {
+    "message": "API key"
+  },
+  "connectionBanner_apiKeyPlaceholder": {
+    "message": "Enter your API key"
+  },
+  "connectionBanner_apiKeyRequired": {
+    "message": "Please enter an API key"
+  },
+  "connectionBanner_apiKeySaved": {
+    "message": "API key saved"
+  },
+  "connectionBanner_apiKeySaveError": {
+    "message": "Couldn’t save the API key."
+  },
   "connectionBanner_authErrorTitle": {
     "message": "API key needs attention"
   },
@@ -447,7 +465,7 @@
     "message": "Temporary Chat"
   },
   "temporaryBadge_label": {
-    "message": "Temp"
+    "message": "Temporary chat"
   },
   "temporaryBadge_description": {
     "message": "This chat won't be saved. Messages will be cleared when you close or start a new chat."
@@ -492,13 +510,13 @@
     "message": "Loading tools..."
   },
   "controlRow_mcpToolsUnavailable": {
-    "message": "MCP tools unavailable"
+    "message": "Model tools unavailable"
   },
   "controlRow_mcpToolsUnhealthy": {
-    "message": "MCP tools are offline"
+    "message": "Model tools are offline"
   },
   "controlRow_mcpToolsEmpty": {
-    "message": "No MCP tools available"
+    "message": "No model tools available"
   },
   "contextMenu_movedChatToTrash": {
     "message": "Moved \"{{title}}\" to Trash."
@@ -753,7 +771,7 @@
     "message": "Strategy"
   },
   "rag_rerankTopK": {
-    "message": "Rerank top_k"
+    "message": "Results to rerank"
   },
   "rag_rerankingModel": {
     "message": "Reranking model"
@@ -807,10 +825,10 @@
     "message": "Behavior"
   },
   "rag_synthesis": {
-    "message": "Multi-turn Synthesis"
+    "message": "Answer refinement"
   },
   "rag_enableSynthesis": {
-    "message": "Enable synthesis"
+    "message": "Refine answers in multiple steps"
   },
   "rag_enableSynthesisHelper": {
     "message": "Draft and refine answers in multiple passes"
@@ -918,7 +936,7 @@
     "message": "Advanced"
   },
   "rag_advancedHelper": {
-    "message": "Expert settings for fine-tuning RAG behavior"
+    "message": "Fine-tune how sources are found and ranked"
   },
   "rag_queryExpansion": {
     "message": "Query Expansion"
@@ -999,7 +1017,7 @@
     "message": "Max pages"
   },
   "rag_vlmLateChunkTopK": {
-    "message": "Late chunk top_k"
+    "message": "Late chunk result limit"
   },
   "rag_claims": {
     "message": "Claims Verification"
@@ -1014,7 +1032,7 @@
     "message": "Verifier"
   },
   "rag_claimsTopK": {
-    "message": "Claims top_k"
+    "message": "Claim result limit"
   },
   "rag_claimsConfThreshold": {
     "message": "Confidence"
@@ -1924,17 +1942,17 @@
     "currentConversation": "Current conversation"
   },
   "buddyManagement": {
-    "defaultSaved": "Workspace default saved. Avatar attachment was not confirmed: ",
-    "saveFailed": "Could not apply. Your selection is retained; refresh and retry.",
+    "defaultSaved": "Workspace default saved. Could not confirm whether the avatar was attached.",
+    "saveFailed": "Could not confirm the changes. Your selection is still here.",
     "title": "Avatar settings",
     "cancel": "Cancel",
     "apply": "Apply",
-    "intro": "Choose an avatar and where it belongs. The avatar’s artwork doesn’t change the conversation’s Persona.",
-    "currentPersona": "Conversation Persona",
-    "personaUnavailable": "Persona unavailable",
+    "intro": "Choose where to show the avatar. Changing the artwork doesn’t change who replies.",
+    "currentPersona": "Chat character",
+    "personaUnavailable": "Character unavailable",
     "none": "None",
-    "finishSelection": "Apply or cancel your avatar changes before editing conversation settings.",
-    "editConversation": "Edit conversation Persona & behavior",
+    "finishSelection": "Apply or cancel your avatar changes before editing chat settings.",
+    "editConversation": "Edit chat character and behavior",
     "retry": "Retry",
     "loading": "Loading available choices…",
     "searchBuddies": "Find an avatar",
@@ -1953,40 +1971,43 @@
     "artworkSource": "Source",
     "artworkNotices": "Artwork notices",
     "clearAvatarPack": "Remove pack selection",
-    "artworkSavedRetry": "Avatar saved to Your avatars. Refresh and try attaching it again. ",
+    "artworkSavedRetry": "Avatar saved to Your avatars.",
     "attachment": "Attach to",
-    "scope": "Scope",
-    "oneConversation": "One conversation",
+    "scope": "Use avatar in",
+    "oneConversation": "One chat",
     "workspace": "Workspace",
-    "location": "Conversation location",
+    "location": "Chat location",
     "global": "Outside a workspace",
-    "conversation": "Conversation",
-    "chooseConversation": "Choose a conversation",
-    "moreConversations": "Load more conversations",
+    "conversation": "Chat",
+    "chooseConversation": "Choose a chat",
+    "moreConversations": "Load more chats",
     "noConversations": "Start a chat, then return here to attach your avatar. You can choose Workspace to attach it before starting a chat.",
-    "conversationPersona": "The conversation keeps its current Persona. Use conversation settings to change its identity or behavior.",
+    "conversationPersona": "This chat keeps its character. To change who replies or how they respond, open chat settings.",
     "chooseWorkspace": "Choose a workspace",
-    "defaultPersona": "Default Persona for new conversations",
-    "unavailablePersona": "Saved Persona unavailable",
-    "newOnly": "Applies to new conversations only. Existing conversations and explicit choices keep their identity. Changed defaults use read-only memory; advanced memory settings remain in workspace settings.",
-    "workspaceVoice": "Workspace mode names each conversation and can read responses aloud. Microphone input is available only for a single conversation.",
+    "defaultPersona": "Default character for new chats",
+    "unavailablePersona": "Saved character unavailable",
+    "newOnly": "Only new chats use this default. Existing chats and characters you choose stay the same. A new default can read memory but can’t update it. You can change this in workspace settings.",
+    "workspaceVoice": "The avatar names each chat and can read replies aloud. To use the microphone, attach the avatar to one chat.",
     "selected": "Selected",
     "useBuddy": "Use this avatar",
     "licenceInfo": "Artwork licence",
     "entry": "Avatar",
     "dictationFailed": "Dictation unavailable. Check audio settings or type your reply.",
     "changedTarget": "Attachment changed. Refresh before replying.",
-    "sendFailed": "Reply could not be confirmed. Your draft is retained. Retry uses the same request identity.",
-    "interaction": "Avatar conversation",
+    "sendFailed": "Could not confirm your reply. Your draft is still here.",
+    "loadFailed": "Could not load the avatar chat.",
+    "stopFailed": "Could not confirm that the reply stopped.",
+    "markReadFailed": "Could not mark the reply as read.",
+    "interaction": "Avatar chat",
     "queued": "Queued",
     "working": "Working",
     "stop": "Stop",
-    "newResults": "New conversation results",
+    "newResults": "New chat results",
     "newResult": "New response",
     "markRead": "Mark read",
-    "turnFailed": "The reply did not complete. Check the conversation before retrying; earlier effects may already be saved.",
+    "turnFailed": "The reply did not complete. Some changes may have been saved. Check the chat before trying again.",
     "olderTurns": "Load older reply status",
-    "transcript": "Conversation history",
+    "transcript": "Chat history",
     "you": "You",
     "assistant": "Assistant",
     "emptyTranscript": "No messages loaded yet.",
@@ -1996,10 +2017,10 @@
     "send": "Send",
     "replySettings": "Reply model settings",
     "modelOverride": "Model override (optional)",
-    "savedModel": "Use conversation setting",
+    "savedModel": "Use chat setting",
     "providerOverride": "Provider override (optional)",
-    "savedProvider": "Use conversation setting",
-    "selectToReply": "Choose a conversation above to read context or reply.",
+    "savedProvider": "Use chat setting",
+    "selectToReply": "Choose a chat above to read it or reply.",
     "readResponses": "Read new responses aloud",
     "resumeSpeech": "Resume speech",
     "pauseSpeech": "Pause speech",
@@ -2012,8 +2033,8 @@
     "moveHint": "Drag to move, or focus and use arrow keys. Home resets position.",
     "repair": "Avatar attachment needs attention",
     "workspaceScope": "Attached to workspace",
-    "conversationScope": "Attached to conversation",
-    "replyTarget": "Reply to conversation",
+    "conversationScope": "Attached to chat",
+    "replyTarget": "Reply to chat",
     "options": "Avatar options",
     "expressions": "Expressions",
     "dynamic": "Dynamic",
@@ -2021,7 +2042,17 @@
     "reducedMotion": "Reduced motion is on; expressions remain static.",
     "resetPosition": "Reset position",
     "manage": "Manage avatar",
-    "detach": "Detach avatar"
+    "detach": "Detach avatar",
+    "avatarsLoadFailed": "Could not load avatars.",
+    "displayModeFailed": "Could not confirm the display change.",
+    "detachFailed": "Could not confirm whether the avatar was detached.",
+    "targetFailed": "Could not find the selected chat.",
+    "choicesFailed": "Could not load avatar settings.",
+    "chatsFailed": "Could not load chats.",
+    "workspaceFailed": "Could not load the workspace settings.",
+    "attachmentSaved": "Avatar attached. Could not refresh the list.",
+    "artworkRecovery": "Refresh and try attaching it again.",
+    "settingsRecovery": "Check the avatar settings before trying again."
   },
   "multiSelect_organizationLoadError": {
     "message": "Unable to load folders and tags for this account."
@@ -2138,7 +2169,7 @@
     "message": "Saved chats go to Trash. Selected tabs close on this device. Closing a Temporary tab discards its messages."
   },
   "notification_webClipAnalyzeNewChatRequired": {
-    "message": "Start a new chat to analyze this clip. Your current conversation and saved clip are kept."
+    "message": "Start a new chat to analyze this clip. Your current chat and saved clip are kept."
   },
   "characterSelect_charactersLoadFailed": {
     "message": "Characters could not be loaded. Check your connection, then retry."
@@ -2164,6 +2195,15 @@
   "contextMenu_export": {
     "message": "Export"
   },
+  "contextMenu_renameTitle": {
+    "message": "Rename chat"
+  },
+  "contextMenu_chatTitle": {
+    "message": "Chat title"
+  },
+  "contextMenu_renamePlaceholder": {
+    "message": "Enter chat title"
+  },
   "contextMenu_openMenu": {
     "message": "Chat actions: {{title}}"
   },
@@ -2181,6 +2221,12 @@
   },
   "composer_commandCount_other": {
     "message": "{{count}} commands"
+  },
+  "composer_loadingTabs": {
+    "message": "Loading browser tabs…"
+  },
+  "composer_tabsFailed": {
+    "message": "Could not load browser tabs. Try again."
   },
   "composer_mentionCount": {
     "message": "{{count}} matches"
@@ -2256,5 +2302,413 @@
   },
   "composer_imageProviderMissing": {
     "message": "Name the image provider: /generate-image:<provider> <prompt>."
+  },
+  "composer_imageTypeError": {
+    "message": "Please select an image file"
+  },
+  "composer_imageUploadError": {
+    "message": "This image could not be opened. Choose a valid image file."
+  },
+  "composer_imageUploaded": {
+    "message": "Image added: {{name}}"
+  },
+  "qaSearch_searchFailed": {
+    "message": "Could not search Knowledge."
+  },
+  "qaSearch_partialResults": {
+    "message": "Some search results may be missing."
+  },
+  "qaSearch_answerFailed": {
+    "message": "Couldn't generate an answer."
+  },
+  "fileSearch_searchFailed": {
+    "message": "Could not search files."
+  },
+  "characterSelect_searchPersonas": {
+    "message": "Search personas..."
+  },
+  "characterSelect_sortLabel": {
+    "message": "Sort characters"
+  },
+  "buddyManagement_defaultSaved": {
+    "message": "Workspace default saved. Could not confirm whether the avatar was attached."
+  },
+  "buddyManagement_saveFailed": {
+    "message": "Could not confirm the changes. Your selection is still here."
+  },
+  "buddyManagement_intro": {
+    "message": "Choose where to show the avatar. Changing the artwork doesn’t change who replies."
+  },
+  "buddyManagement_currentPersona": {
+    "message": "Chat character"
+  },
+  "buddyManagement_personaUnavailable": {
+    "message": "Character unavailable"
+  },
+  "buddyManagement_finishSelection": {
+    "message": "Apply or cancel your avatar changes before editing chat settings."
+  },
+  "buddyManagement_editConversation": {
+    "message": "Edit chat character and behavior"
+  },
+  "buddyManagement_artworkSavedRetry": {
+    "message": "Avatar saved to Your avatars."
+  },
+  "buddyManagement_scope": {
+    "message": "Use avatar in"
+  },
+  "buddyManagement_oneConversation": {
+    "message": "One chat"
+  },
+  "buddyManagement_location": {
+    "message": "Chat location"
+  },
+  "buddyManagement_conversation": {
+    "message": "Chat"
+  },
+  "buddyManagement_chooseConversation": {
+    "message": "Choose a chat"
+  },
+  "buddyManagement_moreConversations": {
+    "message": "Load more chats"
+  },
+  "buddyManagement_conversationPersona": {
+    "message": "This chat keeps its character. To change who replies or how they respond, open chat settings."
+  },
+  "buddyManagement_defaultPersona": {
+    "message": "Default character for new chats"
+  },
+  "buddyManagement_unavailablePersona": {
+    "message": "Saved character unavailable"
+  },
+  "buddyManagement_newOnly": {
+    "message": "Only new chats use this default. Existing chats and characters you choose stay the same. A new default can read memory but can’t update it. You can change this in workspace settings."
+  },
+  "buddyManagement_workspaceVoice": {
+    "message": "The avatar names each chat and can read replies aloud. To use the microphone, attach the avatar to one chat."
+  },
+  "buddyManagement_sendFailed": {
+    "message": "Could not confirm your reply. Your draft is still here."
+  },
+  "buddyManagement_loadFailed": {
+    "message": "Could not load the avatar chat."
+  },
+  "buddyManagement_stopFailed": {
+    "message": "Could not confirm that the reply stopped."
+  },
+  "buddyManagement_markReadFailed": {
+    "message": "Could not mark the reply as read."
+  },
+  "buddyManagement_interaction": {
+    "message": "Avatar chat"
+  },
+  "buddyManagement_newResults": {
+    "message": "New chat results"
+  },
+  "buddyManagement_turnFailed": {
+    "message": "The reply did not complete. Some changes may have been saved. Check the chat before trying again."
+  },
+  "buddyManagement_transcript": {
+    "message": "Chat history"
+  },
+  "buddyManagement_savedModel": {
+    "message": "Use chat setting"
+  },
+  "buddyManagement_savedProvider": {
+    "message": "Use chat setting"
+  },
+  "buddyManagement_selectToReply": {
+    "message": "Choose a chat above to read it or reply."
+  },
+  "buddyManagement_conversationScope": {
+    "message": "Attached to chat"
+  },
+  "buddyManagement_replyTarget": {
+    "message": "Reply to chat"
+  },
+  "buddyManagement_avatarsLoadFailed": {
+    "message": "Could not load avatars."
+  },
+  "buddyManagement_displayModeFailed": {
+    "message": "Could not confirm the display change."
+  },
+  "buddyManagement_detachFailed": {
+    "message": "Could not confirm whether the avatar was detached."
+  },
+  "buddyManagement_targetFailed": {
+    "message": "Could not find the selected chat."
+  },
+  "buddyManagement_choicesFailed": {
+    "message": "Could not load avatar settings."
+  },
+  "buddyManagement_chatsFailed": {
+    "message": "Could not load chats."
+  },
+  "buddyManagement_workspaceFailed": {
+    "message": "Could not load the workspace settings."
+  },
+  "buddyManagement_attachmentSaved": {
+    "message": "Avatar attached. Could not refresh the list."
+  },
+  "buddyManagement_artworkRecovery": {
+    "message": "Refresh and try attaching it again."
+  },
+  "buddyManagement_settingsRecovery": {
+    "message": "Check the avatar settings before trying again."
+  },
+  "chat_verificationFailed": {
+    "message": "We couldn’t verify the chat connection"
+  },
+  "chat_verificationHelp": {
+    "message": "Retry or open server settings."
+  },
+  "chat_verifying": {
+    "message": "Checking the chat connection…"
+  },
+  "chat_serverSettings": {
+    "message": "Server settings"
+  },
+  "composer_sendAfterReplyTitle": {
+    "message": "Sends your message after the current reply finishes."
+  },
+  "composer_sendAfterReplyAria": {
+    "message": "Send after this reply"
+  },
+  "composer_waitingForModel": {
+    "message": "Waiting for {{model}}…"
+  },
+  "composer_waitingForReply": {
+    "message": "Waiting for the reply…"
+  },
+  "buddyManagement_title": {
+    "message": "Avatar settings"
+  },
+  "buddyManagement_cancel": {
+    "message": "Cancel"
+  },
+  "buddyManagement_apply": {
+    "message": "Apply"
+  },
+  "buddyManagement_none": {
+    "message": "None"
+  },
+  "buddyManagement_retry": {
+    "message": "Retry"
+  },
+  "buddyManagement_loading": {
+    "message": "Loading available choices…"
+  },
+  "buddyManagement_searchBuddies": {
+    "message": "Find an avatar"
+  },
+  "buddyManagement_yourBuddies": {
+    "message": "Your avatars"
+  },
+  "buddyManagement_use": {
+    "message": "Use"
+  },
+  "buddyManagement_loadMoreBuddies": {
+    "message": "Load more avatars"
+  },
+  "buddyManagement_gallery": {
+    "message": "Choose a ready-made avatar"
+  },
+  "buddyManagement_importAvatarPack": {
+    "message": "Import an avatar pack"
+  },
+  "buddyManagement_chooseAvatarPack": {
+    "message": "Choose avatar pack"
+  },
+  "buddyManagement_importAvatarHelp": {
+    "message": "Choose a .tldw-persona-vpack file, review it, then select Apply."
+  },
+  "buddyManagement_reviewingArchive": {
+    "message": "Checking avatar pack…"
+  },
+  "buddyManagement_reviewFailed": {
+    "message": "Could not review the avatar pack."
+  },
+  "buddyManagement_importAvatarContents": {
+    "message": "{{assets}} artwork files · {{states}} states"
+  },
+  "buddyManagement_artworkCreator": {
+    "message": "Creator"
+  },
+  "buddyManagement_artworkLicense": {
+    "message": "Licence"
+  },
+  "buddyManagement_artworkSource": {
+    "message": "Source"
+  },
+  "buddyManagement_artworkNotices": {
+    "message": "Artwork notices"
+  },
+  "buddyManagement_clearAvatarPack": {
+    "message": "Remove pack selection"
+  },
+  "buddyManagement_attachment": {
+    "message": "Attach to"
+  },
+  "buddyManagement_workspace": {
+    "message": "Workspace"
+  },
+  "buddyManagement_global": {
+    "message": "Outside a workspace"
+  },
+  "buddyManagement_noConversations": {
+    "message": "Start a chat, then return here to attach your avatar. You can choose Workspace to attach it before starting a chat."
+  },
+  "buddyManagement_chooseWorkspace": {
+    "message": "Choose a workspace"
+  },
+  "buddyManagement_selected": {
+    "message": "Selected"
+  },
+  "buddyManagement_useBuddy": {
+    "message": "Use this avatar"
+  },
+  "buddyManagement_licenceInfo": {
+    "message": "Artwork licence"
+  },
+  "buddyManagement_entry": {
+    "message": "Avatar"
+  },
+  "buddyManagement_dictationFailed": {
+    "message": "Dictation unavailable. Check audio settings or type your reply."
+  },
+  "buddyManagement_changedTarget": {
+    "message": "Attachment changed. Refresh before replying."
+  },
+  "buddyManagement_queued": {
+    "message": "Queued"
+  },
+  "buddyManagement_working": {
+    "message": "Working"
+  },
+  "buddyManagement_stop": {
+    "message": "Stop"
+  },
+  "buddyManagement_newResult": {
+    "message": "New response"
+  },
+  "buddyManagement_markRead": {
+    "message": "Mark read"
+  },
+  "buddyManagement_olderTurns": {
+    "message": "Load older reply status"
+  },
+  "buddyManagement_you": {
+    "message": "You"
+  },
+  "buddyManagement_assistant": {
+    "message": "Assistant"
+  },
+  "buddyManagement_emptyTranscript": {
+    "message": "No messages loaded yet."
+  },
+  "buddyManagement_replyTo": {
+    "message": "Reply to"
+  },
+  "buddyManagement_stopDictation": {
+    "message": "Finish dictation"
+  },
+  "buddyManagement_dictate": {
+    "message": "Dictate a reply"
+  },
+  "buddyManagement_send": {
+    "message": "Send"
+  },
+  "buddyManagement_replySettings": {
+    "message": "Reply model settings"
+  },
+  "buddyManagement_modelOverride": {
+    "message": "Model override (optional)"
+  },
+  "buddyManagement_providerOverride": {
+    "message": "Provider override (optional)"
+  },
+  "buddyManagement_readResponses": {
+    "message": "Read new responses aloud"
+  },
+  "buddyManagement_resumeSpeech": {
+    "message": "Resume speech"
+  },
+  "buddyManagement_pauseSpeech": {
+    "message": "Pause speech"
+  },
+  "buddyManagement_skipSpeech": {
+    "message": "Skip"
+  },
+  "buddyManagement_speechQueued": {
+    "message": "queued"
+  },
+  "buddyManagement_targetUnavailable": {
+    "message": "Target unavailable"
+  },
+  "buddyManagement_open": {
+    "message": "Open"
+  },
+  "buddyManagement_newResponses": {
+    "message": "new responses"
+  },
+  "buddyManagement_move": {
+    "message": "Move avatar with arrow keys"
+  },
+  "buddyManagement_moveHint": {
+    "message": "Drag to move, or focus and use arrow keys. Home resets position."
+  },
+  "buddyManagement_repair": {
+    "message": "Avatar attachment needs attention"
+  },
+  "buddyManagement_workspaceScope": {
+    "message": "Attached to workspace"
+  },
+  "buddyManagement_options": {
+    "message": "Avatar options"
+  },
+  "buddyManagement_expressions": {
+    "message": "Expressions"
+  },
+  "buddyManagement_dynamic": {
+    "message": "Dynamic"
+  },
+  "buddyManagement_static": {
+    "message": "Static"
+  },
+  "buddyManagement_reducedMotion": {
+    "message": "Reduced motion is on; expressions remain static."
+  },
+  "buddyManagement_resetPosition": {
+    "message": "Reset position"
+  },
+  "buddyManagement_manage": {
+    "message": "Manage avatar"
+  },
+  "buddyManagement_detach": {
+    "message": "Detach avatar"
+  },
+  "firstRun_retryNow": {
+    "message": "Retry now"
+  },
+  "firstRun_openDiagnostics": {
+    "message": "Open diagnostics"
+  },
+  "firstRun_retryingAutomatically": {
+    "message": "Retrying automatically every few seconds…"
+  },
+  "modelParams_default": {
+    "message": "Default"
+  },
+  "modelParams_defaultWithValue": {
+    "message": "Default ({{value}})"
+  },
+  "modelParams_allModelsValue": {
+    "message": "{{value}} (all models)"
+  },
+  "modelParams_allModelsHint": {
+    "message": "Set for all models. Move the slider to change it for this model only."
+  },
+  "modelParams_resetToDefault": {
+    "message": "Reset {{label}} to default"
   }
 }

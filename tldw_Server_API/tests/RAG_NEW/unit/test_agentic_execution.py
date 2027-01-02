@@ -364,6 +364,21 @@ async def test_legacy_agentic_embedding_calls_still_use_vector_cache(
     assert len(agentic_execution._INTRA_DOC_VEC_CACHE) == 1
 
 
+@pytest.mark.asyncio
+async def test_text_too_long_for_the_embedding_model_falls_back_to_hash_vectors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.exceptions import EmbeddingInputError
+
+    def too_long(*_args, **_kwargs):
+        raise EmbeddingInputError("input_too_long", "Embedding inputs exceed the model token budget (512)")
+
+    doc, cfg = _configure_agentic_provider_embedding_test(monkeypatch, too_long)
+
+    text, _spans, _trace = await agentic_execution.tool_loop([doc], "same query", cfg)
+    assert text
+
+
 @pytest.mark.concurrent
 @pytest.mark.asyncio
 async def test_concurrent_explicit_agentic_embedding_calls_do_not_share_vectors(

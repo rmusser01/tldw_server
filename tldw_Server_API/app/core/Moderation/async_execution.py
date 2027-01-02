@@ -12,13 +12,19 @@ from collections.abc import Callable
 from typing import TypeVar
 
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
-from tldw_Server_API.app.core.Moderation.execution_models import ExecutionScope, FailureMetadata, execution_scope
+from tldw_Server_API.app.core.Moderation.execution_models import (
+    ExecutionScope,
+    FailureMetadata,
+    SlotLine,
+    execution_scope,
+)
 from tldw_Server_API.app.core.Moderation.execution_runner import _scope_is_owned
 
 T = TypeVar("T")
 _lock = threading.Lock()
 _active = 0
 _closed = False
+_line = SlotLine()
 _IN_MODERATION_OFFLOAD: contextvars.ContextVar[bool] = contextvars.ContextVar("moderation_in_offload", default=False)
 
 
@@ -45,8 +51,8 @@ async def run_moderation_async(call: Callable[[], T], *, metadata: FailureMetada
 
 
 def _after_fork() -> None:
-    global _lock, _active, _closed
-    _lock, _active, _closed = threading.Lock(), 0, False
+    global _lock, _active, _closed, _line
+    _lock, _active, _closed, _line = threading.Lock(), 0, False, SlotLine()
 
 
 if hasattr(os, "register_at_fork"):
@@ -75,16 +81,26 @@ def prepare_moderation_execution() -> bool:
 async def _run_moderation_offload(call: Callable[[], T], *, scope: ExecutionScope) -> T:
     """Copy context into one admitted thread; cancellation signals its scope."""
     global _active
-    if scope.cancelled.is_set():
-        raise asyncio.CancelledError
-    if time.monotonic() >= scope.deadline:
-        raise ModerationExecutionError("deadline_exceeded")
-    with _lock:
-        if _closed:
-            raise ModerationExecutionError("worker_unavailable")
-        if _active >= 4:
-            raise ModerationExecutionError("capacity_exhausted")
-        _active += 1
+    ticket = object()
+    try:
+        while True:
+            now = time.monotonic()
+            if scope.cancelled.is_set():
+                raise asyncio.CancelledError
+            if now >= scope.deadline:
+                raise ModerationExecutionError("deadline_exceeded")
+            with _lock:
+                if _closed:
+                    raise ModerationExecutionError("worker_unavailable")
+                if _line.turn(ticket, scope.slot_deadline, now=now) and _active < 4:
+                    _active += 1
+                    break
+            if now >= scope.slot_deadline:
+                raise ModerationExecutionError("capacity_exhausted")
+            await asyncio.sleep(0.02)
+    finally:
+        with _lock:
+            _line.leave(ticket)
     loop = asyncio.get_running_loop()
     future: asyncio.Future[T] = loop.create_future()
     context = contextvars.copy_context()

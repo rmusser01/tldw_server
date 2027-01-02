@@ -189,6 +189,7 @@ describe("MermaidPreviewDialog", () => {
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(source)
     })
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Copied"))
     expect(writeText).not.toHaveBeenCalledWith(generatedSvg)
   })
 
@@ -216,6 +217,14 @@ describe("MermaidPreviewDialog", () => {
       await Promise.resolve()
     })
     expect(copyButton.querySelector(".text-success")).not.toBeInTheDocument()
+    const status = await screen.findByRole("status")
+    expect(status).toHaveTextContent("Couldn't copy")
+    expect(status).toHaveTextContent("Ctrl+C")
+    const manual = screen.getByRole("textbox", { name: "Mermaid source" }) as HTMLTextAreaElement
+    expect(manual).toHaveAttribute("readonly")
+    expect(manual).toHaveValue(source)
+    manual.focus()
+    expect([manual.selectionStart, manual.selectionEnd]).toEqual([0, source.length])
   })
 
   it("does not show copied state when clipboard write fails", async () => {
@@ -239,6 +248,31 @@ describe("MermaidPreviewDialog", () => {
       expect(writeText).toHaveBeenCalledWith(source)
     })
     expect(copyButton.querySelector(".text-success")).not.toBeInTheDocument()
+    const status = await screen.findByRole("status")
+    expect(status).toHaveTextContent("Couldn't copy")
+    expect(status).toHaveTextContent("Ctrl+C")
+    const manual = screen.getByRole("textbox", { name: "Mermaid source" }) as HTMLTextAreaElement
+    expect(manual).toHaveAttribute("readonly")
+    expect(manual).toHaveValue(source)
+    manual.focus()
+    expect([manual.selectionStart, manual.selectionEnd]).toEqual([0, source.length])
+  })
+
+  it("ignores a delayed copy after closing and reopening the preview", async () => {
+    let complete!: () => void
+    const pending = new Promise<void>(resolve => { complete = resolve })
+    writeText.mockReturnValueOnce(pending)
+    const view = (open: boolean) => (
+      <MermaidPreviewDialog generatedSvg={generatedSvg} onClose={vi.fn()} open={open} source={source} />
+    )
+    const { rerender } = render(view(true))
+    fireEvent.click(screen.getByRole("button", { name: "Copy Mermaid source" }))
+    expect(screen.getByRole("status")).toBeEmptyDOMElement()
+    rerender(view(false))
+    rerender(view(true))
+    await act(async () => { complete(); await pending })
+    expect(screen.getByRole("status")).toBeEmptyDOMElement()
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument()
   })
 
   it("downloads the generated SVG", () => {

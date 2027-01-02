@@ -3,6 +3,7 @@
 import json
 import re
 import struct
+import time
 from dataclasses import replace
 
 import pytest
@@ -358,6 +359,20 @@ def test_requester_defaults_are_fixed():
 def test_unsafe_bounds_are_rejected(value):
     with pytest.raises(ValueError):
         ExecutionBounds(timeout_s=value)
+
+
+def test_operation_limit_adds_ten_seconds_of_waiting_to_the_matching_limit():
+    started = time.monotonic()
+    with execution_scope() as scope:
+        assert 12 <= scope.deadline - started < 13
+        assert scope.match_left_s == 2
+        assert scope.slot_deadline == scope.deadline - 2
+
+
+@pytest.mark.parametrize("value", [True, 0, -1, float("nan"), float("inf"), 12.1])
+def test_unsafe_operation_limits_are_rejected(value):
+    with pytest.raises(ValueError), execution_scope(timeout_s=value):
+        pass
 
 
 def test_raw_pattern_flags_round_trip(monkeypatch):

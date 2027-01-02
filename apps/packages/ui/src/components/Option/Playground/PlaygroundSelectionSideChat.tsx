@@ -1,4 +1,8 @@
 import React from "react"
+import { useChatTurnSizes } from "@/hooks/useChatTurnSizes"
+import { ChatTranscriptLog, ChatTranscriptTurn } from "@/components/Common/ChatTranscriptLog"
+import { MarkdownPreview } from "@/components/Common/MarkdownPreview"
+import { useChatCopy } from "@/hooks/useChatCopy"
 import { useTranslation } from "react-i18next"
 import {
   Check,
@@ -13,6 +17,9 @@ import {
 import { TldwChatService, type TldwChatOptions } from "@/services/tldw/TldwChat"
 import type { ChatMessage } from "@/services/tldw/TldwApiClient"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { isExplicitRequestCancellation } from "@/services/request-events"
+import { describeChatRequestError } from "@/utils/server-error-message"
+import { observeReplyModel } from "@/utils/chat-model-label"
 import { normalizeChatModelId } from "@/utils/chat-model-availability"
 import {
   parseProviderQualifiedModelSelection,
@@ -24,6 +31,8 @@ interface SideChatTurn {
   id: string
   role: "user" | "assistant"
   content: string
+  timestamp: number
+  model?: string
   error?: string | null
 }
 
@@ -45,6 +54,7 @@ export const PlaygroundSelectionSideChat: React.FC<
   PlaygroundSelectionSideChatProps
 > = ({ seed, selectedModel, chatService, onSaveTurnToNote, onDiscard }) => {
   const { t } = useTranslation(["playground", "common"])
+  const sizes = useChatTurnSizes()
   const ownedServiceRef = React.useRef<TldwChatService | null>(null)
   const service = React.useMemo(() => {
     if (chatService) return chatService
@@ -57,7 +67,7 @@ export const PlaygroundSelectionSideChat: React.FC<
   const [turns, setTurns] = React.useState<SideChatTurn[]>([])
   const [draft, setDraft] = React.useState("")
   const [isStreaming, setIsStreaming] = React.useState(false)
-  const [copiedTurnId, setCopiedTurnId] = React.useState<string | null>(null)
+  const { copiedId, handleCopy } = useChatCopy()
   const generationRef = React.useRef(0)
   const seedKey = seed
     ? `${seed.messageId ?? ""}::${seed.excerpt}`
@@ -78,6 +88,7 @@ export const PlaygroundSelectionSideChat: React.FC<
       generationRef.current += 1
       service.cancelStream()
       setTurns([])
+      setDraft("")
       setIsStreaming(false)
       onDiscard()
     })
@@ -96,42 +107,28 @@ export const PlaygroundSelectionSideChat: React.FC<
       const trimmed = questionText.trim()
       if (!trimmed || !seed || isStreaming) return
       const modelId = String(selectedModel || "").trim()
-      if (!modelId) {
-        setTurns([
-          ...baseTurns,
-          {
-            id: `u-${Date.now()}`,
-            role: "user",
-            content: trimmed
-          },
-          {
-            id: `a-${Date.now() + 1}`,
-            role: "assistant",
-            content: "",
-            error: t(
-              "playground:sideChat.noModelError",
-              "Select a model in the main chat before asking a side-chat question."
-            )
-          }
-        ])
-        return
-      }
+      const timestamp = Date.now()
+      const assistantTurnId = `a-${timestamp}`
+      const nextTurns: SideChatTurn[] = [
+        ...baseTurns,
+        { id: `u-${timestamp}`, role: "user", content: trimmed, timestamp },
+        {
+          id: assistantTurnId,
+          role: "assistant",
+          content: "",
+          timestamp,
+          model: modelId || undefined,
+          error: modelId ? null : t(
+            "playground:sideChat.noModelError",
+            "Select a model in the main chat before asking a side-chat question."
+          )
+        }
+      ]
+      setTurns(nextTurns)
+      if (!modelId) return
 
       const generation = ++generationRef.current
       const isCurrent = () => generationRef.current === generation
-
-      const userTurn: SideChatTurn = {
-        id: `u-${Date.now()}`,
-        role: "user",
-        content: trimmed
-      }
-      const assistantTurnId = `a-${Date.now() + 1}`
-      const nextTurns: SideChatTurn[] = [
-        ...baseTurns,
-        userTurn,
-        { id: assistantTurnId, role: "assistant", content: "" }
-      ]
-      setTurns(nextTurns)
       setIsStreaming(true)
 
       try {
@@ -168,7 +165,13 @@ export const PlaygroundSelectionSideChat: React.FC<
         ]
 
         const chunks: string[] = []
-        for await (const chunk of service.streamMessage(chatHistory, options)) {
+        const onChunk = observeReplyModel(model => {
+          if (!isCurrent()) return
+          setTurns(prev => prev.map(turn =>
+            turn.id === assistantTurnId ? { ...turn, model } : turn
+          ))
+        })
+        for await (const chunk of service.streamMessage(chatHistory, options, onChunk)) {
           if (!isCurrent()) return
           chunks.push(chunk)
           const accumulated = chunks.join("")
@@ -181,17 +184,8 @@ export const PlaygroundSelectionSideChat: React.FC<
           )
         }
       } catch (error) {
-        if (!isCurrent()) return
-        if (error instanceof Error && error.name === "AbortError") {
-          return
-        }
-        const message =
-          error instanceof Error
-            ? error.message
-            : t(
-                "playground:sideChat.streamError",
-                "Could not complete side-chat request."
-              )
+        if (!isCurrent() || isExplicitRequestCancellation(error)) return
+        const message = describeChatRequestError(error, t)
         setTurns((prev) =>
           prev.map((turn) =>
             turn.id === assistantTurnId ? { ...turn, error: message } : turn
@@ -230,18 +224,6 @@ export const PlaygroundSelectionSideChat: React.FC<
     const lastQuestion = turns[actualIndex].content
     const priorTurns = turns.slice(0, actualIndex)
     void sendQuestion(lastQuestion, priorTurns)
-  }
-
-  const handleCopyTurn = async (turn: SideChatTurn) => {
-    try {
-      await navigator.clipboard?.writeText(turn.content)
-      setCopiedTurnId(turn.id)
-      setTimeout(() => {
-        setCopiedTurnId((current) => (current === turn.id ? null : current))
-      }, 1500)
-    } catch {
-      // Ignore clipboard failures.
-    }
   }
 
   if (!seed) {
@@ -290,7 +272,7 @@ export const PlaygroundSelectionSideChat: React.FC<
               handleStop()
               onDiscard()
             }}
-            className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded px-2 font-medium text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg px-2 font-medium text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             <Trash2 className="size-3" aria-hidden="true" />
             <span>{t("common:discard", "Discard")}</span>
@@ -301,7 +283,11 @@ export const PlaygroundSelectionSideChat: React.FC<
         </blockquote>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
+      <ChatTranscriptLog
+        messages={turns}
+        label={t("playground:sideChat.emptyTitle", "Selection Side-Chat")}
+        isStreaming={isStreaming}
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
         {turns.length === 0 ? (
           <div className="space-y-2 text-text-muted">
             <p>
@@ -325,7 +311,7 @@ export const PlaygroundSelectionSideChat: React.FC<
                   key={suggestion}
                   type="button"
                   onClick={() => void sendQuestion(suggestion, turns)}
-                  className="max-w-full break-words rounded-full border border-border bg-surface px-2.5 py-1 text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="max-w-full break-words rounded-lg border border-border bg-surface px-2.5 py-1 text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   {suggestion}
                 </button>
@@ -336,8 +322,11 @@ export const PlaygroundSelectionSideChat: React.FC<
           turns.map((turn, index) => {
             const isLast = index === turns.length - 1
             return (
-              <div
+              <ChatTranscriptTurn
                 key={turn.id}
+                message={turn}
+                position={index + 1}
+                total={turns.length}
                 data-testid={`sidechat-turn-${turn.role}`}
                 className={`rounded-lg border px-3 py-2 ${
                   turn.role === "user"
@@ -345,7 +334,7 @@ export const PlaygroundSelectionSideChat: React.FC<
                     : "border-border bg-surface text-text"
                 }`}
               >
-                <div className="mb-1 flex items-center justify-between gap-2 font-medium text-text-muted">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2 font-medium text-text-muted">
                   <span>
                     {turn.role === "user"
                       ? t("common:you", "You")
@@ -356,10 +345,10 @@ export const PlaygroundSelectionSideChat: React.FC<
                       <button
                         type="button"
                         aria-label={t("common:copy", "Copy")}
-                        onClick={() => void handleCopyTurn(turn)}
-                        className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        onClick={() => void handleCopy(turn.id, turn.content)}
+                        className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
-                        {copiedTurnId === turn.id ? (
+                        {copiedId === turn.id ? (
                           <Check className="size-3" aria-hidden="true" />
                         ) : (
                           <Copy className="size-3" aria-hidden="true" />
@@ -386,7 +375,7 @@ export const PlaygroundSelectionSideChat: React.FC<
                               surroundingText: seed.excerpt
                             })
                           }
-                          className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                          className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                         >
                           <StickyNote className="size-3" aria-hidden="true" />
                         </button>
@@ -396,7 +385,7 @@ export const PlaygroundSelectionSideChat: React.FC<
                           type="button"
                           aria-label={t("common:retry", "Retry")}
                           onClick={handleRetryLast}
-                          className="inline-flex h-6 w-6 items-center justify-center rounded hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                          className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                         >
                           <RotateCcw className="size-3" aria-hidden="true" />
                         </button>
@@ -404,23 +393,30 @@ export const PlaygroundSelectionSideChat: React.FC<
                     </div>
                   )}
                 </div>
-                {turn.error ? (
+                {turn.role === "assistant" && turn.content ? (
+                  <MarkdownPreview
+                    content={turn.content}
+                    variant="compact"
+                    nestHeadings
+                    allowExternalImages={false}
+                    size="base"
+                    className={`${sizes.assistant} [overflow-wrap:anywhere]`}
+                  />
+                ) : (turn.content || (isStreaming && isLast && !turn.error)) && (
+                  <p className={`${sizes[turn.role]} whitespace-pre-wrap break-words leading-relaxed`}>
+                    {turn.content || t("common:loading.title", "Loading…")}
+                  </p>
+                )}
+                {turn.error && (
                   <p role="alert" className="break-words text-danger">
                     {turn.error}
                   </p>
-                ) : (
-                  <p className="whitespace-pre-wrap break-words leading-relaxed">
-                    {turn.content ||
-                      (isStreaming && isLast
-                        ? t("common:loading.title", "Loading…")
-                        : "")}
-                  </p>
                 )}
-              </div>
+              </ChatTranscriptTurn>
             )
           })
         )}
-      </div>
+      </ChatTranscriptLog>
 
       <form
         onSubmit={handleSubmit}
@@ -446,7 +442,7 @@ export const PlaygroundSelectionSideChat: React.FC<
               "playground:sideChat.inputPlaceholder",
               "Ask about this selection…"
             )}
-            className="min-h-[44px] min-w-0 flex-1 resize-none rounded-md border border-border bg-surface2/50 px-2.5 py-2 text-caption text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="min-h-[44px] min-w-0 flex-1 resize-none rounded-lg border border-border bg-surface2/50 px-2.5 py-2 text-caption text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           />
           {isStreaming ? (
             <button
@@ -454,7 +450,7 @@ export const PlaygroundSelectionSideChat: React.FC<
               data-testid="sidechat-stop-button"
               onClick={handleStop}
               aria-label={t("common:stop", "Stop")}
-              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border bg-surface2 text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-border bg-surface2 text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               <Square className="size-3.5" aria-hidden="true" />
             </button>
@@ -464,7 +460,7 @@ export const PlaygroundSelectionSideChat: React.FC<
               data-testid="sidechat-send-button"
               disabled={!draft.trim()}
               aria-label={t("common:send", "Send")}
-              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primaryStrong disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg bg-primary text-primary-foreground hover:bg-primaryStrong disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               <Send className="size-3.5" aria-hidden="true" />
             </button>

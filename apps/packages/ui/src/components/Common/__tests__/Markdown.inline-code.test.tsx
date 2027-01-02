@@ -14,6 +14,8 @@ import { render } from "@testing-library/react"
 import postcss, { type Root, type Rule } from "postcss"
 import tailwindcss from "tailwindcss"
 import { describe, expect, it, vi } from "vitest"
+import { MARKDOWN_BASE_CLASSES } from "../Playground/turn-presentation"
+import { buildChatTextClass } from "@/utils/chat-style"
 import Markdown from "../Markdown"
 
 vi.mock("react-i18next", () => ({
@@ -36,7 +38,7 @@ const clients = ["tldw-frontend", "extension"] as const
 
 /** Wrapper classes the chat message bubble passes to Markdown. */
 const CHAT_MARKDOWN_CLASSES =
-  "prose break-words text-message dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark max-w-none"
+  MARKDOWN_BASE_CLASSES + " " + buildChatTextClass("default", "default", "md")
 
 const reply =
   "Parse section numbering (`1.`, `1.1`, `(a)`) and prepend the breadcrumb."
@@ -109,6 +111,14 @@ describe.each(clients)("Markdown inline code in %s", (client) => {
       }
     }
   )
+
+  it("uses the shared message size before a theme loads", async () => {
+    const { view, code } = renderInlineCode(CHAT_MARKDOWN_CLASSES)
+    const root = await compile(client, view.container.innerHTML)
+    const bubble = code.closest(".text-message")
+    if (!bubble) throw new Error("Missing theme-aware Chat message wrapper")
+    expect(declarationsFor(root, bubble, "font-size").at(-1)).toBe("var(--font-size-message, 16px)")
+  })
 
   it("styles inline code as a monospace pill, not bold text", async () => {
     const { view, code } = renderInlineCode(CHAT_MARKDOWN_CLASSES)

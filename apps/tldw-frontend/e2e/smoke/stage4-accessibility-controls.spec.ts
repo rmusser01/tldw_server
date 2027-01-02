@@ -15,23 +15,43 @@ test.describe("Stage 4 accessibility controls", () => {
     })
     await waitForAppShell(page, LOAD_TIMEOUT)
 
+    const composer = page.getByTestId("chat-input")
+    await expect(composer).toBeVisible({ timeout: LOAD_TIMEOUT })
+    await composer.fill("Keep this draft while searching.")
+
     const trigger = page.getByRole("button", {
-      name: "Search - Open command palette"
+      name: "Search commands - Open command palette"
     })
     await expect(trigger).toBeVisible({ timeout: LOAD_TIMEOUT })
-    await expect(trigger).toHaveAttribute("title", "Search")
+    await expect(trigger).toHaveAttribute("title", "Search commands")
 
     await trigger.click()
 
-    const palette = page.getByRole("dialog", { name: /command palette/i })
+    const palette = page.getByRole("dialog", { name: "Search commands" })
     await expect(palette).toBeVisible({ timeout: LOAD_TIMEOUT })
 
-    const searchInput = page.getByRole("textbox", { name: "Search commands" })
+    const searchInput = page.getByRole("combobox", { name: "Search commands" })
+    await expect(searchInput).toBeFocused()
+    const first = await palette.getByRole("option").first().getAttribute("id")
+    expect(first).toBeTruthy()
+    await searchInput.press("Shift+ArrowDown")
+    await searchInput.press("Control+Enter")
+    await expect(searchInput).toHaveAttribute("aria-activedescendant", first ?? "")
+    await searchInput.dispatchEvent("compositionstart")
+    await searchInput.press("Escape")
+    await expect(searchInput).toBeFocused()
+    await searchInput.dispatchEvent("compositionend")
+    await searchInput.press("ArrowDown")
+    await expect(searchInput).not.toHaveAttribute("aria-activedescendant", first ?? "")
+    const selected = palette.getByRole("option", { selected: true })
+    await expect(selected).toBeVisible()
+    await expect(searchInput).toHaveAttribute("aria-activedescendant", await selected.getAttribute("id") ?? "")
     await expect(searchInput).toBeFocused()
 
     await page.keyboard.press("Escape")
     await expect(palette).toHaveCount(0)
     await expect(trigger).toBeFocused()
+    await expect(composer).toHaveValue("Keep this draft while searching.")
   })
 
   test("document workspace pane toggles expose explicit accessible labels", async ({

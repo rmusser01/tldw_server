@@ -1,5 +1,6 @@
 import React from 'react'
-import { Button, Input, Select, Spin, Typography } from 'antd'
+import { MetaText } from '@/components/Common/MetaText'
+import { Button, Input, Select, Spin } from 'antd'
 import { useTranslation } from 'react-i18next'
 import type { MoodboardSummary } from './notes-manager-types'
 
@@ -116,15 +117,15 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
       data-testid="notes-moodboard-controls"
     >
       <div className="flex items-center justify-between">
-        <Typography.Text className="text-label uppercase font-semibold text-text-muted">
+        <span className="text-label uppercase font-semibold text-text-muted">
           {t('option:notesSearch.moodboardLabel', {
             defaultValue: 'Collection'
           })}
-        </Typography.Text>
+        </span>
         {isMoodboardsFetching && <Spin size="small" />}
       </div>
       {moodboardListError && (
-        <div className="rounded-md border border-error/30 bg-error/5 p-2 text-sm text-text" role="alert" data-testid="notes-collection-list-error">
+        <div className="rounded-md border border-danger/30 bg-danger/5 p-2 text-sm text-text" role="alert" data-testid="notes-collection-list-error">
           <p>{moodboardListError}</p>
           <Button
             size="small"
@@ -240,14 +241,13 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
             ) : null}
           </div>
           {addDisabledReason != null && (
-            <Typography.Text
+            <MetaText
               id={addReasonId}
-              type="secondary"
-              className="block text-caption text-text-muted"
+              className="block"
               data-testid="notes-moodboard-add-open-note-reason"
             >
               {addDisabledReason}
-            </Typography.Text>
+            </MetaText>
           )}
           {updateMoodboardRules ? (
             <div>
@@ -335,9 +335,9 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
         </div>
       )}
       {selectedMoodboard?.description ? (
-        <Typography.Text type="secondary" className="block text-caption text-text-muted">
+        <MetaText className="block">
           {String(selectedMoodboard.description)}
-        </Typography.Text>
+        </MetaText>
       ) : null}
     </div>
   )

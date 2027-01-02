@@ -171,7 +171,7 @@ export const RadialCommandV5: React.FC<RadialCommandV5Props> = ({
       {onPaletteTrigger && (
         <button
           type="button"
-          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary/10 text-primary border border-primary/40 font-mono text-caption hover:bg-primary/15 flex-shrink-0"
+          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-primary/10 text-primary border border-primary/40 font-mono text-caption hover:bg-primary/15 flex-shrink-0"
           onClick={onPaletteTrigger}
           aria-label="Open command palette"
         >
@@ -278,7 +278,7 @@ export const RadialCommandV5: React.FC<RadialCommandV5Props> = ({
                   onKeyDown={handleKeyDown}
                   placeholder={placeholder}
                   rows={2}
-                  className="min-h-[52px] flex-1 resize-none border-0 bg-transparent py-1.5 font-sans text-[13px] leading-relaxed text-text outline-none placeholder:text-text-muted"
+                  className="min-h-[52px] flex-1 resize-none border-0 bg-transparent py-1.5 font-sans text-control leading-relaxed text-text outline-none placeholder:text-text-muted"
                   aria-label="Message"
                 />
               </div>
@@ -356,9 +356,7 @@ export const RadialCommandV5: React.FC<RadialCommandV5Props> = ({
               onKeyDown={handleKeyDown}
               placeholder={placeholder}
               rows={1}
-              className={`flex-1 bg-transparent text-text border-0 outline-none resize-none font-sans leading-relaxed py-1.5 ${
-                compact ? "text-[13px]" : "text-sm"
-              } min-h-[22px]`}
+              className="flex-1 bg-transparent text-text border-0 outline-none resize-none font-sans leading-relaxed py-1.5 text-sm min-h-[22px]"
               aria-label="Message"
             />
           </>

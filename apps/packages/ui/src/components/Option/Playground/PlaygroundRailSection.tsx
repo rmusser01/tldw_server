@@ -26,21 +26,21 @@ export const PlaygroundRailSection = ({
       <h2 className={cockpitRailStyles.heading} aria-label={title}>
         <button
           type="button"
-          className="flex min-h-11 w-full items-center justify-between gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg py-1 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           aria-label={toggleLabel}
           aria-expanded={open}
           aria-controls={panelId}
           onClick={() => setOpen((value) => !value)}
         >
-          <span>{title}</span>
+          <span className="min-w-0 break-words">{title}</span>
           {open ? (
             <ChevronDown
-              className="h-3.5 w-3.5 text-text-muted"
+              className="size-3.5 shrink-0 text-text-muted"
               aria-hidden="true"
             />
           ) : (
             <ChevronRight
-              className="h-3.5 w-3.5 text-text-muted"
+              className="size-3.5 shrink-0 text-text-muted"
               aria-hidden="true"
             />
           )}

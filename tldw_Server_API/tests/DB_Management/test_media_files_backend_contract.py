@@ -11,7 +11,7 @@ from starlette.requests import Request
 
 from tldw_Server_API.app.api.v1.endpoints.media import item as item_endpoint
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError, DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_files_repository import (
     MediaFilesRepository,
@@ -227,6 +227,17 @@ async def test_two_publishers_retire_only_older_originals(media_db, tmp_path):
     assert present == {current["storage_path"], paths["thumbnail"]}  # nosec B101
     body = (await store.retrieve(current["storage_path"])).read()
     assert (len(body), sha256(body).hexdigest()) == (current["file_size"], current["checksum"])  # nosec B101
+
+
+def test_only_the_file_of_the_saved_text_replaces_the_original(media_db):
+    right, wrong = sha256(b"right").hexdigest(), sha256(b"wrong").hexdigest()
+    media_id, _, _ = media_db.add_media_with_keywords(
+        title="Report", content="Right text.", media_type="document", url="report.txt", keywords=[], source_hash=right,
+    )
+    media_db.insert_media_file(media_id, "original", "right.txt", checksum=right, replace_original=True)
+    with pytest.raises(ConflictError, match="newer upload"):
+        media_db.insert_media_file(media_id, "original", "wrong.txt", checksum=wrong, replace_original=True)
+    assert [row["storage_path"] for row in media_db.get_media_files(media_id, include_deleted=True)] == ["right.txt"]
 
 
 def test_original_quota_counts_only_active_owned_bytes(media_db):

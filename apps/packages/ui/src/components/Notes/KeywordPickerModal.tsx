@@ -1,6 +1,7 @@
 import React from 'react'
+import { MetaText } from '@/components/Common/MetaText'
 import type { TFunction } from 'i18next'
-import { Button, Checkbox, Input, Modal, Typography } from 'antd'
+import { Button, Checkbox, Input, Modal } from 'antd'
 
 type KeywordPickerModalProps = {
   open: boolean
@@ -120,17 +121,17 @@ const KeywordPickerModal: React.FC<KeywordPickerModalProps> = ({
         onChange={(e) => onQueryChange(e.target.value)}
       />
       <div className="space-y-1">
-        <Typography.Text type="secondary" className="text-xs text-text-muted">
+        <MetaText>
           {t('option:notesSearch.keywordPickerSortLabel', {
             defaultValue: 'Sort tags'
           })}
-        </Typography.Text>
+        </MetaText>
         <select
           value={sortMode}
           onChange={(event) =>
             onSortModeChange(event.target.value as 'frequency_desc' | 'alpha_asc' | 'alpha_desc')
           }
-          className="w-full rounded-md border border-border bg-surface px-2 py-1.5 text-sm text-text"
+          className="w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-sm text-text"
           data-testid="notes-keyword-picker-sort-select"
           aria-label={t('option:notesSearch.keywordPickerSortAriaLabel', {
             defaultValue: 'Sort tags'
@@ -154,12 +155,12 @@ const KeywordPickerModal: React.FC<KeywordPickerModalProps> = ({
         </select>
       </div>
       <div className="flex items-center justify-between gap-2">
-        <Typography.Text type="secondary" className="text-xs text-text-muted">
+        <MetaText>
           {t('option:notesSearch.keywordPickerCount', {
             defaultValue: '{{count}} tags',
             count: availableKeywords.length
           })}
-        </Typography.Text>
+        </MetaText>
         <div className="flex items-center gap-2">
           <Button
             size="small"
@@ -198,11 +199,11 @@ const KeywordPickerModal: React.FC<KeywordPickerModalProps> = ({
           className="rounded-lg border border-border bg-surface px-2 py-2"
           data-testid="notes-keyword-picker-recent-section"
         >
-          <Typography.Text type="secondary" className="block text-caption text-text-muted">
+          <MetaText className="block">
             {t('option:notesSearch.keywordPickerRecentHeading', {
               defaultValue: 'Recently used'
             })}
-          </Typography.Text>
+          </MetaText>
           <div className="mt-1 flex flex-wrap gap-1.5">
             {recentKeywordPickerOptions.map((keyword) => {
               const selected = keywordPickerSelection.includes(keyword)
@@ -223,14 +224,11 @@ const KeywordPickerModal: React.FC<KeywordPickerModalProps> = ({
       )}
       <div className="max-h-64 overflow-auto rounded-lg border border-border bg-surface2 p-3">
         {filteredKeywordPickerOptions.length === 0 ? (
-          <Typography.Text
-            type="secondary"
-            className="block text-xs text-text-muted text-center"
-          >
+          <MetaText className="block text-center">
             {t('option:notesSearch.keywordPickerEmpty', {
               defaultValue: 'No tags found'
             })}
-          </Typography.Text>
+          </MetaText>
         ) : (
           <Checkbox.Group
             value={keywordPickerSelection}

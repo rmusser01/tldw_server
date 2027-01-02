@@ -105,3 +105,25 @@ it.each([false, true])("copy without opening keeps the selected view and answer 
   })
   expect(setHistoryId).not.toHaveBeenCalled()
 })
+
+it.each([
+  ["rejected", "raw_exception_123", "Could not create a branch", "Reopen this chat and try again."],
+  ["blocked", "request_config_scope_changed", "Could not create a branch", "The active server or account changed. Reopen the page and try again."],
+  ["blocked", "native_comparison_fork_unsupported", "Could not create a branch", "This server does not support branching from compared answers."],
+  ["partial", "response_lost", "Could not confirm the new branch", "Check History before creating another branch."],
+  ["unknown", "internal_error", "Could not confirm the new branch", "Check History before creating another branch."]
+] as const)("keeps %s branch details out of notices (%s)", async (state, code, message, description) => {
+  const controller = renderHook(() => useHistorySelection())
+  await act(async () => {
+    await controller.result.current.loadConversation({ historyId: "history-1" })
+  })
+  const notification = { error: vi.fn() }
+  const result = await createSelectedForkAction(
+    controller.result.current,
+    async ({ operation_id, owner_key }) => ({ operation_id, owner_key, state, code }),
+    "history-1",
+    notification
+  )("a1")
+  expect(result).toMatchObject({ state, code })
+  expect(notification.error).toHaveBeenCalledExactlyOnceWith({ message, description })
+})

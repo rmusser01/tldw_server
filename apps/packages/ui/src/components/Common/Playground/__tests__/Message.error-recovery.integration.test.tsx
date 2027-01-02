@@ -99,12 +99,16 @@ vi.mock("@/components/Sidepanel/Chat/ToolCallBlock", () => ({
 }))
 
 vi.mock("../MessageActionsBar", () => ({
-  MessageActionsBar: ({ onDelete, onReply, canReply }: {
+  MessageActionsBar: ({ onDelete, onReply, canReply, onCopy, onToggleTts }: {
+    onCopy: () => void
+    onToggleTts: () => void
     onDelete?: () => void
     onReply: () => void
     canReply: boolean
   }) => (
     <div data-testid="message-actions">
+      <button onClick={onCopy}>Copy turn</button>
+      <button onClick={onToggleTts}>Read turn</button>
       {onDelete && <button onClick={onDelete}>Delete message</button>}
       {canReply && <button onClick={onReply}>Reply to message</button>}
     </div>
@@ -343,6 +347,10 @@ describe("PlaygroundMessage transcript outline (N23)", () => {
     render(<PlaygroundMessage {...baseProps} dynamicUISurface="web-chat" isBot={false} role="user" />)
 
     expect(screen.getByRole("heading", { name: "You", level: 2 })).toBeInTheDocument()
+    const question = screen.getByRole("article", { name: "User message 1 of 1" })
+    expect(question).toHaveAttribute("tabindex", "-1")
+    question.focus()
+    expect(question).toHaveFocus()
   })
 
   it("nests headings in user bubbles when rendering user Markdown", async () => {
@@ -473,6 +481,57 @@ describe("PlaygroundMessage error recovery integration", () => {
     </ChatReplyAnnouncerProvider>
   )
 
+  it.each(["isStreaming", "isProcessing"] as const)("does not replay an existing reply when %s ends before a new turn", flag => {
+    const show = (busy: boolean, message = "Previous reply") => (
+      <ChatReplyAnnouncerProvider>
+        <PlaygroundMessage {...baseProps} messageId="existing" message={message} {...{ [flag]: busy }} />
+      </ChatReplyAnnouncerProvider>
+    )
+    const view = render(show(false))
+    const announcer = screen.getByTestId("chat-reply-announcer")
+    view.rerender(show(true))
+    view.rerender(show(false))
+    expect(announcer).toBeEmptyDOMElement()
+
+    view.rerender(show(true))
+    view.rerender(show(false, "Previous reply, continued"))
+    expect(announcer).toHaveTextContent("Response complete")
+  })
+
+  it("distinguishes unchanged image history from a newly generated image", () => {
+    const show = (busy: boolean, image: string) => (
+      <PlaygroundMessage {...baseProps} message="" images={[image]} isStreaming={busy} />
+    )
+    const view = render(show(false, "first.png"))
+    view.rerender(show(true, "first.png"))
+    view.rerender(show(false, "first.png"))
+    expect(screen.queryByText("Response complete")).not.toBeInTheDocument()
+    view.rerender(show(true, "first.png"))
+    view.rerender(show(false, "second.png"))
+    expect(screen.getByText("Response complete")).toBeInTheDocument()
+  })
+
+  it("announces a new variant even when its text matches the saved answer", () => {
+    const view = render(<TranscriptReply streaming={false} message="Same answer" />)
+    view.rerender(<TranscriptReply streaming message="▋" variant={1} />)
+    view.rerender(<TranscriptReply streaming={false} message="Same answer" variant={1} />)
+    expect(screen.getByTestId("chat-reply-announcer")).toHaveTextContent("Response complete")
+  })
+
+  it("only announces a fresh tool call when preparation leaves the reply text unchanged", () => {
+    const show = (busy: boolean, id: string) => (
+      <PlaygroundMessage {...baseProps} message="" isProcessing={busy}
+        toolCalls={[{ id, type: "function", function: { name: "lookup" } }]} />
+    )
+    const view = render(show(false, "old"))
+    view.rerender(show(true, "old"))
+    view.rerender(show(false, "old"))
+    expect(screen.queryByText("Response complete")).not.toBeInTheDocument()
+    view.rerender(show(true, "old"))
+    view.rerender(show(false, "new"))
+    expect(screen.getByText("Response complete")).toBeInTheDocument()
+  })
+
   it("announces a settled generation without replaying a reconciled reply or a saved variant", () => {
     const view = render(<TranscriptReply streaming message="Draft" />)
     const announcer = screen.getByTestId("chat-reply-announcer")
@@ -487,6 +546,20 @@ describe("PlaygroundMessage error recovery integration", () => {
     view.rerender(<TranscriptReply streaming={false} message="A regenerated take" variant={1} />)
     expect(announcer.textContent).not.toBe("Response complete")
     expect(announcer.textContent?.trim()).toBe("Response complete")
+  })
+
+  it.each([true, false])("keeps a restored reply silent after cancelling regeneration (restored while streaming: %s)", restoredWhileStreaming => {
+    const view = render(<TranscriptReply streaming message="▋" variant={2} />)
+    const announcer = screen.getByTestId("chat-reply-announcer")
+    if (restoredWhileStreaming) {
+      view.rerender(<TranscriptReply streaming message="Saved answer" variant={1} />)
+    }
+    view.rerender(<TranscriptReply streaming={false} message="Saved answer" variant={1} />)
+    expect(announcer).toBeEmptyDOMElement()
+
+    view.rerender(<TranscriptReply streaming message="▋" variant={2} />)
+    view.rerender(<TranscriptReply streaming={false} message="New answer" variant={2} />)
+    expect(announcer.textContent).toBe("Response complete")
   })
 
   it("announces a continuation that finishes on the same reply and variant", () => {
@@ -547,6 +620,42 @@ describe("PlaygroundMessage error recovery integration", () => {
     expect(screen.queryByText("Generating response...")).not.toBeInTheDocument()
   })
 
+  it.each([
+    ["empty", "   ", undefined],
+    ["cursor only", "▋", undefined],
+    ["retrieval failure", "Check the server connection.", "selected_source_retrieval_failed"],
+    ["no evidence", "Try different sources.", "selected_source_evidence_not_found"]
+  ] as const)("withholds the completion cue for %s and announces the next answer", (_, message, reason) => {
+    const row = (active: boolean, next = false) => (
+      <ChatReplyAnnouncerProvider>
+        <PlaygroundMessage
+          {...baseProps}
+          messageId={next ? "next" : "first"}
+          message={active ? "" : next ? "A real answer" : message}
+          isProcessing={active}
+          generationInfo={!active && !next && reason ? { mode: "rag", grounded: false, reason } : undefined}
+        />
+      </ChatReplyAnnouncerProvider>
+    )
+    const view = render(row(true))
+    const announcer = screen.getByTestId("chat-reply-announcer")
+    view.rerender(row(false))
+    expect(announcer).toBeEmptyDOMElement()
+    if (!reason) expect(screen.getByRole("status")).toHaveTextContent("No response text was returned.")
+    view.rerender(row(true, true))
+    view.rerender(row(false, true))
+    expect(announcer.textContent).toBe("Response complete")
+  })
+
+  it("withholds standalone completion for an empty stream but keeps image-only completion", () => {
+    const view = render(<PlaygroundMessage {...baseProps} message="" isStreaming />)
+    view.rerender(<PlaygroundMessage {...baseProps} message="" />)
+    expect(screen.queryByText("Response complete")).not.toBeInTheDocument()
+    view.rerender(<PlaygroundMessage {...baseProps} message="" isStreaming />)
+    view.rerender(<PlaygroundMessage {...baseProps} message="" images={["data:image/png;base64,AA=="]} />)
+    expect(screen.getByText("Response complete")).toBeInTheDocument()
+  })
+
   it.each(["isStreaming", "isProcessing"] as const)("announces successful completion after %s ends", activeFlag => {
     const view = render(<PlaygroundMessage {...baseProps} {...{ [activeFlag]: true }} />)
     view.rerender(<PlaygroundMessage {...baseProps} />)
@@ -576,6 +685,55 @@ describe("PlaygroundMessage error recovery integration", () => {
     })
     view.rerender(<PlaygroundMessage {...baseProps} message="failed response" />)
     expect(screen.queryByText("Response complete")).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["<think>private trace</think># **Answer**\n- [x] Read [[Plan|the plan]]", "Answer Read the plan"],
+    ["<think>private trace</think>", "Message"],
+    ["<reasoning>unfinished", "Message"]
+  ])("uses only visible assistant text in a reply target for %j", (message, preview) => {
+    render(<PlaygroundMessage {...baseProps} messageId="original-turn" message={message} />)
+    fireEvent.click(screen.getByRole("button", { name: "Reply to message" }))
+    expect(setReplyTargetMock).toHaveBeenCalledWith({
+      id: "original-turn", name: "Assistant", isBot: true, preview
+    })
+  })
+
+  it.each([
+    ["Video unavailable.", "Try again.", "Video unavailable.\nTry again."],
+    ["", "", "Could not complete the chat request."]
+  ])("keeps technical details out of Chat actions for %j", async (summary, hint, expected) => {
+    const detail = "unsupported_file_type /api/v1/files/create"
+    decodeChatErrorPayloadMock.mockReturnValue({ summary, hint, detail })
+    render(<PlaygroundMessage {...baseProps} messageId="failed-turn" message="__tldw_error__:encoded" />)
+    fireEvent.click(screen.getByRole("button", { name: "Reply to message" }))
+    expect(setReplyTargetMock).toHaveBeenCalledWith(expect.objectContaining({
+      preview: expected.replace("\n", " ")
+    }))
+    fireEvent.click(screen.getByRole("button", { name: "Copy turn" }))
+    await waitFor(() => expect(automaticActions.copy).toHaveBeenCalledWith(expect.objectContaining({ text: expected })))
+    fireEvent.click(screen.getByRole("button", { name: "Read turn" }))
+    expect(automaticActions.speak).toHaveBeenCalledWith(expect.objectContaining({ utterance: expected }))
+  })
+
+  it("keeps technical details keyboard accessible outside the error announcement", () => {
+    const detail = "provider_code /api/v1/files"
+    decodeChatErrorPayloadMock.mockReturnValue({ summary: "Request failed.", hint: "Retry.", detail })
+    const view = render(<PlaygroundMessage {...baseProps} message="failure" />)
+    const button = screen.getByRole("button", { name: "Show technical details" })
+    expect(button).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(button)
+    const content = screen.getByText(detail)
+    expect(content).toHaveAttribute("tabindex", "0")
+    expect(button).toHaveAttribute("aria-expanded", "true")
+    expect(button).toHaveAttribute("aria-controls", content.id)
+    expect(screen.getByRole("alert")).not.toHaveTextContent(detail)
+    fireEvent.click(button)
+    expect(screen.queryByText(detail)).toBeNull()
+    fireEvent.click(button)
+    decodeChatErrorPayloadMock.mockReturnValue({ summary: "New error.", hint: "", detail: "next_detail" })
+    view.rerender(<PlaygroundMessage {...baseProps} message="next failure" />)
+    expect(screen.queryByText("next_detail")).toBeNull()
   })
 
   it("keeps the scope code in technical details when making a reply preview", async () => {
@@ -690,7 +848,10 @@ describe("PlaygroundMessage error recovery integration", () => {
             ]}
           />
         )
-        await user.click(screen.getByRole("button", { name: "Retry same model" }))
+        const retryButton = screen.getByRole("button", { name: "Retry same model" })
+        expect(retryButton).toHaveClass("rounded-lg", "text-control", "min-h-11")
+        retryButton.focus()
+        await user.keyboard("{Enter}")
         await user.click(screen.getByRole("button", { name: "Switch model" }))
         const fallbackButton = screen.getByRole("button", { name: "Try provider fallback" })
         expect(fallbackButton).toBeDisabled()
@@ -1121,7 +1282,9 @@ describe("PlaygroundMessage error recovery integration", () => {
       variantIndex: 0
     })
 
-    await user.click(screen.getByTestId("playground-image-variant-keep-active"))
+    const keep = screen.getByTestId("playground-image-variant-keep-active")
+    expect(keep).toHaveClass("text-primary", "focus-visible:ring-focus")
+    await user.click(keep)
     expect(onKeepImageVariant).toHaveBeenCalledWith({
       messageId: "image-assistant",
       variantIndex: 1
@@ -1133,7 +1296,12 @@ describe("PlaygroundMessage error recovery integration", () => {
       variantIndex: 0
     })
 
-    await user.click(screen.getByTestId("playground-image-variant-compare-0"))
+    const compare = screen.getByTestId("playground-image-variant-compare-0")
+    expect(compare).toHaveClass("text-control", "min-h-7")
+    expect(compare).toHaveAttribute("aria-expanded", "false")
+    await user.click(compare)
+    expect(compare).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByText("Active")).toHaveClass("text-label", "uppercase")
     expect(
       screen.getByTestId("playground-image-variant-compare-preview")
     ).toBeInTheDocument()
@@ -1591,7 +1759,7 @@ describe("PlaygroundMessage recorded response presentation", () => {
     })).toHaveFocus()
   })
 
-  it.each(["web-chat", "extension-sidepanel"] as const)(
+  it.each(["web-chat", "extension-sidepanel", "workspace"] as const)(
     "names the focused reply with its role, position and recorded model on %s",
     (dynamicUISurface) => {
       render(
@@ -1602,7 +1770,7 @@ describe("PlaygroundMessage recorded response presentation", () => {
           totalMessages={16}
           name="Iris"
           modelName="Iris"
-          generationInfo={{ model: "older-model" }}
+          generationInfo={{ model: "older-model", resolved_model: "older-resolved-model" }}
           metadataExtra={{ model_id: "custom_openai_api:recorded-model", generation_status: "complete" }}
         />
       )
@@ -1614,6 +1782,27 @@ describe("PlaygroundMessage recorded response presentation", () => {
       expect(reply).toHaveFocus()
     }
   )
+
+  it.each([
+    { model: "requested", resolved_model: "tldw:actual" },
+    { model_name: "auto", routing: { resolvedModel: "tldw:actual" } },
+    { model: "requested", resolvedModel: "", routing: { resolved_model: "tldw:actual" } }
+  ])("announces the routed reply model instead of the request: %j", generationInfo => {
+    render(<PlaygroundMessage {...baseProps} generationInfo={generationInfo} />)
+    expect(screen.getByRole("article")).toHaveAccessibleName("Assistant message 1 of 1, model actual")
+    expect(screen.getByTestId("message-model-badge")).toHaveTextContent(/^actual$/)
+    expect(screen.getByTestId("message-model-badge")).toHaveAttribute("title", "actual")
+    expect(screen.getByTestId("message-fallback-audit")).toHaveTextContent("Using: actual")
+  })
+
+  it("keeps the recorded model and stale route provider separate", () => {
+    render(<PlaygroundMessage {...baseProps}
+      metadataExtra={{ model_id: "tldw:qwen:7b" }}
+      generationInfo={{ model: "older", resolved_provider: "old-provider" }}
+    />)
+    expect(screen.getByTestId("message-model-badge")).toHaveTextContent(/^qwen:7b$/)
+    expect(screen.getByTestId("message-fallback-audit")).toHaveTextContent(/^Using: qwen:7b$/)
+  })
 
   it("includes the model saved by older routing metadata in the reply label", () => {
     render(
@@ -2562,10 +2751,12 @@ it("moves transcript focus between the named user bubble and assistant article",
     const question = within(transcript).getByRole("article", { name: "User message 1 of 2" })
     expect(question).toHaveFocus()
     expect(question).toHaveAttribute("tabindex", "-1")
+    expect(question).toHaveAttribute("data-transcript-message")
 
     fireEvent.keyDown(question, { key: "ArrowDown", altKey: true })
     const answer = within(transcript).getByRole("article", { name: /^Assistant message 2 of 2/ })
     expect(answer).toHaveFocus()
+    expect(answer).toHaveAttribute("data-transcript-message")
 
     fireEvent.keyDown(answer, { key: "ArrowUp", altKey: true })
     expect(question).toHaveFocus()

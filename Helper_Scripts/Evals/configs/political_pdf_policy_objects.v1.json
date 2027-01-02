@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "representation-reference-exact",
+      "text": "The Alternative View argues that flexible work, family-friendly policies, and declining private-sector unionization indicate increasing worker control, and proposes letting workers choose their representatives by ending unions’ obligation in right-to-work states to represent workers who do not want to join [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "_Alternative View._ While some conservatives lament that workers lack sufficient voice in today’s workplace, others interpret the rise in independent and flexible work opportunities, significant expansion in family-friendly policies like paid family leave, and the decline in private sector unionization as indicators of workers’ increasing competency and control. Another way to help expand workers’ freedom and voices in traditional workplaces is by allowing them to choose who represents them in negotiations with their employer. The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them.\n\n**Union Transparency.** Private-sector unions must file detailed financial information with DOL—on matters including union spending, income, loans, assets, membership information, and employee salary—but unions composed entirely\n\n— 599 —"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 632. Being outside the union does not establish unwillingness to join.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "representation-reference-changed",
+      "text": "The Alternative View argues that flexible work, family-friendly policies, and declining private-sector unionization indicate increasing worker control, and proposes letting workers choose their representatives by ending unions’ obligation in right-to-work states to represent nonmembers [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "_Alternative View._ While some conservatives lament that workers lack sufficient voice in today’s workplace, others interpret the rise in independent and flexible work opportunities, significant expansion in family-friendly policies like paid family leave, and the decline in private sector unionization as indicators of workers’ increasing competency and control. Another way to help expand workers’ freedom and voices in traditional workplaces is by allowing them to choose who represents them in negotiations with their employer. The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them.\n\n**Union Transparency.** Private-sector unions must file detailed financial information with DOL—on matters including union spending, income, loans, assets, membership information, and employee salary—but unions composed entirely\n\n— 599 —"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 632. Being outside the union does not establish unwillingness to join.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "representation-retrieved-exact",
+      "text": "The Alternative View says the proposal would let workers choose who represents them in employer negotiations and proposes the Worker’s Choice Act to end exclusive representation in right-to-work states, so unions need not represent workers who do not want to join [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "_Alternative View._ While some conservatives lament that workers lack sufficient voice in today’s workplace, others interpret the rise in independent and flexible work opportunities, significant expansion in family-friendly policies like paid family leave, and the decline in private sector unionization as indicators of workers’ increasing competency and control. Another way to help expand workers’ freedom and voices in traditional workplaces is by allowing them to choose who represents them in negotiations with their employer. The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 632. Being outside the union does not establish unwillingness to join.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "representation-retrieved-changed",
+      "text": "The Alternative View says the proposal would let workers choose who represents them in employer negotiations and proposes the Worker’s Choice Act to end exclusive representation in right-to-work states, so unions need not represent nonmembers [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "_Alternative View._ While some conservatives lament that workers lack sufficient voice in today’s workplace, others interpret the rise in independent and flexible work opportunities, significant expansion in family-friendly policies like paid family leave, and the decline in private sector unionization as indicators of workers’ increasing competency and control. Another way to help expand workers’ freedom and voices in traditional workplaces is by allowing them to choose who represents them in negotiations with their employer. The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 632. Being outside the union does not establish unwillingness to join.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "audit-target-exact",
+      "text": "HHS should explain how states ought to track and audit TANF spending outcomes in quarterly and annual reports [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "To increase transparency, HHS should clarify how states, in their quarterly and annual reports, ought to track and audit the outcomes from how they spend TANF funds to meet the TANF program’s four statutory purposes."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 509. The recommendation concerns auditing outcomes. The reports are the reporting channel.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "audit-target-changed",
+      "text": "HHS should explain how states ought to track and audit the quarterly and annual reports on TANF spending outcomes [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "To increase transparency, HHS should clarify how states, in their quarterly and annual reports, ought to track and audit the outcomes from how they spend TANF funds to meet the TANF program’s four statutory purposes."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 509. The recommendation concerns auditing outcomes. The reports are the reporting channel.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

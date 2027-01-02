@@ -19,10 +19,10 @@ describe("X06 Grounded Citations & X09 Research Handoff Continuity", () => {
       }
     ])
     expect(out).toBe(
-      "<doc id='0' source_id='media-42' chunk_id='ch-7' revision='rev-3'>Exact quote</doc>"
+      "<doc id='0' source_id='media-42' chunk_id='ch-7' revision='rev-3'>Source [1]. Page location unavailable\nExact quote</doc>"
     )
     expect(formatDocs([{ pageContent: "Plain", metadata: {} }])).toBe(
-      "<doc id='0'>Plain</doc>"
+      "<doc id='0'>Source [1]. Page location unavailable\nPlain</doc>"
     )
     // Strips quotes, angle brackets, and newlines from attributes (Minor #4)
     expect(
@@ -36,7 +36,7 @@ describe("X06 Grounded Citations & X09 Research Handoff Continuity", () => {
           }
         }
       ])
-    ).toBe("<doc id='0' source_id='m1script' chunk_id='c1' revision='r1'>Safe body</doc>")
+    ).toBe("<doc id='0' source_id='m1script' chunk_id='c1' revision='r1'>Source [1]. Page location unavailable\nSafe body</doc>")
   })
 
   it("builds multi-source citation bundles (media, note, web) and merges backend verification status", async () => {

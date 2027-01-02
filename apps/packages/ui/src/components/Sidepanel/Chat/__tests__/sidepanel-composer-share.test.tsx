@@ -15,6 +15,7 @@
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import React from "react"
+import userEvent from "@testing-library/user-event"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -120,6 +121,20 @@ describe("SidepanelRuntimeChip", () => {
     await act(async () => { fireEvent.keyDown(within(dialog).getByRole("button", { name: "Provider & API" }), { key: "Escape" }) })
     await waitFor(() => expect(chip).toHaveAttribute("aria-expanded", "false"))
     await waitFor(() => expect(chip).toHaveFocus())
+  })
+
+  it("preserves the outside click target when Runtime closes", async () => {
+    const user = userEvent.setup()
+    render(withQuery(<><SidepanelRuntimeChip selectedModel="openai/gpt-4o" /><button>Outside</button></>))
+    const chip = screen.getByRole("button", { name: /Runtime/ })
+    await user.click(chip)
+    const dialog = await screen.findByRole("dialog", { name: "Runtime" })
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement))
+    const outside = screen.getByRole("button", { name: "Outside" })
+    await user.click(outside)
+    await waitFor(() => expect(chip).toHaveAttribute("aria-expanded", "false"))
+    await new Promise(requestAnimationFrame)
+    expect(outside).toHaveFocus()
   })
 
   it("opens the parameters in a popover", async () => {

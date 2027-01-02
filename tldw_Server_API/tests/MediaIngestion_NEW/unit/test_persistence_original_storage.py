@@ -204,6 +204,32 @@ def test_extract_analysis_extra_chunks_for_indexing_dedupes_by_content_key():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 1, 2])
+async def test_converted_source_needs_one_matching_upload(
+    tmp_path, monkeypatch, fake_db, fake_storage, count,
+) -> None:
+    """Do not register a processor's staged derivative as the original upload."""
+    converted = tmp_path / "converted.pdf"
+    converted.write_bytes(b"derivative")
+    uploads = []
+    for index in range(count):
+        uploaded = tmp_path / f"original-{index}.txt"
+        uploaded.write_bytes(b"original")
+        uploads.append({"path": uploaded, "original_filename": "source.txt"})
+    result = {"status": "success", "db_id": 1, "input_ref": "source.txt", "processing_source": str(converted)}
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: fake_storage)
+    await ingestion_persistence.store_original_files(
+        results=[result], db=fake_db, temp_dir=tmp_path, user_id="1", saved_files_info=uploads,
+        form_data=SimpleNamespace(keep_original_file=True, media_type="text"),
+    )
+    assert result["original_file_stored"] is (count == 1)
+    assert [call["data"] for call in fake_storage.calls] == ([b"original"] if count == 1 else [])
+    if count != 1:
+        assert result["status"] == "Warning"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_original_storage_uses_processing_source(monkeypatch, fake_db, fake_storage):
     storage = fake_storage
     db = fake_db
@@ -659,6 +685,128 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
         assert len(registered_paths) == 1
         assert db.get_all_document_versions(media_id, include_content=True) == plaintext_versions
         assert all(not directory.exists() for directory in upload_dirs)
+    finally:
+        db.close_connection()
+
+
+OLD_FILE, NEW_FILE = b"Old report text.", b"New report text."
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "steps, text, original, last_stored",
+    [
+        ([(OLD_FILE, True, False)], OLD_FILE, OLD_FILE, True),
+        # The same name with other bytes: the saved item stays whole unless overwrite is on.
+        ([(OLD_FILE, True, False), (NEW_FILE, True, False)], OLD_FILE, OLD_FILE, False),
+        ([(OLD_FILE, True, False), (NEW_FILE, True, True)], NEW_FILE, NEW_FILE, True),
+        ([(OLD_FILE, True, False), (NEW_FILE, False, True)], NEW_FILE, None, None),
+        # An identical upload may still add the original that the first one did not store.
+        ([(OLD_FILE, True, False), (OLD_FILE, True, False)], OLD_FILE, OLD_FILE, True),
+        ([(OLD_FILE, True, False), (OLD_FILE, False, True)], OLD_FILE, OLD_FILE, None),
+        ([(OLD_FILE, False, False), (OLD_FILE, True, False)], OLD_FILE, OLD_FILE, True),
+        ([(OLD_FILE, False, False), (NEW_FILE, True, False)], OLD_FILE, None, False),
+    ],
+)
+async def test_original_is_always_the_file_the_saved_text_came_from(
+    monkeypatch, tmp_path, steps, text, original, last_stored,
+):
+    """Each step uploads (bytes, keep original, overwrite) under one file name."""
+    storage = FileSystemStorage(base_path=tmp_path / "storage")
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+    db = create_media_database(db_path=str(tmp_path / "media.db"), client_id="1")
+    try:
+        for data, keep, overwrite in steps:
+            upload = tmp_path / "upload.txt"
+            upload.write_bytes(data)
+            form = AddMediaForm(
+                media_type="document", keep_original_file=keep, overwrite_existing=overwrite,
+                perform_analysis=False, perform_chunking=False,
+            )
+            result = await ingestion_persistence.process_document_like_item(
+                item_input_ref="report.txt", processing_source=str(upload), media_type="document",
+                is_url=False, form_data=form, chunk_options=None, temp_dir=tmp_path,
+                loop=asyncio.get_running_loop(), db_path=db.db_path_str, client_id="1",
+            )
+            await ingestion_persistence.store_original_files(
+                results=[result], form_data=form, db=db, user_id="1", temp_dir=tmp_path,
+                saved_files_info=[{"path": upload, "original_filename": "report.txt"}],
+            )
+        assert db.get_media_by_id(result["db_id"])["content"] == text.decode()
+        record = db.get_media_file(result["db_id"], "original")
+        assert (record and (storage.base_path / record["storage_path"]).read_bytes()) == original
+        assert result.get("original_file_stored") is last_stored
+        if last_stored is False:
+            assert result["status"] == "Warning"
+            assert any("overwrite" in warning for warning in result["warnings"])
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_to_store", ["first upload", "last upload"])
+async def test_overlapping_overwrites_keep_the_text_and_the_file_of_the_last_one(
+    monkeypatch, tmp_path, first_to_store,
+):
+    """Both uploads saved their text before either of them stored its file."""
+    storage = FileSystemStorage(base_path=tmp_path / "storage")
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+    db = create_media_database(db_path=str(tmp_path / "media.db"), client_id="1")
+
+    async def save(data, overwrite):
+        folder = tmp_path / f"upload {len(list(tmp_path.iterdir()))}"
+        folder.mkdir()
+        (folder / "report.txt").write_bytes(data)
+        form = AddMediaForm(
+            media_type="document", keep_original_file=True, overwrite_existing=overwrite,
+            perform_analysis=False, perform_chunking=False,
+        )
+        result = await ingestion_persistence.process_document_like_item(
+            item_input_ref="report.txt", processing_source=str(folder / "report.txt"), media_type="document",
+            is_url=False, form_data=form, chunk_options=None, temp_dir=folder,
+            loop=asyncio.get_running_loop(), db_path=db.db_path_str, client_id="1",
+        )
+
+        async def store():
+            await ingestion_persistence.store_original_files(
+                results=[result], form_data=form, db=db, user_id="1", temp_dir=folder,
+                saved_files_info=[{"path": folder / "report.txt", "original_filename": "report.txt"}],
+            )
+            return result
+
+        return store
+
+    def kept_file(media_id):
+        record = db.get_media_file(media_id, "original")
+        return record and (storage.base_path / record["storage_path"]).read_bytes()
+
+    try:
+        store_first = await save(OLD_FILE, True)
+        store_last = await save(NEW_FILE, True)
+        if first_to_store == "first upload":
+            first, last = await store_first(), await store_last()
+        else:
+            last, first = await store_last(), await store_first()
+        media_id = last["db_id"]
+        assert first["db_id"] == media_id
+        assert db.get_media_by_id(media_id)["content"] == NEW_FILE.decode()
+        assert kept_file(media_id) == NEW_FILE
+        assert (last["status"], last["original_file_stored"]) == ("Success", True)
+        assert (first["status"], first["original_file_stored"]) == ("Warning", False)
+        assert any("newer upload" in warning for warning in first["warnings"])
+        assert len([path for path in storage.base_path.rglob("*") if path.is_file()]) == 1
+
+        # An item that got the wrong file before this check: only the right file repairs it.
+        path = await storage.store("1", media_id, "report.txt", OLD_FILE)
+        db.insert_media_file(media_id, "original", path, checksum=sha256(OLD_FILE).hexdigest())
+        assert kept_file(media_id) == OLD_FILE
+        refused = await (await save(OLD_FILE, False))()
+        assert refused["original_file_stored"] is False
+        assert (await (await save(NEW_FILE, False))())["original_file_stored"] is True
+        assert kept_file(media_id) == NEW_FILE
+        assert db.get_media_by_id(media_id)["content"] == NEW_FILE.decode()
     finally:
         db.close_connection()
 

@@ -40,7 +40,11 @@ vi.mock("react-i18next", () => ({
           }
     ) => {
       if (typeof defaultValueOrOptions === "string") return defaultValueOrOptions
-      if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue
+      if (defaultValueOrOptions?.defaultValue) {
+        return defaultValueOrOptions.defaultValue.replace(
+          /{{(\w+)}}/g, (match, name: string) => String(defaultValueOrOptions[name] ?? match)
+        )
+      }
       return key
     }
   })
@@ -271,12 +275,12 @@ describe("NotesManagerPage stage 30 export progress", () => {
     fireEvent.click(screen.getByTestId("trigger-export-md"))
 
     await waitFor(() => {
-      expect(mockMessageWarning).toHaveBeenCalledWith(
-        expect.stringContaining("partial data")
+      expect(mockMessageWarning).toHaveBeenCalledExactlyOnceWith(
+        "Exported 100 of 200 matching notes. Try again."
       )
     })
     expect(screen.getByTestId("notes-export-progress-prop")).toHaveTextContent("idle")
-    expect(mockMessageSuccess).toHaveBeenCalled()
+    expect(mockMessageSuccess).not.toHaveBeenCalled()
   })
 
   it("Cancel aborts the in-flight batch and stops the export without a download (NL-02)", async () => {

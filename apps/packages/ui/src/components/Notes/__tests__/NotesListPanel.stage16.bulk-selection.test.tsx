@@ -68,7 +68,7 @@ describe("NotesListPanel stage 16 bulk selection", () => {
         demoEnabled={false}
         capsLoading={false}
         capabilities={{ hasNotes: true } as any}
-        notes={notes}
+        notes={notes.map(note => ({ ...note, title: " " }))}
         total={3}
         page={1}
         pageSize={20}
@@ -87,6 +87,8 @@ describe("NotesListPanel stage 16 bulk selection", () => {
       />
     )
 
+    expect(screen.getByTestId("notes-open-button-n1")).toHaveAccessibleName("Open note Untitled note (1)")
+    expect(screen.getByTestId("notes-open-button-n2")).toHaveTextContent("Untitled note (2)")
     fireEvent.click(screen.getByTestId("notes-select-checkbox-n1"))
     expect(onToggleBulkSelection).toHaveBeenLastCalledWith("n1", true, false)
 

@@ -246,7 +246,8 @@ export function getKnowledgeAnswerTrustLabel(
 export function getKnowledgeTrustReasonMessage(
   reasonCode: KnowledgeTrustReasonCode
 ): string | null {
-  return TRUST_REASON_MESSAGES[reasonCode] ?? null
+  const message = TRUST_REASON_MESSAGES[reasonCode]
+  return typeof message === "string" ? message : null
 }
 
 export function getKnowledgeTrustReasonMessages(

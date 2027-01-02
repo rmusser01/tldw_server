@@ -10,6 +10,7 @@ import {
   HEADER_SHORTCUT_SELECTION_SETTING,
   HEADER_SHORTCUT_IDS
 } from "@/services/settings/ui-settings"
+import { comboboxOptionId, isComposerComposing, useComposerCombobox } from "@/hooks/useComposerCombobox"
 import { Search } from "lucide-react"
 import { cn } from "@/libs/utils"
 import {
@@ -22,6 +23,7 @@ import { useConnectionActions } from "@/hooks/useConnectionState"
 /*  Constants                                                          */
 /* ------------------------------------------------------------------ */
 
+const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : React.useLayoutEffect
 const ALL_CATEGORY = "__all__"
 const META_LABEL = isMac ? "\u2318" : "Ctrl+"
 
@@ -207,6 +209,11 @@ export function HeaderShortcuts({
     [groupedFiltered]
   )
 
+  const hasResults = flatItems.length > 0
+  const { listboxId, inputProps } = useComposerCombobox({
+    open, count: flatItems.length, activeIndex: selectedIndex
+  })
+
   // Clamp selection index when items change
   useEffect(() => {
     setSelectedIndex((prev) => {
@@ -245,13 +252,13 @@ export function HeaderShortcuts({
   }, [open])
 
   /* ---------- scroll selected into view ---------- */
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!listRef.current) return
     const selected = listRef.current.querySelector('[data-selected="true"]')
     if (typeof selected?.scrollIntoView === "function") {
       selected.scrollIntoView({ block: "nearest" })
     }
-  }, [selectedIndex])
+  }, [selectedIndex, displayMode, flatItems])
 
   /* ---------- navigation ---------- */
   const navigateTo = useCallback(
@@ -266,6 +273,7 @@ export function HeaderShortcuts({
   useEffect(() => {
     if (!open) return
     const handler = (e: KeyboardEvent) => {
+      if (isComposerComposing(e)) return
       const digit = parseInt(e.key, 10)
       if (digit >= 1 && digit <= 9 && (e.metaKey || e.ctrlKey)) {
         const target = allItems.find((ri) => ri.item.shortcutIndex === digit)
@@ -282,6 +290,7 @@ export function HeaderShortcuts({
   /* ---------- keyboard navigation within modal ---------- */
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if (isComposerComposing(e)) return
       // Tab trapping
       if (e.key === "Tab") {
         const modal = e.currentTarget
@@ -289,7 +298,7 @@ export function HeaderShortcuts({
           modal.querySelectorAll<HTMLElement>(
             'input, a[href], button, [tabindex]:not([tabindex="-1"])'
           )
-        ).filter((el) => !el.hasAttribute("disabled"))
+        ).filter((el) => !el.hasAttribute("disabled") && el.tabIndex >= 0)
         if (focusable.length === 0) return
         const current = focusable.indexOf(document.activeElement as HTMLElement)
         let next = current
@@ -303,9 +312,11 @@ export function HeaderShortcuts({
         return
       }
 
+      if (e.key !== "Escape" && e.target !== inputRef.current) return
       switch (e.key) {
         case "Escape":
           e.preventDefault()
+          e.stopPropagation()
           setOpen(false)
           break
         case "ArrowDown":
@@ -343,6 +354,11 @@ export function HeaderShortcuts({
   if (!open) return null
   if (typeof document === "undefined") return null
 
+  const selectCategory = (category: string) => {
+    setActiveCategory(category)
+    inputRef.current?.focus()
+  }
+  const searchLabel = t("option:header.launcherSearchPlaceholder", "Search pages...")
   const showGroupHeaders = activeCategory === ALL_CATEGORY
 
   const modalContent = (
@@ -367,14 +383,15 @@ export function HeaderShortcuts({
           <Search className="size-5 shrink-0 text-text-subtle" aria-hidden="true" />
           <input
             ref={inputRef}
+            role="combobox"
+            aria-label={searchLabel}
+            aria-expanded={hasResults}
+            {...inputProps}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={t(
-              "option:header.launcherSearchPlaceholder",
-              "Search pages..."
-            )}
-            className="flex-1 bg-transparent text-base text-text placeholder:text-text-subtle focus:outline-none"
+            placeholder={searchLabel}
+            className="min-w-0 flex-1 bg-transparent text-base text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
@@ -386,18 +403,19 @@ export function HeaderShortcuts({
 
         {displayMode === "current" ? (
           /* Two-panel list view */
-          <div className="flex min-h-0 flex-1">
+          <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
             {/* Left sidebar */}
             <nav
-              className="flex w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border p-2"
+              className="flex shrink-0 gap-0.5 overflow-auto border-b sm:w-56 sm:flex-col sm:border-b-0 sm:border-r border-border p-2"
               aria-label={t("option:header.launcherCategories", "Categories")}
             >
               {/* "All" category */}
               <button
                 type="button"
-                onClick={() => setActiveCategory(ALL_CATEGORY)}
+                aria-pressed={activeCategory === ALL_CATEGORY}
+                onClick={() => selectCategory(ALL_CATEGORY)}
                 className={cn(
-                  "flex items-center justify-between rounded-md px-3 py-1.5 text-left text-sm transition",
+                  "flex shrink-0 items-center justify-between rounded-lg px-3 py-1.5 text-left text-sm transition",
                   activeCategory === ALL_CATEGORY
                     ? "bg-primary/10 font-medium text-primary"
                     : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -419,9 +437,10 @@ export function HeaderShortcuts({
                   <button
                     key={group.id}
                     type="button"
-                    onClick={() => setActiveCategory(group.id)}
+                    aria-pressed={isActive}
+                    onClick={() => selectCategory(group.id)}
                     className={cn(
-                      "flex items-center justify-between rounded-md px-3 py-1.5 text-left text-sm transition",
+                      "flex shrink-0 items-center justify-between rounded-lg px-3 py-1.5 text-left text-sm transition",
                       isActive
                         ? "bg-primary/10 font-medium text-primary"
                         : isDimmed
@@ -443,9 +462,10 @@ export function HeaderShortcuts({
             {/* Right panel */}
             <div
               ref={listRef}
-              className="flex-1 overflow-y-auto p-2"
-              role="listbox"
-              aria-label={t("option:header.launcherItems", "Pages")}
+              className="min-w-0 flex-1 overflow-y-auto p-2"
+              id={listboxId}
+              role={hasResults ? "listbox" : "status"}
+              aria-label={hasResults ? t("option:header.launcherItems", "Pages") : undefined}
             >
               {flatItems.length === 0 ? (
                 <div className="px-4 py-8 text-center text-sm text-text-subtle">
@@ -479,13 +499,15 @@ export function HeaderShortcuts({
                             e.preventDefault()
                             navigateTo(ri.item.to)
                           }}
-                          onMouseEnter={() => setSelectedIndex(globalIdx)}
+                          onMouseMove={() => setSelectedIndex(globalIdx)}
                           data-selected={isSelected}
+                          id={comboboxOptionId(listboxId, globalIdx)}
+                          tabIndex={-1}
                           role="option"
                           aria-selected={isSelected}
                           aria-current={isCurrentRoute ? "page" : undefined}
                           className={cn(
-                            "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm transition-colors",
+                            "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm transition-colors aria-selected:ring-2 aria-selected:ring-inset aria-selected:ring-focus",
                             isCurrentRoute && "border-l-2 border-primary bg-primary/5",
                             isSelected
                               ? "bg-surface2 text-text"
@@ -503,7 +525,7 @@ export function HeaderShortcuts({
                             <Icon className="size-4" aria-hidden="true" />
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate">{ri.label}</span>
+                            <span className="block [overflow-wrap:anywhere] sm:truncate">{ri.label}</span>
                             {ri.description && (
                               <span className="block truncate text-xs text-text-subtle/70">
                                 {ri.description}
@@ -528,8 +550,9 @@ export function HeaderShortcuts({
           <div
             ref={listRef}
             className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4"
-            role="listbox"
-            aria-label={t("option:header.launcherLegacySheetTitle", "Legacy sheet")}
+            id={listboxId}
+            role={hasResults ? "listbox" : "status"}
+            aria-label={hasResults ? t("option:header.launcherLegacySheetTitle", "Legacy sheet") : undefined}
           >
             {flatItems.length === 0 ? (
               <div className="px-4 py-8 text-center text-sm text-text-subtle">
@@ -563,13 +586,15 @@ export function HeaderShortcuts({
                               e.preventDefault()
                               navigateTo(ri.item.to)
                             }}
-                            onMouseEnter={() => setSelectedIndex(globalIdx)}
+                            onMouseMove={() => setSelectedIndex(globalIdx)}
                             data-selected={isSelected}
+                            id={comboboxOptionId(listboxId, globalIdx)}
+                            tabIndex={-1}
                             role="option"
                             aria-selected={isSelected}
                             aria-current={isCurrentRoute ? "page" : undefined}
                             className={cn(
-                              "flex w-full items-center gap-1.5 rounded-md border px-2 py-1.5 text-xs transition-colors sm:w-auto sm:text-sm",
+                              "flex w-full items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs transition-colors sm:w-auto sm:max-w-full sm:text-sm aria-selected:ring-2 aria-selected:ring-inset aria-selected:ring-focus",
                               isCurrentRoute
                                 ? "border-border bg-surface text-text"
                                 : isSelected
@@ -579,7 +604,7 @@ export function HeaderShortcuts({
                           >
                             <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                             <span className="min-w-0 flex-1">
-                              <span className="block truncate">{ri.label}</span>
+                              <span className="block [overflow-wrap:anywhere] sm:truncate">{ri.label}</span>
                               {ri.description && (
                                 <span className="block truncate text-xs text-text-subtle/70">
                                   {ri.description}
@@ -587,7 +612,7 @@ export function HeaderShortcuts({
                               )}
                             </span>
                             {ri.item.shortcutIndex != null && (
-                              <kbd className="ml-auto shrink-0 rounded border border-border bg-surface2 px-1 py-0 text-[10px] text-text-subtle sm:px-1.5 sm:py-0.5 sm:text-xs">
+                              <kbd className="ml-auto shrink-0 rounded border border-border bg-surface2 px-1 py-0 text-caption text-text-subtle sm:px-1.5 sm:py-0.5">
                                 {META_LABEL}
                                 {ri.item.shortcutIndex}
                               </kbd>
@@ -604,7 +629,7 @@ export function HeaderShortcuts({
         )}
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-border px-4 py-2 text-xs text-text-subtle">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-xs text-text-subtle">
           <div className="flex items-center gap-4">
             <span className="flex items-center gap-1">
               <kbd className="rounded border border-border bg-surface2 px-1">
@@ -626,7 +651,7 @@ export function HeaderShortcuts({
               </span>
             </span>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {isFiltered && (
               <button
                 type="button"
@@ -643,7 +668,7 @@ export function HeaderShortcuts({
               type="button"
               onClick={handleDisplayModeToggle}
               aria-pressed={displayMode === "legacy"}
-              className="rounded border border-border bg-surface2 px-2 py-1 text-xs text-text hover:bg-elevated"
+              className="rounded-lg border border-border bg-surface2 px-2 py-1 text-xs text-text hover:bg-elevated"
             >
               {displayMode === "current"
                 ? t("option:header.launcherLegacySheetView", "Legacy sheet view")

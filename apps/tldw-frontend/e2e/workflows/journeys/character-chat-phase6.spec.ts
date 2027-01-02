@@ -74,7 +74,7 @@ async function openRolePlaySetup(page: Page): Promise<void> {
 
 async function expectCharacterSessionsReachable(page: Page, viewportLabel: string): Promise<void> {
   const sessions = page.getByRole("region", {
-    name: "Character chat sessions",
+    name: "Character chats",
   })
   const needsInspector = !(await sessions.isVisible().catch(() => false))
   if (needsInspector) {

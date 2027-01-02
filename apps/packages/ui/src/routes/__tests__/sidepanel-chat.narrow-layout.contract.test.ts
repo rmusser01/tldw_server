@@ -21,6 +21,10 @@ const sidepanelChatSource = readFileSync(
   resolveSourcePath("src/routes/sidepanel-chat.tsx"),
   "utf8",
 )
+const sidepanelMainSource = readFileSync(
+  resolveSourcePath("src/components/Sidepanel/Chat/SidePanelChatMain.tsx"),
+  "utf8",
+)
 const sidepanelFormSource = readFileSync(
   resolveSourcePath("src/components/Sidepanel/Chat/form.tsx"),
   "utf8",
@@ -39,7 +43,8 @@ describe("sidepanel chat narrow layout contract", () => {
     expect(sidepanelChatSource).toContain(
       'className="flex h-dvh w-full min-w-0 overflow-x-hidden"',
     )
-    expect(sidepanelChatSource).toContain(
+    expect(sidepanelChatSource).toContain("<SidePanelChatMain sidebarOverlayOpen={sidebarOverlayOpen}>")
+    expect(sidepanelMainSource).toContain(
       'className="relative flex h-dvh min-w-0 flex-1 flex-col overflow-x-hidden bg-bg"',
     )
     expect(sidepanelChatSource).toContain(

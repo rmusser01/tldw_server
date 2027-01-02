@@ -10,6 +10,7 @@ import {
   Loader2,
   User2
 } from "lucide-react"
+import { usePopoverDialog } from "@/hooks/usePopoverDialog"
 import { useTranslation } from "react-i18next"
 
 import {
@@ -58,12 +59,12 @@ type ConversationContextPopoverProps = {
 }
 
 const triggerBaseClass =
-  "flex min-w-[44px] sm:min-w-[104px] min-h-[44px] sm:min-h-0 h-9 items-center justify-center gap-2 rounded px-2 text-body font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+  "flex min-w-11 sm:min-w-[104px] min-h-11 sm:min-h-10 [@media(pointer:coarse)]:min-h-11 items-center justify-center gap-2 rounded-lg px-2 text-body font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
 
 const toneClass = {
   ready: "text-text-muted hover:bg-surface2 hover:text-text",
-  partial: "bg-warning/10 text-warning hover:bg-warning/20",
-  blocked: "bg-error/10 text-error hover:bg-error/20",
+  partial: "bg-warn/10 text-warn hover:bg-warn/20",
+  blocked: "bg-danger/10 text-danger hover:bg-danger/20",
   loading: "text-text-muted hover:bg-surface2 hover:text-text"
 } as const
 
@@ -170,6 +171,8 @@ export const ConversationContextPopover: React.FC<
 }) => {
   const { t } = useTranslation(["sidepanel", "common"])
   const [open, setOpen] = React.useState(false)
+  const { triggerRef, triggerProps, dialogProps } = usePopoverDialog(open, setOpen)
+  const contextTitle = t("sidepanel:conversationContext.title", "Conversation context")
   const [loadedWorldBookOptions, setLoadedWorldBookOptions] = React.useState<
     ConversationContextAssetOption[]
   >([])
@@ -418,15 +421,14 @@ export const ConversationContextPopover: React.FC<
 
   const content = (
     <div
-      className="w-[320px] max-w-[calc(100vw-32px)] break-words p-3 text-caption"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") setOpen(false)
-      }}>
+      {...dialogProps}
+      aria-label={contextTitle}
+      className="w-[320px] max-w-[calc(100vw-32px)] break-words p-3 text-caption">
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
         <div className="flex min-w-0 items-center gap-2">
           <Layers className="size-4 shrink-0 text-text-subtle" />
           <span className="min-w-0 text-body font-semibold text-text">
-            {t("sidepanel:conversationContext.title", "Conversation context")}
+            {contextTitle}
           </span>
         </div>
         <span
@@ -434,8 +436,8 @@ export const ConversationContextPopover: React.FC<
             readiness.tone === "ready"
               ? "bg-success/10 text-success"
               : readiness.tone === "partial" || readiness.tone === "loading"
-                ? "bg-warning/10 text-warning"
-                : "bg-error/10 text-error"
+                ? "bg-warn/10 text-warn"
+                : "bg-danger/10 text-danger"
           }`}>
           {readiness.label}
         </span>
@@ -529,7 +531,7 @@ export const ConversationContextPopover: React.FC<
       />
 
       {assetOptionsError ? (
-        <div className="border-t border-border py-2 text-error">
+        <div className="border-t border-border py-2 text-danger">
           {assetOptionsError}
         </div>
       ) : null}
@@ -595,6 +597,8 @@ export const ConversationContextPopover: React.FC<
       content={content}>
       <button
         type="button"
+        ref={triggerRef}
+        {...triggerProps}
         data-testid="conversation-context-trigger"
         className={`${triggerBaseClass} ${toneClass[readiness.tone]} ${className}`}
         disabled={disabled}
@@ -603,7 +607,6 @@ export const ConversationContextPopover: React.FC<
           "sidepanel:conversationContext.tooltip",
           "Conversation context"
         )}
-        aria-haspopup="dialog"
         aria-expanded={open}
         title={t(
           "sidepanel:conversationContext.tooltip",

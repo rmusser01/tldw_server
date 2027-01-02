@@ -358,7 +358,7 @@ describe("NotesManagerPage stage 22 accessibility regression", () => {
     const workspace = await screen.findByTestId("notes-graph-workspace")
     expect(workspace).toHaveAccessibleName("Notes graph")
     expect(
-      screen.getByRole("searchbox", { name: "Search loaded nodes" })
+      screen.getByRole("combobox", { name: "Search loaded nodes" })
     ).toBeInTheDocument()
     const graph = within(workspace)
     expect(

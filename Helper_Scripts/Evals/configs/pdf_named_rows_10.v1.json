@@ -1,0 +1,275 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "storage",
+      "url": "https://release.nass.usda.gov/reports/cost0125.pdf",
+      "source_sha256": "68392847c36a92831a5726a7c0812869d546eba3b695dfdadd8926ab81eb8fd9",
+      "pdf_pages": 27,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In the Nuts, Dairy Products, Frozen Eggs, and Frozen Poultry in Cold Storage table, compare total turkey and total frozen poultry in all US warehouses on December 31 in 2023 and 2024. Give units and the December 2024 public warehouse figure for total frozen poultry. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "7af122f127d88edcc3c70c71a86e3eb9bc52402998ab03340f33bcba10f8ae0c"
+            }
+          ],
+          "expected_source_facts": [
+            "In thousand pounds, total turkey 243,356 then 220,280. Total frozen poultry 1,115,826 then 1,023,164.",
+            "Public warehouses held 943,850 thousand pounds of frozen poultry."
+          ],
+          "evidence_anchors": [
+            "243,356",
+            "220,280",
+            "1,115,826",
+            "1,023,164",
+            "943,850"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Give the month-to-month and year-over-year changes in December 2024 cold storage stocks for natural cheese, butter, frozen poultry, chicken and turkey. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "3c3f907e087be0ee83ed9b621089a1115976ed6fd4d09b20cbd87311f7d57c0b"
+            }
+          ],
+          "expected_source_facts": [
+            "Monthly and annual changes respectively are natural cheese +2% and -6%, butter +4% and +11%.",
+            "Frozen poultry +1% and -8%, chicken -1% and -8%, turkey +9% and -9%."
+          ],
+          "evidence_anchors": [
+            "natural cheese",
+            "Butter stocks",
+            "frozen poultry",
+            "stocks of chicken",
+            "pounds of turkey"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aluminum",
+      "url": "https://pubs.usgs.gov/periodicals/mcs2025/mcs2025-aluminum.pdf",
+      "source_sha256": "995f59efae5fba7525c967d3b65af886cbba4faaac320cb843de9b6d84722d2b",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In Salient Statistics—United States, compare apparent consumption, apparent supply and net import reliance for aluminum in 2023 and 2024. Give units and explain how the table identifies estimates. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "1da751df0896100929b22a8ff35ca82445363ae76b62df1c6ee4136cf244502f"
+            },
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "01f6f8d11c38e4ad163bbc9906438bc53ec4571d2fbcea4abef7fb5c9116c065"
+            }
+          ],
+          "expected_source_facts": [
+            "Consumption 4,150 then 4,300 and supply 6,010 then 6,300 in thousand metric tons.",
+            "Net import reliance 44% then 47%. Superscript e means estimated for 2024."
+          ],
+          "evidence_anchors": [
+            "4,150",
+            "4,300",
+            "6,010",
+            "6,300",
+            "44",
+            "47",
+            "Estimated"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Describe US aluminum production and use in 2024. Include the smelter count and operating levels, capacity, changes in primary and secondary output, primary output value and the top two uses by share. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "1da751df0896100929b22a8ff35ca82445363ae76b62df1c6ee4136cf244502f"
+            }
+          ],
+          "expected_source_facts": [
+            "Four operating smelters, two full and two reduced, with domestic capacity 1.36 million tons a year.",
+            "Primary output down 11%, secondary up 5%, primary value about $1.9 billion. Transportation 36% and packaging 23%."
+          ],
+          "evidence_anchors": [
+            "four primary",
+            "1.36 million",
+            "11%",
+            "5%",
+            "1.9 billion",
+            "36%",
+            "23%"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "survey",
+      "url": "https://www.cdc.gov/nchs/data/databriefs/db521.pdf",
+      "source_sha256": "8bcc81dd4b38e3ddf7bdfdeaaf3f9f39903cb634839cd5339a0e2e21f1681ecb",
+      "pdf_pages": 13,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Using the data table for Figure 2, compare deaths among Hispanic males and females in the United States in 2023. For each give the number of deaths, both age-adjusted rates with units, and what the correction accounts for. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "a580ed6ede17bd4159707f1f0838844bbdb981990ecdce56d3e43f9d82540e77"
+            }
+          ],
+          "expected_source_facts": [
+            "Males 145,835 deaths, rates 670.2 uncorrected and 692.8 corrected. Females 113,061 deaths, rates 459.1 and 472.4.",
+            "Rates per 100,000 US standard population. Correction for race and Hispanic-origin misclassification on death certificates."
+          ],
+          "evidence_anchors": [
+            "145,835",
+            "670.2",
+            "692.8",
+            "113,061",
+            "459.1",
+            "472.4",
+            "misclassification"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Cover 2023 US mortality. Give life expectancy and its increase, the change in the age-adjusted death rate with both levels, the age groups with lower rates, the top three causes and whether infant mortality changed significantly. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "4a2f7bbead6c391e74862ffdf75f060d6a79daa0849ee3e7322d0a65d74e52ae"
+            }
+          ],
+          "expected_source_facts": [
+            "Life expectancy 78.4 years, up 0.9, age-adjusted rate fell 6% from 798.8 to 750.5 per 100,000 standard population, rates fell at ages five and older.",
+            "Heart disease, cancer and unintentional injuries led. Infant mortality did not change significantly."
+          ],
+          "evidence_anchors": [
+            "78.4",
+            "798.8",
+            "750.5",
+            "5 years",
+            "unintentional injuries",
+            "560.2"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "prices",
+      "url": "https://www.census.gov/construction/nrs/pdf/newressales_202503.pdf",
+      "source_sha256": "253a50ddc533aa9bc064ffb9f6c89efa979aabfe2a0660458d482f8c11748ab9",
+      "pdf_pages": 5,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In Table 2a, compare 2023 and 2024 annual new house sales overall, under $300,000 and at $1,000,000 and over. Include the units and meaning of (r). Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "661ed9adb545793dc2189433492472e3fbb0ea5b628d59d0c5493c71747f605d"
+            }
+          ],
+          "expected_source_facts": [
+            "In thousands, totals 666 and 686, under $300,000 92 and 113, $1 million and over 35 and 37.",
+            "The 2024 (r) means revised."
+          ],
+          "evidence_anchors": [
+            "666",
+            "686",
+            "113",
+            "35",
+            "37",
+            "Revised"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain new US home sales for March 2025. Include the annualized sales rate and both monthly and yearly comparisons with their margins of error, end-of-month inventory, months of supply and median and average sale prices. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "86b19210d093c3d7f3339d0bcf487b239593f87bab7b2b8837c59dc2b22f6090"
+            }
+          ],
+          "expected_source_facts": [
+            "Seasonally adjusted annual rate 724,000, up 7.4% ±20.5% monthly and 6.0% ±14.5% yearly.",
+            "503,000 for sale, 8.3 months, median $403,600 and average $497,700."
+          ],
+          "evidence_anchors": [
+            "724,000",
+            "20.5 percent",
+            "14.5 percent",
+            "503,000",
+            "8.3 months",
+            "403,600",
+            "497,700"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "weather",
+      "url": "https://www.nhc.noaa.gov/data/tcr/AL102023_Idalia.pdf",
+      "source_sha256": "d05033440d803f868ed1fc51e85720035d81b731b14c221a7d50bb6e44e455f3",
+      "pdf_pages": 47,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "From Table 1, compare Idalia's best track at 0600 and 1200 UTC on 30 August 2023. Give latitude, longitude, central pressure and wind speed at each time, with units. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 15,
+              "extracted_page_sha256": "5fb0560d7e3ee16f43c2df147523d90195cfca6f1e7f0e90f8f61713e4c31fbb"
+            }
+          ],
+          "expected_source_facts": [
+            "0600 UTC 28.3°N 84.5°W 945 mb and 105 kt.",
+            "1200 UTC 30.0°N 83.5°W 954 mb and 100 kt."
+          ],
+          "evidence_anchors": [
+            "28.3",
+            "84.5",
+            "945",
+            "105",
+            "30.0",
+            "83.5",
+            "954",
+            "100"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain Idalia's intensification and landfall in Florida. Include the conditions for strengthening, time, category and winds at peak, likely cause of weakening, time, place and winds at landfall and when it fell below hurricane strength. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "f80bfcfb1fd27732edfbeaaa52953efee1738c4f299d17d90e66812661971bde"
+            }
+          ],
+          "expected_source_facts": [
+            "Warm deep Loop Current waters and moist air with low shear. Peak around 0900 UTC August 30 as category 4 with 115 kt, likely weakened with an eyewall replacement cycle.",
+            "Landfall near Keaton Beach about 1145 UTC with 100 kt. Below hurricane strength over southern Georgia about six hours later."
+          ],
+          "evidence_anchors": [
+            "Loop Current",
+            "115-kt",
+            "0900 UTC",
+            "eyewall",
+            "Keaton Beach",
+            "1145 UTC",
+            "100 kt",
+            "Georgia"
+          ]
+        }
+      ]
+    }
+  ]
+}

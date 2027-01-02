@@ -77,28 +77,28 @@ export const ChatGreetingPicker: React.FC<Props> = (props) => {
   const text = option ? replaceUserDisplayNamePlaceholders(option.text, userDisplayName, preview.character?.name) : ""
   const name = preview.character?.name || t("sidepanel:greetingPicker.character", "AI character")
   return <section aria-label={t("sidepanel:greetingPicker.opening", "{{name}} opening", { name })}
-    className={`w-full min-w-0 rounded-xl border border-border bg-surface p-3 text-sm text-text ${props.className || ""}`}>
+    className={`w-full min-w-0 [overflow-wrap:anywhere] rounded-xl border border-border bg-surface p-3 text-body text-text ${props.className || ""}`}>
     <h2 className="font-semibold">{name}</h2>
-    <p className="mt-1 text-xs text-text-muted">{t("sidepanel:greetingPicker.previewHelp", "Choose who begins. Previewing an opening does not add a message.")}</p>
+    <p className="mt-1 text-caption text-text-muted">{t("sidepanel:greetingPicker.previewHelp", "Choose who begins. Previewing an opening does not add a message.")}</p>
     <div className="mt-3 flex flex-wrap gap-2">
       {option && <button type="button" disabled={busy || Boolean(props.blockedReason) || preview.loading || preview.unavailable || !option.seed || !props.onStartGreeting}
-        onClick={() => void start()} className="min-h-9 rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground focus-visible:outline focus-visible:outline-2 disabled:opacity-60">
+        onClick={() => void start()} className="min-h-10 max-w-full rounded-lg [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11 bg-primary px-3 py-2 text-body text-primary-foreground focus-visible:outline focus-visible:outline-2 disabled:opacity-60">
         {starting ? t("sidepanel:greetingPicker.starting", "Saving opening…") : t("sidepanel:greetingPicker.start", "Start with this greeting")}
       </button>}
       <button type="button" disabled={busy} onClick={props.onStartWithMessage}
-        className="min-h-9 rounded-md border border-border px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 disabled:opacity-60">
+        className="min-h-10 max-w-full rounded-lg [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11 border border-border px-3 py-2 text-body focus-visible:outline focus-visible:outline-2 disabled:opacity-60">
         {option ? t("sidepanel:greetingPicker.ownMessage", "Start with your message") : t("sidepanel:greetingPicker.firstMessage", "Write the first message")}
       </button>
     </div>
-    {props.blockedReason && <p role="status" className="mt-2 text-xs text-text-muted">{props.blockedReason}</p>}
-    {preview.loading && <p role="status" className="mt-2 text-xs text-text-muted">{t("sidepanel:greetingPicker.loading", "Loading character opening…")}</p>}
-    {preview.unavailable && <div role="status" className="mt-2 text-xs text-text-muted">
+    {props.blockedReason && <p role="status" className="mt-2 text-caption text-text-muted">{props.blockedReason}</p>}
+    {preview.loading && <p role="status" className="mt-2 text-caption text-text-muted">{t("sidepanel:greetingPicker.loading", "Loading character opening…")}</p>}
+    {preview.unavailable && <div role="status" className="mt-2 text-caption text-text-muted">
       <p>{t("sidepanel:greetingPicker.unavailable", "Could not refresh this card. Review the connection before saving an opening.")}</p>
-      <button type="button" disabled={busy} onClick={() => { setError(null); preview.retry() }} className="mt-2 min-h-9 rounded-md border border-border px-3 py-2 focus-visible:outline focus-visible:outline-2">{t("sidepanel:greetingPicker.retry", "Retry loading opening")}</button>
+      <button type="button" disabled={busy} onClick={() => { setError(null); preview.retry() }} className="mt-2 min-h-10 max-w-full rounded-lg [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11 border border-border px-3 py-2 focus-visible:outline focus-visible:outline-2">{t("sidepanel:greetingPicker.retry", "Retry loading opening")}</button>
     </div>}
-    {option && !option.seed && <p className="mt-2 text-xs text-text-muted">{t("sidepanel:greetingPicker.unsupported", "This opening cannot be saved with the server’s greeting options. Write your message or review the character card.")}</p>}
-    {text && <div className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-surface2 p-3 text-sm">{text}</div>}
-    {options.length > 1 && <details className="mt-3 text-xs">
+    {option && !option.seed && <p className="mt-2 text-caption text-text-muted">{t("sidepanel:greetingPicker.unsupported", "This opening cannot be saved with the server’s greeting options. Write your message or review the character card.")}</p>}
+    {text && <div className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-surface2 p-3 text-body">{text}</div>}
+    {options.length > 1 && <details className="mt-3 text-caption">
       <summary className="cursor-pointer">{t("sidepanel:greetingPicker.alternates", "Alternate greetings")}</summary>
       <div className="mt-2 flex min-w-0 items-center gap-2">
         <Select aria-label={t("sidepanel:greetingPicker.choose", "Choose greeting")} value={option?.id} disabled={busy}
@@ -107,12 +107,12 @@ export const ChatGreetingPicker: React.FC<Props> = (props) => {
             return { value: entry.id, label, title: label }
           })}
           onChange={(id: string) => { setChoice({ characterId: String(preview.character?.id), id }); setError(null) }} />
-        <button type="button" disabled={busy} className="min-h-9 rounded-md border border-border px-2 focus-visible:outline focus-visible:outline-2"
+        <button type="button" disabled={busy} className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-border focus-visible:outline focus-visible:outline-2 [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11"
           aria-label={t("sidepanel:greetingPicker.reroll", "Reroll")}
           onClick={() => { const rest = options.filter(entry => entry !== option); const next = rest[Math.floor(Math.random() * rest.length)]; setChoice({ characterId: String(preview.character?.id), id: next.id }); setError(null) }}><RefreshCcw className="h-4 w-4" /></button>
       </div>
     </details>}
-    {starting && <p role="status" className="mt-2 text-xs">{t("sidepanel:greetingPicker.startingHelp", "Saving the character’s opening. Your message has not been sent.")}</p>}
-    {error?.current() && <p role="alert" className="mt-2 text-xs text-danger">{error.text}</p>}
+    {starting && <p role="status" className="mt-2 text-caption">{t("sidepanel:greetingPicker.startingHelp", "Saving the character’s opening. Your message has not been sent.")}</p>}
+    {error?.current() && <p role="alert" className="mt-2 text-caption text-danger">{error.text}</p>}
   </section>
 }

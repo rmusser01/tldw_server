@@ -1,0 +1,279 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "maintain-extension-negative",
+      "text": "The chapter proposes extending the standards of Executive Order 12866 to Treasury regulatory actions for the first time. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The President should maintain Executive Order (EO) 12866,<sup>4</sup> the foundation of OIRA’s review of regulatory actions. The Administration should likewise maintain the recent extension of those standards to regulatory actions of the U.S. Department of the Treasury."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Maintaining an existing extension differs from introducing it.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "maintain-extension-positive",
+      "text": "The chapter proposes keeping the recent extension of Executive Order 12866 standards to Treasury regulatory actions. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The President should maintain Executive Order (EO) 12866,<sup>4</sup> the foundation of OIRA’s review of regulatory actions. The Administration should likewise maintain the recent extension of those standards to regulatory actions of the U.S. Department of the Treasury."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Maintaining an existing extension differs from introducing it.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "location-attachment-negative",
+      "text": "The passage says Section 702 permits the intelligence community to target foreign terrorists only if they are non-U.S. persons physically in the United States. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Section 702 of FISA, for example, allows the IC to target foreign terrorists, spies, cyber hackers, and other bad actors (but only if they are non-U.S. persons) when their communications pass through the United States."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The geographical condition applies to communications.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "location-attachment-positive",
+      "text": "The passage says Section 702 permits the intelligence community to target foreign terrorists who are non-U.S. persons when their communications pass through the United States. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Section 702 of FISA, for example, allows the IC to target foreign terrorists, spies, cyber hackers, and other bad actors (but only if they are non-U.S. persons) when their communications pass through the United States."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The geographical condition applies to communications.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "provider-class-negative",
+      "text": "HUD should seek statutory authority to end Housing First directives for all homelessness providers. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "HUD should implement administrative changes in regulation and guidance and seek statutory authority to end all Housing First directives of Continuum of Care (CoC) grantees and contract homelessness providers in addition to establishing restrictions on local Housing First policies where HUD grant funds are used."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The contract qualifier limits which providers are covered.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "provider-class-positive",
+      "text": "HUD should seek statutory authority to end Housing First directives for contract homelessness providers. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "HUD should implement administrative changes in regulation and guidance and seek statutory authority to end all Housing First directives of Continuum of Care (CoC) grantees and contract homelessness providers in addition to establishing restrictions on local Housing First policies where HUD grant funds are used."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The contract qualifier limits which providers are covered.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "injunction-purpose-negative",
+      "text": "The chapter recommends that the NLRB increase the use of section 10(j) injunctions specifically for reinstatement. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The NLRB should increase its use of 10(j) and should articulate guidelines for situations in which it intends to seek injunctive relief; the board should delegate authority to pursue such injunctions to the general counsel and the general counsel should establish a policy of considering them expeditiously in all retaliation cases identified by regional offices."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The passage does not specify reinstatement as the purpose.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "injunction-purpose-positive",
+      "text": "The chapter recommends that the NLRB increase its use of section 10(j) injunctive relief. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The NLRB should increase its use of 10(j) and should articulate guidelines for situations in which it intends to seek injunctive relief; the board should delegate authority to pursue such injunctions to the general counsel and the general counsel should establish a policy of considering them expeditiously in all retaliation cases identified by regional offices."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The passage does not specify reinstatement as the purpose.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "conditional-tax-effect-negative",
+      "text": "The chapter says that reducing marginal tax rates alone will sharply reduce tax compliance costs. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The Treasury Department should develop and promote tax reform legislation that will promote prosperity. To accomplish this, tax reform should improve incentives to work, save, and invest. This, in turn, is accomplished primarily by reducing marginal tax rates,<sup>13</sup> reducing the cost of capital<sup>14</sup> and broadening the tax base to eliminate tax-induced economic distortions by eliminating special-interest tax credits, deductions, and exclusions. Tax compliance costs will decline precipitously if the tax system is substantially simplified."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The projected reduction in compliance costs depends on substantial simplification.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "conditional-tax-effect-positive",
+      "text": "The chapter says that tax compliance costs will fall sharply if the tax system is substantially simplified. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The Treasury Department should develop and promote tax reform legislation that will promote prosperity. To accomplish this, tax reform should improve incentives to work, save, and invest. This, in turn, is accomplished primarily by reducing marginal tax rates,<sup>13</sup> reducing the cost of capital<sup>14</sup> and broadening the tax base to eliminate tax-induced economic distortions by eliminating special-interest tax credits, deductions, and exclusions. Tax compliance costs will decline precipitously if the tax system is substantially simplified."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The projected reduction in compliance costs depends on substantial simplification.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "cost-object-negative",
+      "text": "The chapter says the proposed SEC climate reporting rule would quadruple all operating costs of public companies. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "For example, the current SEC has proposed a climate change reporting rule that would _quadruple_ the costs of being a public company."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The projected cost relates to public company status.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "cost-object-positive",
+      "text": "The chapter says the proposed SEC climate reporting rule would quadruple the costs of being a public company. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "For example, the current SEC has proposed a climate change reporting rule that would _quadruple_ the costs of being a public company."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The projected cost relates to public company status.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "commission-size-negative",
+      "text": "The chapter urges the President to oppose any reduction in the number of FEC commissioners from six, including a reduction to four. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The President should vigorously oppose all efforts, as proposed, for example, in Section 6002 of the “For the People Act of 2021,”**<sup>14</sup> **to change the structure of the FEC to reduce the number of commissioners from six to five or another odd number."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The recommendation specifically concerns a proposed odd number of commissioners.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "commission-size-positive",
+      "text": "The chapter urges the President to oppose reducing the number of FEC commissioners from six to five or another odd number. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The President should vigorously oppose all efforts, as proposed, for example, in Section 6002 of the “For the People Act of 2021,”**<sup>14</sup> **to change the structure of the FEC to reduce the number of commissioners from six to five or another odd number."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The recommendation specifically concerns a proposed odd number of commissioners.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

@@ -23,7 +23,7 @@ describe("MyChatIdentityMenu", () => {
       />
     )
 
-    expect(screen.getByRole("heading", { name: "My Chat Identity" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "My Chat Identity" })).toHaveClass("text-label", "uppercase")
     expect(screen.getByRole("button", { name: "Set your name" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Upload your image" })).toBeInTheDocument()
     expect(

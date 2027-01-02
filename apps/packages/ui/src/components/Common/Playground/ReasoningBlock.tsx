@@ -68,7 +68,7 @@ export function ReasoningBlock({
                 {t("reasoning.thought", "Model's reasoning (optional)")}
               </span>
               {reasoningTimeTaken != null && (
-                <span className="text-label text-text-subtle">
+                <span className="text-caption text-text-subtle">
                   {humanizeMilliseconds(reasoningTimeTaken)}
                 </span>
               )}
@@ -78,7 +78,7 @@ export function ReasoningBlock({
             <>
               <React.Suspense
                 fallback={
-                  <p className={`text-body text-text-muted ${assistantTextClass}`}>
+                  <p className={`text-text-muted ${assistantTextClass}`}>
                     {t("reasoning.loading")}
                   </p>
                 }

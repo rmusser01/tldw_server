@@ -279,14 +279,14 @@ describe("NotesManagerPage stage 47 save state and recovery", () => {
     expect(createCalls()).toHaveLength(1)
   })
 
-  it("announces Saved for a loaded versioned Note and Unsaved changes after editing", async () => {
+  it("announces a loaded note once and keeps edits quiet", async () => {
     renderPage()
     fireEvent.click(screen.getByText("Open saved note"))
     await waitFor(() => expect(screen.getByTestId("notes-save-status")).toHaveAttribute("data-state", "saved"))
     expect(screen.getByTestId("notes-save-status")).toHaveTextContent("Saved")
     // Outcomes are announced from one polite region; the pill itself is not live (NS-06).
-    expect(screen.getByTestId("notes-save-status-announcement")).toHaveAttribute("aria-live", "polite")
-    expect(screen.getByTestId("notes-save-status-announcement")).toHaveTextContent("Saved")
+    expect(screen.getByTestId("live-announcer-polite")).toHaveAttribute("aria-live", "polite")
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("Saved")
     expect(screen.getByTestId("notes-editor-revision-meta")).toHaveTextContent("Version 1")
     expect(createCalls()).toHaveLength(0)
     fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
@@ -294,6 +294,7 @@ describe("NotesManagerPage stage 47 save state and recovery", () => {
     })
     expect(screen.getByTestId("notes-save-status")).toHaveAttribute("data-state", "dirty")
     expect(screen.getByTestId("notes-save-status")).toHaveTextContent("Unsaved changes")
+    expect(screen.getByTestId("live-announcer-polite")).not.toHaveTextContent("Unsaved changes")
   })
 
   it.each([
@@ -380,7 +381,7 @@ describe("NotesManagerPage stage 47 save state and recovery", () => {
     expect(appStatus.children).toHaveLength(1)
     if (status !== null) {
       await waitFor(() => expect(screen.getByTestId("notes-save-status")).toHaveAttribute("data-state", status))
-      expect(screen.getByTestId("notes-save-status-announcement")).toBeEmptyDOMElement()
+      expect(screen.queryByTestId("notes-save-status-announcement")).not.toBeInTheDocument()
     }
   })
 

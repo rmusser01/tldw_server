@@ -1,0 +1,297 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "wind",
+      "url": "https://www.energy.gov/sites/prod/files/2013/12/f5/small_wind_guide.pdf",
+      "source_sha256": "c59f4873ed20ee84bdb3248b16971a4afaac33946b38ba18497e7ee94b5f487e",
+      "pdf_pages": 27,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare guyed and self-supporting towers for a small home wind turbine. Explain which type most homes use, how cost and installation compare, and what space the guy wires require. What extra expense, maintenance benefit and usual turbine size does the guide associate with tilt-down towers, and what can owners do in hazardous weather? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "eb54e4943bdd551836db61c10cec11c318ecb907317a231bed3b6ab2ff858ecc"
+            },
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "0eac91f4a46a357046dbf7c97658d327056140d2825d3803f548a6fc520c80ab"
+            }
+          ],
+          "expected_source_facts": [
+            "Most home systems use guyed towers. They cost less and are easier to install than free-standing ones.",
+            "The radius for the guys needs half to three quarters of tower height.",
+            "A tilt-down tower costs more but simplifies maintenance on smaller, light turbines, usually at or below 5 kW.",
+            "The tower can be lowered to the ground in hazardous weather."
+          ],
+          "evidence_anchors": [
+            "guyed tower",
+            "guy radius",
+            "more expensive",
+            "5 kW or less",
+            "such as hurricanes"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about batteries in stand-alone small wind systems. Say why they need storage and a charge controller, why deep-cycle batteries suit this use (give the cycling figures) and why automotive batteries are discouraged. Explain when a user needs an inverter and the trade-off it entails. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "0eac91f4a46a357046dbf7c97658d327056140d2825d3803f548a6fc520c80ab"
+            },
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "7d60999dfc7f42c5491ac0e9e76d2b485f3b23f4b630b477b2cfc409e7245c3c"
+            }
+          ],
+          "expected_source_facts": [
+            "Batteries store surplus for calm periods. The controller prevents overcharging.",
+            "Deep-cycle batteries can repeatedly discharge and recharge 80% of capacity hundreds of times.",
+            "Shallow-cycle automotive batteries have a short life in deep cycling.",
+            "Standard AC appliances need an inverter to convert battery DC to AC, slightly reducing efficiency."
+          ],
+          "evidence_anchors": [
+            "wind is calm",
+            "overcharging",
+            "80%",
+            "automotive batteries",
+            "slightly lowers"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ice",
+      "url": "https://www.nps.gov/grte/planyourvisit/upload/glaciers-access.pdf",
+      "source_sha256": "24939ccaf89be16f34db29dc3c20968348782812090438f38a492b051d1bb65e",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare a moving glacier and a remnant glacier in Grand Teton. How do gravity and the ice's own weight matter, what changes when movement stops, why do crevasses suggest motion, and how does the park's typical flow differ between summer and winter? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "c419367710c4e688cc5be334c1505a0121d5e9ef6c8d60394dbb4dfaff7f41a4"
+            }
+          ],
+          "expected_source_facts": [
+            "Gravity moves ice downhill and the ice deforms under its own weight.",
+            "Stationary ice and snow become a permanent snowfield or remnant glacier.",
+            "Cracks in the brittle surface suggest movement because more ductile ice underneath flows around obstacles or bends.",
+            "These small, relatively flat glaciers probably move less than a few inches daily in summer. Winter freezing to bedrock stops flow."
+          ],
+          "evidence_anchors": [
+            "due to gravity",
+            "permanent snowfield",
+            "brittle upper layer",
+            "a few inches per day",
+            "freezes to the bedrock"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about what glacier retreat means in Grand Teton. Explain how winter accumulation and summer melt determine advance or retreat, how the toe can retreat even as ice flows, and why glacier water matters. Name the two periods of brief advance during the general retreat and two ways to track retreat. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "c419367710c4e688cc5be334c1505a0121d5e9ef6c8d60394dbb4dfaff7f41a4"
+            },
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "c8317bc7f22a12a716d6b4ea894b0303229e822ceab94490cca58c5e11a203c2"
+            }
+          ],
+          "expected_source_facts": [
+            "Over a run of years, more accumulation than melt leads to advance. In retreat, melt at the toe outruns the ice flow.",
+            "Glaciers supply late-season water and cold water year-round for native aquatic species.",
+            "Short advances occurred in 1975–83 and 2006–09.",
+            "Two of length, area or volume loss track retreat."
+          ],
+          "evidence_anchors": [
+            "winter snow accumulation",
+            "toe will melt",
+            "late-season water",
+            "1975",
+            "2006",
+            "surface area"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sea",
+      "url": "https://pubs.usgs.gov/fs/2010/3099/pdf/fs20103099.pdf",
+      "source_sha256": "8f96749ac5dd332c61710bca7bce4442fbf3831324fa541f79de571d7d47939a",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the planned measurements of ecosystem productivity, watershed inputs and sea otter nutrition in the Pacific nearshore study. Specify the animal growth measure, satellite and station data for productivity, two examples of watershed station measurements and both approaches to diet. Distinguish plans from results. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "1a337a76e585c611cad0f8925336df6a5f398441de52dbe5eee6c7162123ec80"
+            }
+          ],
+          "expected_source_facts": [
+            "Annual growth of nearshore fish is one productivity measure.",
+            "Satellite ocean temperature and chlorophyll, plus station air temperature and wind velocity, help estimate productivity.",
+            "Watershed inputs use remote sensing and hydrographic stations measuring two of rainfall, streamflow and chemical concentrations.",
+            "Diet uses direct observations of foraging and stable isotope analysis of whiskers. These are plans."
+          ],
+          "evidence_anchors": [
+            "annual growth rates",
+            "chlorophyll concentrations",
+            "hydrographic stations",
+            "direct observation",
+            "whiskers"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about the purpose of the Pacific nearshore sea otter study. Identify its geographic range and the number of populations, including how many are listed as threatened. Contrast three ocean challenges with the kinds of pollution coming from land and explain what comparing otter populations is intended to reveal. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "5a9156953058912b127ba7ca9cceedaddcc4c34a0f4e97924f4f6828afc7b560"
+            },
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "1a337a76e585c611cad0f8925336df6a5f398441de52dbe5eee6c7162123ec80"
+            }
+          ],
+          "expected_source_facts": [
+            "The study ranges from Alaska to California and compares six populations, two listed as threatened.",
+            "Ocean threats include acidification, sea level rise and warming.",
+            "Growing coastal populations are associated with biological, geological and chemical pollution on land.",
+            "It seeks factors explaining differences in otter density and abundance or indicators of coastal ecosystem health. Findings are prospective."
+          ],
+          "evidence_anchors": [
+            "California",
+            "Alaska",
+            "six geographically distinct",
+            "two populations",
+            "acidification",
+            "geological",
+            "density and abundance"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cavern",
+      "url": "https://www.nps.gov/cave/planyourvisit/upload/cave_geology.pdf",
+      "source_sha256": "e5543cf1ce7b2cd448a4808c262d084aae14235f7b7dc4cbe4de1e4e044a1fcd",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the acid that formed most limestone caves with the unusually aggressive process in the Guadalupe Mountains. Explain how each acid forms, which way dissolution proceeds in the local case, how the process affects chamber size and why gypsum is a clue. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "a348a4888968563b1d42066a2a3495348d8e44ec080bed3aa13407f503ef69f9"
+            }
+          ],
+          "expected_source_facts": [
+            "Water from rain or snowmelt takes up carbon dioxide from air and soil to form weak carbonic acid in ordinary caves.",
+            "Hydrogen sulfide rising from petroleum reservoirs mixed with oxygen at the water table, forming sulfuric acid.",
+            "Local dissolution proceeded from the bottom up, making unusually large chambers.",
+            "Gypsum is a by-product of the reaction of sulfuric acid with limestone."
+          ],
+          "evidence_anchors": [
+            "carbonic acid",
+            "hydrogen sulfide",
+            "bottom upward",
+            "large chambers",
+            "by-product"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about how Carlsbad Caverns' cave decorations grow. Include when growth could begin, how water picks up and then deposits minerals, the distinction between stalactites and stalagmites, and how soil decay and rainfall affect the rate of growth. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "32f897e255726b7073db0addeb4129653677e8936c127d01b4aa926bc844bcec"
+            }
+          ],
+          "expected_source_facts": [
+            "The chamber first had to drain.",
+            "Water gains carbon dioxide, becomes mildly acidic and dissolves limestone. It releases carbon dioxide in the cave and leaves mineral behind as drops fall or evaporate.",
+            "Stalactites form on ceilings, stalagmites from minerals deposited on floors.",
+            "More organic decay increases soil carbon dioxide and acidity, allowing more mineral transport. Rainfall also affects growth."
+          ],
+          "evidence_anchors": [
+            "drained",
+            "mineral deposit",
+            "stalactite",
+            "stalagmites",
+            "decay",
+            "rainfall"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flight",
+      "url": "https://www.nasa.gov/wp-content/uploads/2019/08/nosl-grc-ps-01985-aeronautics-module.pdf",
+      "source_sha256": "3f66a554abd5701f466d837c4d5c2ae91f69be92efd0d1cc48a01b838c0fdc09",
+      "pdf_pages": 90,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare drag and lift in the student background on flight. What does each oppose, why does streamlining change drag, where does most lift come from and how is lift directed relative to the flow? Name three factors affecting its magnitude. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 18,
+              "extracted_page_sha256": "cd086caa4074c4b08ff3f614c0c378c391c0e46fc9c243c524879d64229567c2"
+            }
+          ],
+          "expected_source_facts": [
+            "Air resistance acts against forward motion or thrust. Air flows more easily around streamlined than bulky shapes, producing less drag.",
+            "Lift opposes weight and comes from the whole aircraft, especially its wings.",
+            "Lift acts perpendicular to the flow.",
+            "Shape, size and velocity influence its magnitude."
+          ],
+          "evidence_anchors": [
+            "drag works against thrust",
+            "streamlined plane",
+            "most of the lift",
+            "perpendicular",
+            "velocity"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about the Montgolfier brothers' first balloon experiments as described in the history of aeronautics. Relate the initial observation to the paper bag experiment, contrast their explanation with the later scientific one, and describe the September 1783 flight. Include its passengers, balloon materials, height reached and what happened to the passengers. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "60a8d8015641b07b304313982f6c70528182108e8f0dd638a20f206e31866f4e"
+            }
+          ],
+          "expected_source_facts": [
+            "Rising bits of charred paper prompted the brothers to hold downward-opening bags over a fire and then release them. The bags rose.",
+            "They credited smoke. Heating lowers air density and creates buoyancy in cooler air.",
+            "A cloth and paper balloon carried a sheep, a rooster and a duck.",
+            "It rose over 500 metres and all three survived."
+          ],
+          "evidence_anchors": [
+            "charred paper",
+            "open end downward",
+            "less dense",
+            "rooster",
+            "cloth and paper",
+            "500 meters",
+            "survived"
+          ]
+        }
+      ]
+    }
+  ]
+}

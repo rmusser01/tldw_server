@@ -1,3 +1,4 @@
+import { toolbar } from "@/styles/tokens/toolbar"
 import React from "react"
 import { useTranslation } from "react-i18next"
 
@@ -64,7 +65,7 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
         {tagLabel}
         <select
           aria-label={tagLabel}
-          className="h-8 max-w-[180px] border border-border bg-bg px-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          className={`${toolbar.field} max-w-[180px] border border-border bg-bg pl-2 text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
           value={(pendingTag === undefined ? tag : pendingTag) ?? ""}
           onChange={(event) => setPendingTag(event.target.value || null)}>
           <option value="">
@@ -79,7 +80,7 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
           ))}
         </select>
       </label>
-      <label className="flex h-9 items-center gap-2 whitespace-nowrap text-sm text-text">
+      <label className={toolbar.toggle}>
         <input
           type="checkbox"
           checked={linkedOnly}
@@ -94,11 +95,11 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
         })}
       </label>
       {linkedOnly && (
-        <label className="flex min-w-0 flex-col gap-1 text-label text-text">
+        <label className="flex min-w-0 flex-col gap-0.5 text-xs text-text-muted">
           {t("option:notesSearch.graphMinimumConnections", { defaultValue: "Minimum connections" })}
           <select
             aria-describedby={minimumConnections > 1 ? connectionsHintId : undefined}
-            className="h-8 border border-border bg-bg px-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            className={`${toolbar.field} border border-border bg-bg pl-2 text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
             value={minimumConnections}
             onChange={(event) => onMinimumConnectionsChange(Number(event.target.value))}>
             {[1, 2, 3, 5, 10].map((minimum) => (
@@ -108,7 +109,7 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
         </label>
       )}
       {onOrphansOnlyChange && (
-        <label className="flex h-9 items-center gap-2 whitespace-nowrap text-sm text-text">
+        <label className={toolbar.toggle}>
           <input
             type="checkbox"
             checked={orphansOnly}

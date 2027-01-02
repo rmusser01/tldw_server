@@ -380,7 +380,7 @@ export const CurrentChatModelSettings = ({
     if (!source?.()) return
     modal.confirm({
       title: t("modelSettings.discardTitle", "Discard unsaved settings?"),
-      content: t("modelSettings.discardHelp", "Staged settings will be discarded. Model choices and conversation changes already applied remain in effect."),
+      content: t("modelSettings.discardHelp", "Staged settings will be discarded. Model choices and chat changes already applied remain in effect."),
       okText: t("discard", "Discard"),
       cancelText: t("keepEditing", "Keep editing"),
       onOk: close
@@ -853,7 +853,7 @@ export const CurrentChatModelSettings = ({
           <div className="flex flex-col min-w-0">
             <span className="truncate">{optionDisplay}</span>
             {(hasVision || hasTools || hasFast) && (
-              <div className="mt-0.5 flex flex-wrap gap-1 text-[10px]">
+              <div className="mt-0.5 flex flex-wrap gap-1 text-caption">
                 {hasVision && (
                   <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-primary">
                     Vision
@@ -878,7 +878,7 @@ export const CurrentChatModelSettings = ({
       if (!groups.has(providerKey)) {
         groups.set(providerKey, {
           label: (
-            <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-text-subtle">
+            <div className="flex items-center gap-1.5 text-label font-medium uppercase tracking-wide text-text-subtle">
               <ProviderIcons provider={providerIconKey} className="h-3 w-3" />
               <span>{providerLabel}</span>
             </div>
@@ -965,7 +965,7 @@ export const CurrentChatModelSettings = ({
         },
         {
           key: "conversation",
-          label: t("modelSettings.tabs.conversation", "Conversation"),
+          label: t("modelSettings.tabs.conversation", "Chat"),
           children: (
             <ConversationTab
               key={renderedView.revision}
@@ -1153,12 +1153,12 @@ export const CurrentChatModelSettings = ({
         {modalContextHolder}
         <div className="mb-3 space-y-2">
           {!sceneOnly ? (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted">
+            <div className="flex flex-wrap items-center gap-1.5 text-caption text-text-muted">
               <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
-                {t("modelSettings.scopePillConversation", "This conversation")}
+                {t("modelSettings.scopePillConversation", "This chat")}
               </span>
               <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
-                {t("modelSettings.scopePillModelDefault", "Provider:model default")}
+                {t("modelSettings.scopePillModelDefault", "Model default")}
               </span>
               <span className="rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text">
                 {t("modelSettings.scopePillDevice", "Device preference")}
@@ -1166,7 +1166,7 @@ export const CurrentChatModelSettings = ({
             </div>
           ) : null}
           <p className="text-xs text-text-subtle">
-            {sceneOnly ? t("modelSettings.localSceneHelp", "This scene is saved on this device. Verify your server account to edit model defaults.") : chatLevelSampling ? t("modelSettings.scopeHelpChat", "Temperature, top-p, top-k and penalties are saved with this chat; Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat.") : t("modelSettings.scopeHelp", "Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat.")}
+            {sceneOnly ? t("modelSettings.localSceneHelp", "This scene is saved on this device. Verify your server account to edit model defaults.") : chatLevelSampling ? t("modelSettings.scopeHelpChat", "Temperature, top-p, top-k and penalties are saved with this chat. Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Select Save to use the new defaults and scene edits for future replies. API and model choices take effect immediately. Chat controls are saved separately for this chat.") : t("modelSettings.scopeHelp", "Model and Advanced parameters are defaults for the selected model. Select Save to use the new defaults and scene edits for future replies. API and model choices take effect immediately. Chat controls are saved separately for this chat.")}
           </p>
         </div>
         {profileUnavailable && !sceneUnavailable ? (
@@ -1305,7 +1305,7 @@ export const CurrentChatModelSettings = ({
                 />
               </div>
               <div className="sticky bottom-0 z-20 mt-4 border-t border-border bg-surface py-3">
-                {conversationDirty && <p className="mb-2 text-xs text-text-muted">{t("modelSettings.conversationPendingHelp", "Apply or cancel conversation changes before saving model settings.")}</p>}
+                {conversationDirty && <p className="mb-2 text-xs text-text-muted">{t("modelSettings.conversationPendingHelp", "Apply or cancel chat changes before saving model settings.")}</p>}
                 <Button htmlType="button" disabled={saving || conversationPending} onClick={() => {
                   if (!conversationDraftRef.current.pending && isEditorCurrent()) setOpen(false)
                 }}>
@@ -1315,7 +1315,7 @@ export const CurrentChatModelSettings = ({
                   type="submit"
                   aria-busy={saving}
                   disabled={saving || conversationDirty || conversationPending || !sceneReady}
-                  className="inline-flex w-full items-center justify-center rounded-md border border-transparent bg-primary px-3 py-2 min-h-[40px] text-sm font-medium text-surface shadow-sm transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50">
+                  className="inline-flex w-full items-center justify-center rounded-lg border border-transparent bg-primary px-3 py-2 min-h-[40px] text-sm font-medium text-surface shadow-sm transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50">
                   {saving ? t("saving", "Saving...") : t("save", "Save")}
                 </button>
               </div>

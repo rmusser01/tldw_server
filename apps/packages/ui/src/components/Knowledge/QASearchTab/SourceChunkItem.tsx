@@ -1,6 +1,8 @@
+import { toSearchResultPreview } from "@/utils/plain-text-preview"
 import React from "react"
+import { QACopyButton } from "./QACopyButton"
 import { Button, Tooltip } from "antd"
-import { Check, Copy, Eye, Pin, Plus } from "lucide-react"
+import { Eye, Pin, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { QADocument } from "../hooks/useQASearch"
 import { highlightText } from "@/utils/text-highlight"
@@ -10,7 +12,7 @@ type SourceChunkItemProps = {
   document: QADocument
   index: number
   query?: string
-  onCopy: (doc: QADocument) => void
+  onCopy: (doc: QADocument) => Promise<void>
   onInsert: (doc: QADocument) => void
   onPin: (doc: QADocument) => void
   onPreview: (doc: QADocument) => void
@@ -36,11 +38,10 @@ export const SourceChunkItem: React.FC<SourceChunkItemProps> = React.memo(
     topScore = null
   }) => {
     const { t } = useTranslation(["sidepanel"])
-    const [copied, setCopied] = React.useState(false)
 
     const text =
       document.content || document.text || document.chunk || ""
-    const snippet = text.slice(0, 400) + (text.length > 400 ? "..." : "")
+    const snippet = toSearchResultPreview(text, 400)
 
     const title =
       (document.metadata as Record<string, unknown>)?.title as string ??
@@ -69,18 +70,12 @@ export const SourceChunkItem: React.FC<SourceChunkItemProps> = React.memo(
             { score: score.toFixed(2) }
           ) as string)
 
-    const handleCopy = () => {
-      onCopy(document)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    }
-
     return (
       <div className="rounded-lg border border-border bg-surface p-3 transition-colors hover:border-accent/50">
         {/* Header */}
-        <div className="flex items-start justify-between gap-2 mb-1">
+        <div className="flex flex-wrap items-start justify-between gap-2 mb-1 [overflow-wrap:anywhere]">
           <div className="flex items-center gap-2 flex-1 min-w-0">
-            <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded bg-surface3 px-1 text-[10px] font-mono text-text-muted flex-shrink-0">
+            <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded bg-surface2 px-1 text-caption font-mono text-text-muted flex-shrink-0">
               {index + 1}
             </span>
             {title && (
@@ -89,7 +84,7 @@ export const SourceChunkItem: React.FC<SourceChunkItemProps> = React.memo(
               </span>
             )}
             {type && (
-              <span className="text-[10px] text-text-muted capitalize flex-shrink-0">
+              <span className="min-w-0 text-caption text-text-muted capitalize">
                 {type}
               </span>
             )}
@@ -98,7 +93,7 @@ export const SourceChunkItem: React.FC<SourceChunkItemProps> = React.memo(
             // The comparison and score are text too, so screen readers get
             // them; the hover title repeats them (CC-10 review).
             <span
-              className="text-xs text-text-muted whitespace-nowrap"
+              className="text-caption text-text-muted"
               title={relevanceDetail}
             >
               {relevanceText}
@@ -108,7 +103,7 @@ export const SourceChunkItem: React.FC<SourceChunkItemProps> = React.memo(
         </div>
 
         {/* Content */}
-        <p className="text-xs text-text-muted line-clamp-4 my-2">
+        <p className="text-caption text-text-muted [overflow-wrap:anywhere] line-clamp-4 my-2">
           {query
             ? highlightText(snippet, query, {
                 highlightClassName: "bg-warn/20 text-text rounded px-0.5"
@@ -117,26 +112,12 @@ export const SourceChunkItem: React.FC<SourceChunkItemProps> = React.memo(
         </p>
 
         {/* Actions */}
-        <div className="flex items-center gap-1">
-          <Tooltip title={t("sidepanel:qaSearch.copyChunk", "Copy chunk")}>
-            <Button
-              type="text"
-              size="small"
-              onClick={handleCopy}
-              icon={
-                copied ? (
-                  <Check className="h-3 w-3 text-success" />
-                ) : (
-                  <Copy className="h-3 w-3" />
-                )
-              }
-              className="text-text-muted hover:text-accent"
-            >
-              {copied
-                ? t("sidepanel:qaSearch.copied", "Copied")
-                : t("sidepanel:qaSearch.copy", "Copy")}
-            </Button>
-          </Tooltip>
+        <div className="flex flex-wrap items-center gap-1">
+          <QACopyButton
+            source={document}
+            label={t("sidepanel:qaSearch.copyChunk", "Copy chunk")}
+            onCopy={() => onCopy(document)}
+          />
 
           <Tooltip
             title={t("sidepanel:qaSearch.insertChunk", "Insert chunk")}

@@ -95,6 +95,84 @@ def _index(db, media_id):
     ]
 
 
+@pytest.mark.parametrize("source", ["matching", "stale", "invalid"])
+def test_analysis_save_retains_only_exact_pdf_page_locations(version_store, source):
+    from tldw_Server_API.app.api.v1.utils.media_analysis import media_source_sha256
+    from tldw_Server_API.app.core.Media.navigation import get_media_page_map
+    from tldw_Server_API.app.core.Media.page_provenance import resolve_navigation_span
+
+    db, _, client, _, media_id, url = version_store
+    text = "First text"
+    metadata = {
+        "page_map_content_hash": media_source_sha256("other text" if source == "stale" else text),
+        "page_map": [
+            {"page_number": 1, "start_char": 0, "end_char": 6, "printed_page_label": "9"},
+            {"page_number": 2, "start_char": 5 if source == "invalid" else 6, "end_char": 10,
+             "printed_page_label": "10"},
+        ],
+    }
+    patch = client.patch(url + "/metadata", json={"safe_metadata": metadata})
+    assert patch.status_code == 200, patch.text
+    for _ in range(2):
+        response = client.post(url + "/versions", json={
+            "source_sha256": media_source_sha256(text), "prompt": "Summarize", "analysis_content": "Brief",
+        })
+        assert response.status_code == 201, response.text
+        pages = get_media_page_map({"id": media_id}, text, db)
+        if source != "matching":
+            assert not pages
+            continue
+        assert pages == metadata["page_map"]
+        chapter = {"id": "chapter", "source": "generated_toc", "target_type": "page", "target_start": 10}
+        assert resolve_navigation_span(chapter, [chapter], pages, len(text), content=text) == (6, 10)
+
+
+def test_only_responses_with_the_text_carry_the_page_map(version_store):
+    from tldw_Server_API.app.api.v1.utils.media_analysis import media_source_sha256
+
+    db, _, client, _, media_id, url = version_store
+    text = "First text"
+    page_map = {
+        "page_map_content_hash": media_source_sha256(text),
+        "page_map": [{"page_number": 1, "start_char": 0, "end_char": len(text)}],
+        "page_map_source_hash": "a" * 64,
+    }
+    assert client.patch(url + "/metadata", json={"safe_metadata": {**ALIASES, **page_map}}).status_code == 200
+
+    lists = [
+        client.get(url + "/versions", params={"include_content": False}).json(),
+        client.get("/api/v1/media/metadata-search", params={"q": "2301.01234"}).json()["results"],
+        client.get("/api/v1/media/by-identifier", params={"pmcid": "PMC456"}).json()["results"],
+    ]
+    for rows in lists:
+        assert [row["safe_metadata"]["pmcid"] for row in rows] == ["456"]
+        assert not page_map.keys() & rows[0]["safe_metadata"].keys()
+    version = lists[0][0]["version_number"]
+    for row in (
+        client.get(url + "/versions", params={"include_content": True}).json()[0],
+        client.get(url + f"/versions/{version}", params={"include_content": True}).json(),
+    ):
+        assert {key: row["safe_metadata"][key] for key in page_map} == page_map
+
+
+def test_a_text_knows_whether_another_one_was_saved_since(version_store):
+    db, _, client, _, media_id, url = version_store
+    versions_repo = DocumentVersionsRepository.from_legacy_db(db)
+
+    def other_text_since(text):
+        return versions_repo.has_other_text_since(media_id, text)
+
+    versions_repo.create(media_id, "First text", analysis_content="Another analysis")
+    assert not other_text_since("First text")
+    versions_repo.create(media_id, "50% of the text, 'quoted'")
+    assert other_text_since("First text")
+    assert not other_text_since("50% of the text, 'quoted'")
+    assert "success" in db.rollback_to_version(media_id, 1)
+    assert client.delete(url + "/versions/1").status_code == 204
+    assert client.delete(url + "/versions/3").status_code == 204
+    assert other_text_since("First text")
+
+
 def test_version_routes_use_the_same_identifiers_and_keep_historical_metadata(version_store):
     db, _, client, _, media_id, url = version_store
     assert client.post(url + "/versions", json={**ORDINARY, "safe_metadata": ALIASES}).status_code == 201  # nosec B101

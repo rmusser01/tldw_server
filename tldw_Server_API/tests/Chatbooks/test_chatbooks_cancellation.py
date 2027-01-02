@@ -44,7 +44,7 @@ def client(tmp_path_factory, monkeypatch):
             from contextlib import nullcontext
             return nullcontext()
 
-        def execute_query(self, sql, params=(), commit=False):
+        def execute_query(self, sql, params=(), commit=False, *, log_params=True):
             sql_norm = " ".join(str(sql).strip().split()).lower()
             if sql_norm.startswith(("update export_jobs set status=status", "update import_jobs set status=status")):
                 return _DummyCursor([])

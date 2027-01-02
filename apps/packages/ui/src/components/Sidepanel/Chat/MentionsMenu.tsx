@@ -1,4 +1,5 @@
 import React from "react"
+import type { TabNotice } from "@/hooks/useTabMentions"
 import { useTranslation } from "react-i18next"
 import { cn } from "@/libs/utils"
 import { comboboxOptionId } from "@/hooks/useComposerCombobox"
@@ -20,6 +21,7 @@ type MentionsMenuProps = {
   onActiveIndexChange: (index: number) => void
   onSelect: (item: MentionMenuItem) => void
   className?: string
+  tabNotice?: TabNotice
   emptyLabel?: string
   /** The listbox id the composer textarea points into (`useComposerCombobox`). */
   listboxId?: string
@@ -32,6 +34,7 @@ export const MentionsMenu: React.FC<MentionsMenuProps> = ({
   onActiveIndexChange,
   onSelect,
   className,
+  tabNotice,
   emptyLabel,
   listboxId = "mentions"
 }) => {
@@ -65,11 +68,12 @@ export const MentionsMenu: React.FC<MentionsMenuProps> = ({
 
   return (
     <>
-      <SuggestionCountStatus open={open} text={countText} />
+      <SuggestionCountStatus open={open} text={tabNotice?.text ?? countText} />
       {open && (
         <div className={cn("z-20", className)}>
           <div className="max-h-48 overflow-auto rounded-md border border-border bg-elevated shadow-lg">
-            {items.length === 0 ? (
+            {tabNotice && <div className="px-3 py-2 text-control text-text-muted">{tabNotice.text}</div>}
+            {items.length === 0 ? !tabNotice && (
               <div className="px-3 py-2 text-xs text-text-muted">
                 {resolvedEmptyLabel}
               </div>

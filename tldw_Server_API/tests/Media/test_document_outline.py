@@ -9,11 +9,10 @@ import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
-from tldw_Server_API.app.api.v1.endpoints.media import document_outline as outline_endpoint
-from tldw_Server_API.app.main import app
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.endpoints.media import document_outline as outline_endpoint
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
-
+from tldw_Server_API.app.main import app
 
 # Sample PDF bytes (minimal valid PDF header for testing)
 # This is NOT a real PDF but enough for mocking purposes
@@ -86,13 +85,6 @@ class TestDocumentOutlineEndpoint:
             "storage_path": "user_1/media/1/original.pdf",
             "mime_type": "application/pdf",
         }
-
-        # Mock PyMuPDF extraction
-        mock_outline_entries = [
-            MagicMock(level=1, title="Chapter 1", page=1),
-            MagicMock(level=2, title="Section 1.1", page=3),
-            MagicMock(level=1, title="Chapter 2", page=10),
-        ]
 
         app.dependency_overrides[get_request_user] = lambda: mock_user
         app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
@@ -452,8 +444,8 @@ class TestExtractPdfOutline:
             assert entries[2].level == 6
             assert entries[3].level == 1
 
-    def test_extract_clamps_page_to_valid_range(self):
-        """Test that page numbers are clamped to valid range."""
+    def test_extract_drops_bookmarks_without_a_page(self):
+        """A link or a broken target is not a section, so it must not become page 1 or the last page."""
         from tldw_Server_API.app.api.v1.endpoints.media.document_outline import (
             _extract_pdf_outline,
         )
@@ -462,19 +454,31 @@ class TestExtractPdfOutline:
             mock_doc = MagicMock()
             mock_doc.page_count = 10
             mock_doc.get_toc.return_value = [
-                [1, "Page 0", 0],  # Should become 1
-                [1, "Page 100", 100],  # Should become 10 (max pages)
-                [1, "Negative", -5],  # Should become 1
+                [1, "Page 0", 0],
+                [1, "Preface", 1],
+                [1, "Page 100", 100],
+                [1, "Part I", -1],  # Groups others, so it starts where the first of them does
+                [2, "Chapter 1", 3],
+                [1, "Website", -1],
+                [1, "Last", 10],
             ]
             mock_doc.close = MagicMock()
             mock_open.return_value = mock_doc
 
             entries, _ = _extract_pdf_outline(FAKE_PDF_BYTES)
 
-            assert len(entries) == 3
-            assert entries[0].page == 1
-            assert entries[1].page == 10
-            assert entries[2].page == 1
+            assert [(entry.level, entry.title, entry.page) for entry in entries] == [
+                (1, "Preface", 1), (1, "Part I", 3), (2, "Chapter 1", 3), (1, "Last", 10),
+            ]
+
+    def test_extract_refuses_an_outline_of_unusable_size(self):
+        """A cut outline would stretch its last sections to the end of the document."""
+        from tldw_Server_API.app.core.Media import document_outline
+
+        with patch("pymupdf.open") as mock_open:
+            mock_open.return_value.page_count = 10
+            mock_open.return_value.get_toc.return_value = [[1, "Title", 1]] * (document_outline.MAX_OUTLINE_ENTRIES + 1)
+            assert document_outline._extract_pdf_outline(FAKE_PDF_BYTES) == ([], 10)
 
     @pytest.mark.asyncio
     async def test_extract_sanitizes_open_failure_log(self, monkeypatch, mock_db, mock_storage, mock_user):

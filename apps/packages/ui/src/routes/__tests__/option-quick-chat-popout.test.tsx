@@ -69,7 +69,7 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("@/hooks/useQuickChat", () => ({
   useQuickChat: () => ({
-    messages: [],
+    messages: ownership.messages,
     sendMessage: vi.fn(),
     cancelStream: vi.fn(),
     isStreaming: false,
@@ -177,7 +177,7 @@ describe("QuickChatPopout route identity", () => {
     ).toBeInTheDocument()
     expect(
       screen.getByText(
-        "Start a quick side chat to keep your main thread clean."
+        "Ask a question here without adding it to your main chat."
       )
     ).toBeInTheDocument()
     await waitFor(() =>
@@ -236,6 +236,11 @@ describe.each([
     vi.mocked(fetchChatModels)
       .mockReset()
       .mockResolvedValue([{ model: "local:test-model", provider: "llama" }])
+  })
+  it("exposes transcript shortcuts when messages are present", () => {
+    ownership.messages = value.messages
+    renderPopout(Component)
+    expect(screen.getByRole("log")).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown")
   })
   it("consumes and restores a matching owner snapshot once", async () => {
     sessionStorage.setItem(key, JSON.stringify(value))

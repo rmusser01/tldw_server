@@ -45,6 +45,9 @@ from tldw_Server_API.app.core.Utils.Utils import logging
 
 from .base import ChatProvider, raise_if_in_band_provider_error
 
+# Callers compare with the OpenAI names, for example to tell a reply that was cut off.
+_FINISH_REASONS = {"COMPLETE": "stop", "STOP_SEQUENCE": "stop", "MAX_TOKENS": "length"}
+
 
 def _summarize_response_for_logging(response: Any) -> dict[str, Any]:
     summary: dict[str, Any] = {}
@@ -308,18 +311,18 @@ def _cohere_request(
 
                             event_type = cohere_event.get("event_type")
                             if event_type == "text-generation":
-                                text_chunk = cohere_event.get("text")
-                                if text_chunk:
+                                if text_chunk := cohere_event.get("text"):
                                     yield sse_data({
                                         "choices": [{"delta": {"content": str(text_chunk)}}],
                                         "provider_response": cohere_event,
                                     })
                             elif event_type == "stream-end":
+                                if reason := cohere_event.get("finish_reason"):
+                                    finish = {"index": 0, "delta": {}, "finish_reason": _FINISH_REASONS.get(reason, reason)}
+                                    yield sse_data({"choices": [finish]})
                                 stream_properly_closed = True
                                 yield sse_done()
                                 return
-                            else:
-                                continue
                         else:
                             yield openai_delta_chunk(decoded_line)
 
@@ -354,7 +357,7 @@ def _cohere_request(
         chat_id = response_data.get("generation_id", f"chatcmpl-cohere-{time.time_ns()}")
         created_timestamp = int(time.time())
         choices_payload = []
-        finish_reason = response_data.get("finish_reason", "stop")
+        finish_reason = _FINISH_REASONS.get(reason := response_data.get("finish_reason", "stop"), reason)
 
         if response_data.get("text"):
             choices_payload.append(

@@ -7,6 +7,9 @@ import type {
 } from "@/services/chat-video-client"
 import { safeExternalUrl } from "@/utils/safe-external-url"
 
+const liveVideoActionClass =
+  "min-h-8 rounded-lg border border-border bg-surface px-2 py-1 text-control text-text hover:bg-surface2 [@media(pointer:coarse)]:min-h-11"
+
 export interface ChatVideoTombstoneCardProps {
   tombstone: VideoTombstoneV1
 }
@@ -31,20 +34,20 @@ export const ChatVideoTombstoneCard: React.FC<ChatVideoTombstoneCardProps> = ({
 }) => (
   <div
     data-testid="video-tombstone-card"
-    className="rounded-xl border border-border bg-surface2 p-3 text-xs text-text"
+    className="rounded-xl border border-border bg-surface2 p-3 text-caption text-text [overflow-wrap:anywhere]"
   >
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="font-semibold text-text">
         {TOMBSTONE_REASON_LABEL[tombstone.reason]}
       </span>
-      <span className="rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-text-muted">
+      <span className="rounded border border-border bg-surface px-1.5 py-0.5 text-caption text-text-muted">
         {tombstone.mime_type}
       </span>
     </div>
     {tombstone.prompt_summary && (
       <p className="mt-1 text-text-muted">{tombstone.prompt_summary}</p>
     )}
-    <div className="mt-1.5 flex flex-wrap gap-2 text-[11px] text-text-subtle">
+    <div className="mt-1.5 flex flex-wrap gap-2 text-caption text-text-subtle">
       <span>Asset: {tombstone.asset_id}</span>
       {typeof tombstone.duration_seconds === "number" && (
         <span>Duration: {tombstone.duration_seconds}s</span>
@@ -151,13 +154,13 @@ export const ChatVideoPlaybackCard: React.FC<ChatVideoPlaybackCardProps> = ({
   return (
     <div
       data-testid="chat-video-playback-card"
-      className="space-y-2 rounded-xl border border-border bg-surface2 p-3 text-xs text-text"
+      className="space-y-2 rounded-xl border border-border bg-surface2 p-3 text-caption text-text [overflow-wrap:anywhere]"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate font-medium text-text">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="min-w-0 font-medium text-text">
           {generation.prompt}
         </span>
-        <span className="shrink-0 rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-text-muted">
+        <span className="shrink-0 rounded border border-border bg-surface px-1.5 py-0.5 text-caption text-text-muted">
           {isDurable ? "Saved copy" : "Ephemeral preview"}
         </span>
       </div>
@@ -198,8 +201,8 @@ export const ChatVideoPlaybackCard: React.FC<ChatVideoPlaybackCardProps> = ({
             : `Video preview ready (${generation.duration_seconds}s · ${generation.aspect_ratio})`}
         </div>
       )}
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-text-subtle">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-caption text-text-subtle">
           {isDurable
             ? `Durable copy: ${generation.saved_copy_id}`
             : "Preview stays ephemeral until you save a copy."}
@@ -209,7 +212,7 @@ export const ChatVideoPlaybackCard: React.FC<ChatVideoPlaybackCardProps> = ({
             type="button"
             disabled={saving}
             onClick={() => onSaveCopy(generation.generation_id)}
-            className="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+            className="min-h-8 rounded-lg bg-primary px-2.5 py-1 text-control [@media(pointer:coarse)]:min-h-11 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
           >
             {saving ? "Saving…" : "Save copy"}
           </button>
@@ -234,20 +237,20 @@ export const LiveVideoControlBar: React.FC<LiveVideoControlBarProps> = ({
     data-testid="live-video-control-bar"
     className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface2 px-3 py-2 text-xs text-text"
   >
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <span className="font-medium text-text">
         Live {session.source} ({session.state})
       </span>
-      <span className="text-[11px] text-text-muted">
+      <span className="text-caption text-text-muted">
         Live frames are never saved
       </span>
     </div>
-    <div className="flex items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-1.5">
       {session.state === "active" ? (
         <button
           type="button"
           onClick={() => onControl("pause")}
-          className="rounded border border-border bg-surface px-2 py-1 text-xs text-text hover:bg-surface2"
+          className={liveVideoActionClass}
         >
           Pause
         </button>
@@ -255,7 +258,7 @@ export const LiveVideoControlBar: React.FC<LiveVideoControlBarProps> = ({
         <button
           type="button"
           onClick={() => onControl("resume")}
-          className="rounded border border-border bg-surface px-2 py-1 text-xs text-text hover:bg-surface2"
+          className={liveVideoActionClass}
         >
           Resume
         </button>
@@ -267,14 +270,14 @@ export const LiveVideoControlBar: React.FC<LiveVideoControlBarProps> = ({
             onClick={() =>
               onControl(session.video_muted ? "unmute_video" : "mute_video")
             }
-            className="rounded border border-border bg-surface px-2 py-1 text-xs text-text hover:bg-surface2"
+            className={liveVideoActionClass}
           >
             {session.video_muted ? "Show video" : "Hide video"}
           </button>
           <button
             type="button"
             onClick={() => onControl("stop")}
-            className="rounded bg-primary px-2 py-1 text-xs font-medium text-primary-foreground hover:opacity-90"
+            className="min-h-8 rounded-lg bg-primary px-2 py-1 text-control [@media(pointer:coarse)]:min-h-11 font-medium text-primary-foreground hover:opacity-90"
           >
             Stop
           </button>

@@ -273,6 +273,8 @@ async def merge_hyde_and_variants(rcfg: RagRunConfig, state: "PipelineState") ->
                 use_vector=False,
                 include_metadata=True,
                 fts_level=state.fts_level,
+                # A range guessed from the question is only a preference; one the user set is not.
+                date_filter=None if state.result.metadata.get("temporal_filter") else state.config.date_filter,
             )
             fb_retriever = _MDBR(
                 db_path=state.media_db_path,
@@ -773,6 +775,21 @@ async def run_retrieval(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 # Optional: guided query decomposition to broaden recall for multi-part queries
                 await run_decomposition(rcfg, state)
 
+                # Report a degraded hybrid search even when lexical results were available.
+                if state.retrieval_search_mode in ("vector", "hybrid"):
+                    sources = getattr(state.retriever, "retrievers", None)
+                    media = sources.get(up.DataSource.MEDIA_DB) if isinstance(sources, dict) else None
+                    vector_warnings = getattr(media, "vector_warnings", ())
+                    if "query_too_long" in vector_warnings:
+                        state.result.errors.append(
+                            "The question is too long for the embedding model, so vector search was skipped. "
+                            "Shorten the question, or use text search."
+                        )
+                    if "unavailable" in vector_warnings:
+                        state.result.errors.append(
+                            "Vector search unavailable. Use text search while you check the embedding "
+                            "model and rebuild the source index."
+                        )
                 record_retrieval_diagnostics(rcfg, state)
 
         except (

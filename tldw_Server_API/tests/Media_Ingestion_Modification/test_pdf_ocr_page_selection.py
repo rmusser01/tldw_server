@@ -70,6 +70,9 @@ def test_mixed_pdf_selects_pages_and_publishes_content_once(tmp_path, page_backe
     first = "## Native cover" if mode == "fallback" else "Read cover"
     assert result["content"].count(first) == result["content"].count("Read scan") == 1
     assert result["content"].index(first) < result["content"].index("Read scan")
+    # Replacing the scan changes the stored text and invalidates parser offsets.
+    assert "page_map" not in result["metadata"]
+    assert "page_map_content_hash" not in result["metadata"]
     if mode == "always":
         assert "Native cover" not in result["content"]
 
@@ -84,6 +87,8 @@ def test_text_only_fallback_retains_parser_rendering_and_skips_backend(tmp_path,
     result = process(path, "fallback")
     assert result["content"] == pdf.normalize_pdf_text_for_storage(pdf.extract_text_and_format_from_pdf(str(path)))
     assert result["parser_used"] == "pymupdf"
+    page, = result["metadata"]["page_map"]
+    assert (page["page_number"], page["start_char"], page["end_char"]) == (1, 0, len(result["content"]))
 
 
 @pytest.mark.parametrize("reply", ["", RuntimeError("provider unavailable")])

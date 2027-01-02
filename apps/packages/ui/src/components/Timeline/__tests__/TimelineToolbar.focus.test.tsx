@@ -1,11 +1,12 @@
 import React from "react"
 import { describe, expect, it, vi } from "vitest"
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { TimelineToolbar } from "../TimelineToolbar"
 
 const timelineState = vi.hoisted(() => ({
   graph: { nodes: [], edges: [] },
   searchQuery: "timeline-query",
+  searchPending: false,
   searchResults: [],
   searchMode: "fragments",
   settings: {
@@ -50,10 +51,9 @@ vi.mock("antd", () => {
       {children}
     </button>
   )
-  Button.Group = ({ children }: { children: React.ReactNode }) => <div>{children}</div>
 
   const Space = ({ children }: { children: React.ReactNode }) => <div>{children}</div>
-  Space.Compact = ({ children }: { children: React.ReactNode }) => <div>{children}</div>
+  Space.Compact = Space
 
   return {
     Input: ({ prefix, suffix, className, allowClear: _allowClear, ...props }: any) => (
@@ -91,10 +91,6 @@ vi.mock("antd", () => {
         ))}
       </select>
     ),
-    Badge: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-    Typography: {
-      Text: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
-    },
   }
 })
 
@@ -108,6 +104,44 @@ vi.mock("zustand/react/shallow", () => ({
 }))
 
 describe("TimelineToolbar focus-visible contract", () => {
+  it("names the search controls and keeps the matching modes wired to the timeline", () => {
+    render(<TimelineToolbar />)
+    expect(screen.getByText("Chat timeline")).toBeInTheDocument()
+    const mode = screen.getByRole("combobox", { name: "Match messages by" })
+    for (const [label, value] of [
+      ["All terms", "fragments"],
+      ["Exact phrase", "substring"],
+      ["Regular expression", "regex"]
+    ]) {
+      expect(screen.getByRole("option", { name: label })).toHaveValue(value)
+      fireEvent.change(mode, { target: { value } })
+      expect(timelineState.setSearchMode).toHaveBeenLastCalledWith(value)
+    }
+    const input = screen.getByRole("textbox", { name: "Search messages" })
+    fireEvent.change(input, { target: { value: "next meeting" } })
+    expect(timelineState.setSearchQuery).toHaveBeenCalledWith("next meeting")
+    expect(screen.getByRole("status")).toHaveTextContent("No matches")
+  })
+
+  it("keeps the result status quiet while the new query is pending", () => {
+    timelineState.searchPending = true
+    try {
+      render(<TimelineToolbar />)
+      expect(screen.getByRole("status")).toBeEmptyDOMElement()
+    } finally {
+      timelineState.searchPending = false
+    }
+  })
+
+  it("returns focus to the query when Clear search becomes unavailable", () => {
+    render(<TimelineToolbar />)
+    const clear = screen.getByRole("button", { name: "Clear search" })
+    clear.focus()
+    fireEvent.click(clear)
+    expect(timelineState.clearSearch).toHaveBeenCalled()
+    expect(screen.getByRole("textbox", { name: "Search messages" })).toHaveFocus()
+  })
+
   it("applies focus-visible classes to toolbar action controls", () => {
     render(<TimelineToolbar />)
 

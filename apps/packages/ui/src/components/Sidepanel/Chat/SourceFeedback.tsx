@@ -22,7 +22,7 @@ type Props = {
 }
 
 const buttonBase =
-  "inline-flex h-5 w-5 items-center justify-center rounded-full border transition-colors"
+  "inline-flex size-7 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
 
 export const SourceFeedback = ({
   source,
@@ -70,6 +70,7 @@ export const SourceFeedback = ({
     <div data-source-feedback className="flex flex-wrap items-center gap-2">
       <MessageSource
         source={source}
+        sourceIndex={sourceIndex}
         onSourceClick={handleSourceClick}
         onSourceNavigate={handleSourceNavigate}
         onSourceDwell={handleSourceDwell}
@@ -97,7 +98,7 @@ export const SourceFeedback = ({
         <button
           type="button"
           onClick={() => onAskWithSource(source)}
-          className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-caption font-medium text-text-subtle transition hover:bg-surface hover:text-text"
+          className="min-h-7 rounded-lg border border-border bg-surface2 px-2 py-0.5 text-caption font-medium text-text-subtle transition hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           {t("sources.askWithSource", "Ask with this source")}
         </button>
@@ -116,7 +117,7 @@ export const SourceFeedback = ({
                 ? "border-success/30 bg-success/10 text-success"
                 : "border-border text-text-subtle hover:bg-surface2"
             } ${isDisabled ? "cursor-not-allowed opacity-50" : ""}`}>
-            <ThumbsUp className="h-3 w-3" />
+            <ThumbsUp aria-hidden="true" className="h-3 w-3" />
           </button>
         </Tooltip>
         <Tooltip title={t("feedback.sourceUnhelpful", "Unhelpful source")}>
@@ -132,7 +133,7 @@ export const SourceFeedback = ({
                 ? "border-danger/30 bg-danger/10 text-danger"
                 : "border-border text-text-subtle hover:bg-surface2"
             } ${isDisabled ? "cursor-not-allowed opacity-50" : ""}`}>
-            <ThumbsDown className="h-3 w-3" />
+            <ThumbsDown aria-hidden="true" className="h-3 w-3" />
           </button>
         </Tooltip>
       </div>

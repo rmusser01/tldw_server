@@ -1807,7 +1807,7 @@ describe("qualified workspace checkpoint handoff", () => {
     if (ordering === "after") {
       await act(async () => { pending.reject(new Error("Unavailable")) })
       expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled()
-      expect(runtime.mock.lastCall?.[0].historyLoadError).toBe("Workspace chat restoration failed")
+      expect(runtime.mock.lastCall?.[0].historyLoadError).toBe("Reopen this chat and try again.")
     }
     await act(async () => {
       await controller!.loadConversation({ serverChatId: "chat-B", scope: { type: "workspace", workspaceId: "workspace-A" } })
@@ -1844,7 +1844,7 @@ describe("qualified workspace checkpoint handoff", () => {
     surface.rerender(<HistorySelectionProvider onCapture={onCapture}><SelectionObserver />
       <WorkspaceChatPanel workspaceId="workspace-A" workspaceReady backendAvailable stagedSources={[]}
         onClearStagedSources={() => {}} onRuntimeStateChange={runtime} /></HistorySelectionProvider>)
-    await waitFor(() => expect(runtime.mock.lastCall?.[0].historyLoadError).toBe("Workspace chat restoration failed"))
+    await waitFor(() => expect(runtime.mock.lastCall?.[0].historyLoadError).toBe("Reopen this chat and try again."))
     const pending = deferred<ReturnType<typeof scope>>()
     mocks.scope.mockReturnValueOnce(pending.promise)
     let loading!: Promise<boolean>
@@ -1852,7 +1852,7 @@ describe("qualified workspace checkpoint handoff", () => {
     await waitFor(() => expect(mocks.scope.mock.results.at(-1)?.value).toBe(pending.promise))
     fireEvent.change(screen.getByRole("textbox", { name: "Chat workspace message" }), { target: { value: "Retained while loading" } })
     expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled()
-    expect(runtime.mock.lastCall?.[0].historyLoadError).toBe("Workspace chat restoration failed")
+    expect(runtime.mock.lastCall?.[0].historyLoadError).toBe("Reopen this chat and try again.")
     await act(async () => {
       pending.resolve(scope())
       await loading

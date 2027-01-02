@@ -433,14 +433,14 @@ const PromptSearchForOwner: React.FC<Props & { expectedOwnerId: string | null }>
               />
             </div>
           )}
-          <div className="flex items-center justify-between gap-2 mt-2">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
             <Link
               to="/prompts"
               className="text-xs underline text-primary hover:text-primaryStrong"
             >
               {t('promptSearch.manageLink') || 'View/Manage Prompts'}
             </Link>
-            <div className="flex gap-2 items-center">
+            <div className="flex flex-wrap items-center gap-2">
               <Button onClick={() => setEditorOpen(false)}>{t('promptSearch.cancel')}</Button>
               <Space.Compact>
                 <Button
@@ -451,7 +451,7 @@ const PromptSearchForOwner: React.FC<Props & { expectedOwnerId: string | null }>
                 >
                   <span className="inline-flex items-center gap-1">
                     {t('promptSearch.insert')}
-                    <kbd className="hidden sm:inline text-[10px] px-1 py-0.5 rounded bg-white/20 font-mono">
+                    <kbd className="hidden sm:inline text-caption px-1 py-0.5 rounded bg-white/20 font-mono">
                       {modifierKey}↵
                     </kbd>
                   </span>

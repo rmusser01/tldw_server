@@ -1,6 +1,8 @@
+import { toolbar } from "@/styles/tokens/toolbar"
 import React from "react"
 
 type IconButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  size?: "default" | "toolbar"
   ariaLabel: string
   hasPopup?: boolean | "menu" | "listbox" | "tree" | "grid" | "dialog"
   ariaExpanded?: boolean
@@ -17,6 +19,7 @@ type IconButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
 export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
   (
     {
+      size = "default",
       ariaLabel,
       hasPopup,
       ariaExpanded,
@@ -32,14 +35,17 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
     },
     ref
   ) => {
+    const sizeClasses = size === "toolbar"
+      ? toolbar.iconButton
+      : "inline-flex items-center justify-center rounded-lg min-w-[44px] min-h-[44px]"
     const baseClasses =
-      "inline-flex items-center justify-center rounded-md min-w-[44px] min-h-[44px] transition-colors duration-150 ease-out motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+      "transition-colors duration-150 ease-out motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
     return (
       <button
         {...buttonProps}
         ref={ref}
         type={type}
-        className={[baseClasses, className].filter(Boolean).join(" ")}
+        className={`${sizeClasses} ${baseClasses} ${className ?? ""}`}
         aria-label={ariaLabel}
         aria-haspopup={hasPopup ?? buttonProps["aria-haspopup"]}
         aria-expanded={ariaExpanded ?? buttonProps["aria-expanded"]}

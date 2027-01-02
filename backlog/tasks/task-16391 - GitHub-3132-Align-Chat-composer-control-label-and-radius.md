@@ -1,7 +1,7 @@
 ---
 id: TASK-16391
 title: 'GitHub #3132: Align Chat composer control label and radius'
-status: In Progress
+status: Done
 labels:
 - frontend
 - design-system
@@ -28,6 +28,7 @@ Issue: https://github.com/rmusser01/tldw_server/issues/3132. Verified 82 focused
 Draft PR: https://github.com/rmusser01/tldw_server/pull/4235. Trial merges with the Chat foundations, advisory type scale, and surface color report drafts were clean.
 Consolidates the named typography token from draft #4211 (TASK-16005) with the composer radius work in #4235. The toolbar reads the shared typography registry. The combined draft retains Send and model selector regression coverage, the 82 focused tests passed again, and Chromium reconfirmed typography, corners, split seams and pointer-specific sizing in both builds.
 Rebased #4235 onto fefbdfe348. Renumbered from TASK-16015 because dev uses that ID for another task. New ID TASK-16391. Checked the shared composer size tokens and scoped CSS class use. 17 tests and scoped ESLint passed. No Python code changed.
+Confirmed PR #4235 merged into dev at 2fce259ce99. The composer now consumes the shared toolbar tokens. From apps/packages/ui, ./node_modules/.bin/vitest run ChatModelSelectorDropdown.text-size PlaygroundSendControl.emphasis composer-toolbar-size-tokens.guard passed 20 tests as part of the 485-test #3132 rerun. ADR required: no. Uses existing typography and radius tokens.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

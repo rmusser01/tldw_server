@@ -1,3 +1,4 @@
+import { isTranscriptNavigationKey, retainTranscriptRows, useRetainedReplyRow, useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
 import React from "react"
 import { defaultRangeExtractor, observeElementOffset, useVirtualizer } from "@tanstack/react-virtual"
 import { isEditableTarget } from "@/utils/editable-target"
@@ -9,12 +10,28 @@ export type ChatTimelineNavigation = {
 const blockSelector = (index: number) =>
   `:scope > [data-timeline-block="${index}"]`
 
-const focusTurn = (turn: HTMLElement) => {
-  const message = turn.querySelector<HTMLElement>(
-    ':scope > :only-child:is(article, [role="article"])[tabindex]'
+// Compare nests replies inside model cards that are themselves articles.
+const nextMessage = (turn: HTMLElement, direction: number, origin = turn) => {
+  const messages = Array.from(turn.querySelectorAll<HTMLElement>("[data-transcript-message]"))
+    .filter(message => message.closest('[role="log"]') === turn.parentElement)
+  if (origin === turn) return messages.at(direction === 1 ? 0 : -1)
+  const current = messages.indexOf(origin)
+  return current >= 0 ? messages[current + direction] : undefined
+}
+
+const focusTurn = (turn: HTMLElement, direction: number) => {
+  const edge = nextMessage(turn, direction)
+  if (edge) {
+    edge.focus()
+    return edge
+  }
+  // Unmarked custom turns may contain a single article alongside a macro card.
+  const messages = turn.querySelectorAll<HTMLElement>(
+    ':scope > :is(article, [role="article"])'
   )
-  const target = message ?? turn
+  const target = messages.length === 1 && messages[0].hasAttribute("tabindex") ? messages[0] : turn
   target.focus()
+  return target
 }
 
 /** Window rendering only. Selection, search and provider input retain every row. */
@@ -46,7 +63,9 @@ export function VirtualChatTimeline<T>({
     onNavigate?: () => void
   }
 }) {
-  const container = React.useRef<HTMLDivElement>(null)
+  // The scroll ancestor attaches after the first child layout pass. Mounting
+  // the log gives the virtualizer another pass with that parent available.
+  const [container, setContainer] = React.useState<HTMLDivElement | null>(null)
   const pending = React.useRef<{
     index: number
     blockKey?: string
@@ -67,6 +86,10 @@ export function VirtualChatTimeline<T>({
     return { turnIndices, turnPositions }
   }, [blocks, isTurn])
   const enabled = Boolean(scrollParentRef) && blocks.length > 100
+  const lastTurn = turnIndices.at(-1)
+  const replyIndex = useRetainedReplyRow(
+    enabled && Boolean(log?.busy), lastTurn, lastTurn === undefined ? undefined : getKey(lastTurn)
+  )
   const virtualizer = useVirtualizer({
     count: blocks.length,
     enabled,
@@ -83,29 +106,9 @@ export function VirtualChatTimeline<T>({
       }
     },
     getItemKey: getKey,
-    rangeExtractor: (range) => {
-      const retainedKeys = new Set(
-        Array.from(
-          container.current?.querySelectorAll("[data-chat-message-editor]") ??
-            []
-        ).map(
-          (editor) =>
-            editor.closest<HTMLElement>("[data-timeline-key]")?.dataset
-              .timelineKey
-        )
-      )
-      const indexes = new Set(defaultRangeExtractor(range))
-      // Resolve retained DOM identity against this render's current block map.
-      // An editor from a removed/replaced owner cannot retain an old index.
-      for (
-        let index = 0;
-        retainedKeys.size > 0 && index < blocks.length;
-        index++
-      ) {
-        if (retainedKeys.has(getKey(index))) indexes.add(index)
-      }
-      return [...indexes].sort((a, b) => a - b)
-    },
+    rangeExtractor: range => retainTranscriptRows(
+      container, defaultRangeExtractor(range), blocks.length, getKey, replyIndex
+    ),
     estimateSize: () => 160,
     overscan: 4,
     scrollMargin
@@ -113,7 +116,7 @@ export function VirtualChatTimeline<T>({
   const rows = virtualizer.getVirtualItems()
   React.useLayoutEffect(() => {
     const parent = scrollParentRef?.current
-    const element = container.current
+    const element = container
     if (!parent || !element || !enabled) return
     const measure = () =>
       setScrollMargin(
@@ -126,8 +129,10 @@ export function VirtualChatTimeline<T>({
     observer.observe(parent)
     if (element.parentElement) observer.observe(element.parentElement)
     return () => observer.disconnect()
-  }, [enabled, scrollParentRef])
+  }, [container, enabled, scrollParentRef])
+  const stopAlignment = React.useRef<(() => void) | null>(null)
   const cancelPendingReveal = React.useCallback(() => {
+    stopAlignment.current?.()
     pending.current?.resolve(false)
     pending.current = null
   }, [])
@@ -139,7 +144,7 @@ export function VirtualChatTimeline<T>({
       request.index >= blocks.length || getKey(request.index) !== request.blockKey
     )) {
       cancelPendingReveal()
-    } else if (container.current?.querySelector(blockSelector(request.index))) {
+    } else if (container?.querySelector(blockSelector(request.index))) {
       pending.current = null
       request.resolve(true)
     }
@@ -149,7 +154,7 @@ export function VirtualChatTimeline<T>({
     if (!enabled) return true
     const offset = virtualizer.getOffsetForIndex(index, "center")
     if (!offset) return false
-    if (container.current?.querySelector(blockSelector(index))) {
+    if (container?.querySelector(blockSelector(index))) {
       // Coarse mounting only; the caller aligns the mounted message after
       // checking its view fence. No old index retry can undo a later scroll.
       virtualizer.scrollToOffset(offset[0], { align: "start" })
@@ -159,7 +164,7 @@ export function VirtualChatTimeline<T>({
       pending.current = { index, blockKey, resolve }
       virtualizer.scrollToOffset(offset[0], { align: "start" })
     })
-  }, [cancelPendingReveal, enabled, virtualizer])
+  }, [cancelPendingReveal, container, enabled, virtualizer])
   React.useLayoutEffect(() => {
     if (!navigationRef) return
     navigationRef.current = {
@@ -172,21 +177,19 @@ export function VirtualChatTimeline<T>({
       navigationRef.current = null
       // The message index can change while a reply streams. A keyboard
       // reveal is tied to the turn's key and can survive that refresh.
-      if (pending.current?.blockKey === undefined) cancelPendingReveal()
+      if (pending.current && pending.current.blockKey === undefined) cancelPendingReveal()
     }
   }, [cancelPendingReveal, messageBlocks, navigationRef, revealBlock])
 
+  const navigableLog = turnIndices.length > 0
+  const transcriptId = useTranscriptSkipTarget(Boolean(log && navigableLog))
   const handleTurnKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (
-      event.defaultPrevented ||
-      !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey ||
-      event.nativeEvent.isComposing ||
-      (event.key !== "ArrowUp" && event.key !== "ArrowDown")
-    ) return
+    if (!isTranscriptNavigationKey(event)) return
 
     const transcript = event.currentTarget
     const origin = event.target
-    if (!(origin instanceof HTMLElement) || isEditableTarget(origin)) return
+    if (!(origin instanceof HTMLElement) || isEditableTarget(origin) ||
+        origin.closest('[role="log"]') !== transcript) return
     const turn = origin.closest<HTMLElement>("[data-timeline-block]")
     if (origin !== transcript && (
       turn?.parentElement !== transcript ||
@@ -196,6 +199,16 @@ export function VirtualChatTimeline<T>({
     event.preventDefault()
     event.stopPropagation()
     const direction = event.key === "ArrowUp" ? -1 : 1
+    if (turn) {
+      // A lazy Compare block may finish loading after its group received focus.
+      const next = nextMessage(turn, direction, origin)
+      if (next) {
+        cancelPendingReveal()
+        log?.onNavigate?.()
+        next.focus()
+        return
+      }
+    }
     const position = turn
       ? turnPositions.get(Number(turn.dataset.timelineBlock))
       : direction === 1 ? -1 : turnIndices.length
@@ -207,7 +220,7 @@ export function VirtualChatTimeline<T>({
     const target = transcript.querySelector<HTMLElement>(blockSelector(index))
     if (target) {
       cancelPendingReveal()
-      focusTurn(target)
+      focusTurn(target, direction)
       return
     }
 
@@ -219,13 +232,39 @@ export function VirtualChatTimeline<T>({
       // the reader moved focus somewhere else.
       if (activeElement !== origin && (origin.isConnected || activeElement !== body)) return
       const destination = transcript.querySelector<HTMLElement>(blockSelector(index))
-      if (destination?.dataset.timelineKey === key) focusTurn(destination)
+      if (destination?.dataset.timelineKey !== key) return
+      const focused = focusTurn(destination, direction)
+      const parent = scrollParentRef?.current
+      if (!parent || focused.ownerDocument.activeElement !== focused) return
+      // Late measurements can push the focused reply past the old scroll limit.
+      // Follow its first position correction only while the reader stays put.
+      const { scrollTop } = parent
+      const observer = new ResizeObserver(() => {
+        if (parent.scrollTop !== scrollTop || focused.ownerDocument.activeElement !== focused) {
+          stop()
+          return
+        }
+        const bounds = parent.getBoundingClientRect()
+        const row = focused.getBoundingClientRect()
+        if (row.top < bounds.bottom && row.bottom > bounds.top) return
+        stop()
+        focused.scrollIntoView({ block: "nearest" })
+      })
+      const stop = () => {
+        observer.disconnect()
+        focused.removeEventListener("blur", stop)
+        stopAlignment.current = null
+      }
+      stopAlignment.current = stop
+      focused.addEventListener("blur", stop)
+      observer.observe(transcript)
     })
   }
 
   return (
     <div
-      ref={container}
+      ref={setContainer}
+      id={transcriptId}
       className={log
         ? "relative w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
         : "relative w-full"}
@@ -237,8 +276,9 @@ export function VirtualChatTimeline<T>({
             "aria-live": "polite" as const,
             "aria-relevant": "additions" as const,
             "aria-busy": log.busy || undefined,
-            tabIndex: turnIndices.length > 0 ? 0 : undefined,
-            onKeyDown: handleTurnKeyDown
+            "aria-keyshortcuts": navigableLog ? "Alt+ArrowUp Alt+ArrowDown" : undefined,
+            tabIndex: navigableLog ? 0 : undefined,
+            onKeyDown: navigableLog ? handleTurnKeyDown : undefined
           }
         : {})}
     >

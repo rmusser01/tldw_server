@@ -39,6 +39,7 @@ const createProps = (overrides: Record<string, unknown> = {}) => ({
   slashCommands: [],
   slashActiveIndex: 0,
   onSlashSelect: vi.fn(),
+  onSlashDismiss: vi.fn(),
   onSlashActiveIndexChange: vi.fn(),
   slashEmptyLabel: "No results found",
   showMentions: false,
@@ -47,7 +48,6 @@ const createProps = (overrides: Record<string, unknown> = {}) => ({
   onMentionSelect: vi.fn(),
   onMentionsClose: vi.fn(),
   onMentionRefetch: vi.fn(async () => undefined),
-  onMentionsOpen: vi.fn(async () => undefined),
   draftSaved: false,
   ...overrides
 })
@@ -277,6 +277,66 @@ describe("ComposerTextarea browser-tab suggestions", () => {
     expect(screen.queryByRole("listbox", { name: "Tab mention suggestions" })).toBeNull()
   })
 
+  it("retains a highlighted tab through loading and reordering only for the same mention", () => {
+    const props = tabProps()
+    const view = render(<ComposerTextarea {...props} />)
+    const input = screen.getByRole("textbox", { name: "Message input" })
+    input.focus()
+    fireEvent.keyDown(input, { key: "ArrowDown" })
+    const updated = { ...tabs[2], title: "Updated release notes" }
+    const refreshed = [tabs[1], tabs[0], updated]
+    view.rerender(<ComposerTextarea {...props} filteredTabs={[]} tabNotice={{ loading: true, text: "Loading" }} />)
+    expect(input).not.toHaveAttribute("aria-activedescendant")
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(props.onMentionSelect).not.toHaveBeenCalled()
+    view.rerender(<ComposerTextarea {...props} filteredTabs={refreshed} />)
+    const last = screen.getAllByRole("option")[2]
+    expect(last).toHaveTextContent(updated.title)
+    expect(input).toHaveAttribute("aria-activedescendant", last.id)
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(props.onMentionSelect).toHaveBeenCalledExactlyOnceWith(updated)
+    view.rerender(<ComposerTextarea {...props} filteredTabs={refreshed}
+      mentionPosition={{ start: 4, end: 5, query: "" }} />)
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getAllByRole("option")[0].id)
+  })
+
+  it("keeps pointer selection in the editor and still forwards an outside blur", async () => {
+    const user = userEvent.setup()
+    const onBlur = vi.fn()
+    const command = { id: "slash-search", command: "search", label: "Search" }
+    const props = createProps()
+    render(<>
+      <ComposerTextarea {...props} showSlashMenu slashCommands={[command]} formInputProps={{ onBlur }} />
+      <button>Outside</button>
+    </>)
+    const input = screen.getByRole("textbox", { name: "Message input" })
+    input.focus()
+    await user.click(screen.getByRole("option"))
+    expect(input).toHaveFocus()
+    expect(props.onSlashSelect).toHaveBeenCalledExactlyOnceWith(command)
+    expect(props.onSlashDismiss).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: "Outside" }))
+    expect(props.onSlashDismiss).toHaveBeenCalledOnce()
+    expect(onBlur).toHaveBeenCalledOnce()
+  })
+
+  it("dismisses tab suggestions only after leaving the editor and picker controls", async () => {
+    const user = userEvent.setup()
+    const props = tabProps()
+    render(<><ComposerTextarea {...props} /><button>Outside</button></>)
+    const input = screen.getByRole("textbox", { name: "Message input" })
+    input.focus()
+    await user.tab()
+    expect(screen.getByRole("button", { name: "Refresh tabs" })).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus()
+    expect(props.onMentionsClose).not.toHaveBeenCalled()
+    await user.tab()
+    expect(screen.getByRole("button", { name: "Outside" })).toHaveFocus()
+    expect(props.onMentionsClose).toHaveBeenCalledOnce()
+    expect(props.onMentionSelect).not.toHaveBeenCalled()
+  })
+
   it("activates Refresh and Close from their buttons without selecting a tab", async () => {
     const user = userEvent.setup()
     const props = tabProps()
@@ -294,6 +354,24 @@ describe("ComposerTextarea browser-tab suggestions", () => {
     expect(props.onMentionsClose).toHaveBeenCalledTimes(1)
     expect(props.onMentionSelect).not.toHaveBeenCalled()
     expect(screen.getByRole("textbox", { name: "Message input" })).toHaveFocus()
+  })
+
+  it("ignores unmarked tab suggestion keys during composition", () => {
+    const props = tabProps()
+    render(<ComposerTextarea {...props} />)
+    const textarea = screen.getByRole("textbox", { name: "Message input" })
+    const first = textarea.getAttribute("aria-activedescendant")
+    fireEvent.compositionStart(textarea)
+    for (const key of ["ArrowDown", "Enter", "Escape"]) {
+      expect(fireEvent.keyDown(textarea, { key })).toBe(true)
+    }
+    expect(textarea).toHaveAttribute("aria-activedescendant", first)
+    expect(props.onMentionSelect).not.toHaveBeenCalled()
+    expect(props.onMentionsClose).not.toHaveBeenCalled()
+    expect(props.onKeyDown).not.toHaveBeenCalled()
+    fireEvent.compositionEnd(textarea)
+    fireEvent.keyDown(textarea, { key: "Enter" })
+    expect(props.onMentionSelect).toHaveBeenCalledExactlyOnceWith(tabs[0])
   })
 
   it("omits the empty listbox and only consumes plain Enter", () => {

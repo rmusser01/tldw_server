@@ -15,6 +15,7 @@ import { Popover } from "antd"
 import { Settings2 } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
+import { usePopoverDialog } from "@/hooks/usePopoverDialog"
 import { useStoreChatModelSettings } from "@/store/model"
 import { useUiModeStore } from "@/store/ui-mode"
 import { ModelParamsPanel } from "./ModelParamsPanel"
@@ -59,29 +60,9 @@ export const SidepanelRuntimeChip: React.FC<SidepanelRuntimeChipProps> = ({
       : state.globalSettings
   ) as Record<string, unknown> | undefined
   const [open, setOpen] = React.useState(false)
-  const chipRef = React.useRef<HTMLButtonElement>(null)
-  const dialogRef = React.useRef<HTMLDivElement>(null)
-
-  const close = React.useCallback(() => {
-    setOpen(false)
-    requestAnimationFrame(() => chipRef.current?.focus())
-  }, [])
-
-  // On open, focus the dialog's first control once the popover has mounted it.
-  React.useEffect(() => {
-    if (!open) return
-    let frame = 0
-    let tries = 0
-    const focusFirst = () => {
-      const first = dialogRef.current?.querySelector<HTMLElement>(
-        "button, input, select, textarea, [tabindex]:not([tabindex='-1'])"
-      )
-      if (first) first.focus()
-      else if (tries++ < 10) frame = requestAnimationFrame(focusFirst)
-    }
-    frame = requestAnimationFrame(focusFirst)
-    return () => cancelAnimationFrame(frame)
-  }, [open])
+  const { triggerRef, triggerProps, dialogProps } = usePopoverDialog(
+    open, setOpen, "first-control"
+  )
 
   if (mode !== "pro") return null
 
@@ -97,19 +78,12 @@ export const SidepanelRuntimeChip: React.FC<SidepanelRuntimeChipProps> = ({
       <Popover
         trigger="click"
         open={open}
-        onOpenChange={(next) => (next ? setOpen(true) : close())}
+        onOpenChange={setOpen}
         placement="topRight"
         content={
           <div
-            ref={dialogRef}
-            role="dialog"
+            {...dialogProps}
             aria-label={label}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape") return
-              event.preventDefault()
-              event.stopPropagation()
-              close()
-            }}
             className="max-h-[60vh] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain"
           >
             <ModelParamsPanel
@@ -120,13 +94,13 @@ export const SidepanelRuntimeChip: React.FC<SidepanelRuntimeChipProps> = ({
         }
       >
         <button
-          ref={chipRef}
+          ref={triggerRef}
+          {...triggerProps}
           type="button"
           data-testid="sidepanel-runtime-chip"
-          aria-haspopup="dialog"
           aria-expanded={open}
           title={t("sidepanel:runtimeChip.title", "Model parameters for this chat")}
-          className="inline-flex max-w-full min-h-7 items-center gap-1.5 rounded-full border border-border px-2.5 py-0.5 text-xs text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex max-w-full min-h-7 items-center gap-1.5 rounded-pill border border-border px-2.5 py-0.5 text-xs text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           <Settings2 className="size-3 shrink-0" aria-hidden="true" />
           <span className="shrink-0 font-medium text-text">{label}</span>

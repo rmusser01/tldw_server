@@ -162,7 +162,7 @@ describe("PageHelpModal shortcuts", () => {
     const closeHelp = within(help).getByRole("button", { name: "Close" })
     await waitFor(() => expect(closeHelp).toHaveFocus())
     fireEvent.keyDown(closeHelp, { key: "k", ctrlKey: true })
-    const paletteInput = await screen.findByRole("textbox", {
+    const paletteInput = await screen.findByRole("combobox", {
       name: "Search commands"
     })
     await waitFor(() => expect(paletteInput).toHaveFocus())
@@ -277,7 +277,7 @@ describe("PageHelpModal shortcuts", () => {
     for (const text of [
       "Toggle Quick Chat Helper",
       "Go to Sources",
-      "Search this conversation",
+      "Search this chat",
       "Open mode launcher",
       "Switch model"
     ])

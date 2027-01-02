@@ -82,7 +82,7 @@ describe("selected durable capability contract", () => {
     (value: ReturnType<typeof spec>) => { value.components.schemas.Lines.properties.from.maximum = Number.MAX_SAFE_INTEGER + 1 },
     (value: ReturnType<typeof spec>) => { value.components.schemas.Payload.properties.sources = {} },
     (value: ReturnType<typeof spec>) => { value.components.schemas.Payload.properties.sources.maxItems = 21 },
-    (value: ReturnType<typeof spec>) => { value.components.schemas.Source.properties.pageContent.maxLength = 1001 },
+    (value: ReturnType<typeof spec>) => { value.components.schemas.Source.properties.pageContent.maxLength = 1000 },
     (value: ReturnType<typeof spec>) => { delete value.components.schemas.Payload["x-tldw-source-bounds"] },
     (value: ReturnType<typeof spec>) => { value.components.schemas.Payload["x-tldw-source-bounds"] = { ...bounds, distinct_excerpts: false } },
     (value: ReturnType<typeof spec>) => { value.components.schemas.Result.properties.admission = {} },

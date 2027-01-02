@@ -396,7 +396,7 @@ export const TutorialRunner: React.FC = () => {
           <span>{content}</span>
           <button
             type="button"
-            className="mx-auto mt-2 block min-h-9 text-sm font-medium text-primary"
+            className="mx-auto mt-2 block min-h-10 text-sm font-medium text-primary"
             onClick={() => setSpokenRun(narrating ? null : activeRun!.id)}
           >
             {narrating

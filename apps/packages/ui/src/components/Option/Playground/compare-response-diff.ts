@@ -1,3 +1,5 @@
+import { removeReasoning } from "@/libs/reasoning"
+
 const COLLAPSE_WHITESPACE = /\s+/g
 const SENTENCE_BOUNDARY = /(?<=[.!?])\s+/
 
@@ -10,13 +12,16 @@ const normalizeSegment = (value: string): string =>
 const truncateSegment = (value: string, maxChars = 160): string => {
   const collapsed = collapseWhitespace(value)
   if (!collapsed) return ""
-  if (collapsed.length <= maxChars) return collapsed
+  // Read at most two UTF-16 units per code point, plus one point to detect clipping.
+  const characters = Array.from(collapsed.slice(0, 2 * (maxChars + 1)))
+  if (characters.length <= maxChars) return collapsed
   if (maxChars <= 3) return "..."
-  return `${collapsed.slice(0, maxChars - 3)}...`
+  return `${characters.slice(0, maxChars - 3).join("")}...`
 }
 
 const segmentResponse = (value: string): string[] => {
-  return value
+  // Reasoning can span lines and sentences, so remove it before counting differences.
+  return removeReasoning(value)
     .split(/\n+/)
     .flatMap((line) => line.split(SENTENCE_BOUNDARY))
     .map(collapseWhitespace)
@@ -67,15 +72,13 @@ export const computeResponseDiffPreview = (params: {
 
   const addedHighlights = candidateKeys
     .filter((key) => !baselineMap.has(key))
-    .map((key) => truncateSegment(candidateMap.get(key) || ""))
-    .filter(Boolean)
     .slice(0, safeHighlightLimit)
+    .map((key) => truncateSegment(candidateMap.get(key) || ""))
 
   const removedHighlights = baselineKeys
     .filter((key) => !candidateMap.has(key))
-    .map((key) => truncateSegment(baselineMap.get(key) || ""))
-    .filter(Boolean)
     .slice(0, safeHighlightLimit)
+    .map((key) => truncateSegment(baselineMap.get(key) || ""))
 
   const denominator = Math.max(candidateMap.size, baselineMap.size, 1)
   const overlapRatio = Math.max(

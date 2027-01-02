@@ -763,11 +763,11 @@ export const ActorEditor: React.FC<Props> = ({
 
                 {!isSimpleMode && (
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-text-subtle">
+                    <span className="text-caption text-text-subtle">
                       {t("playground:actor.tokenLabel", "Token")}
                     </span>
-                    <div className="flex items-center gap-1">
-                      <span className="text-[11px] text-text-subtle">
+                    <div className="flex min-w-0 items-center gap-1">
+                      <span className="text-caption text-text-subtle">
                         [[actor_
                       </span>
                       <Form.Item
@@ -776,11 +776,11 @@ export const ActorEditor: React.FC<Props> = ({
                         initialValue={aspect.key}>
                         <Input
                           size="small"
-                          className="text-[11px] font-mono"
+                          className="min-w-0 text-control font-mono"
                           onBlur={(e) => handleKeyChange(e.target.value)}
                         />
                       </Form.Item>
-                      <span className="text-[11px] text-text-subtle">
+                      <span className="text-caption text-text-subtle">
                         ]]
                       </span>
                     </div>
@@ -965,7 +965,7 @@ export const ActorEditor: React.FC<Props> = ({
       <button
         type="button"
         onClick={() => setActiveBlade(id)}
-        className={`w-full rounded-md border px-3 py-2 text-left transition-colors ${
+        className={`w-full rounded-lg border px-3 py-2 text-left transition-colors ${
           isActive
             ? "border-border-strong bg-surface2"
             : "border-border bg-surface hover:bg-surface2"
@@ -976,7 +976,7 @@ export const ActorEditor: React.FC<Props> = ({
             <span className="text-xs font-semibold uppercase text-text">
               {title}
             </span>
-            <span className="text-[11px] text-text-subtle">
+            <span className="text-caption text-text-subtle">
               {summary}
             </span>
           </div>
@@ -989,7 +989,7 @@ export const ActorEditor: React.FC<Props> = ({
   }
 
   return (
-    <div className="space-y-3">
+    <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
       {modalContextHolder}
       <Form.Item noStyle shouldUpdate>
         {() =>
@@ -1078,7 +1078,7 @@ export const ActorEditor: React.FC<Props> = ({
                   type="button"
                   onClick={() => handleAddAspect()}
                   disabled={!newAspectName.trim()}
-                  className="inline-flex items-center justify-center rounded-md border border-border-strong px-2 py-1 text-xs text-text hover:bg-surface2 disabled:opacity-50">
+                  className="inline-flex min-h-8 items-center justify-center rounded-lg border border-border-strong px-2 py-1 text-control text-text hover:bg-surface2 disabled:opacity-50">
                   {t("playground:composer.actorAddButton", "Add aspect")}
                 </button>
               </div>
@@ -1090,7 +1090,7 @@ export const ActorEditor: React.FC<Props> = ({
               <span className="text-xs font-medium text-text">
                 {t("playground:actor.quickSetupLabel", "Quick setup")}
               </span>
-              <span className="text-[11px] text-text-subtle">
+              <span className="text-caption text-text-subtle">
                 {t(
                   "playground:actor.quickSetupHint",
                   "Click a preset to apply"
@@ -1118,7 +1118,7 @@ export const ActorEditor: React.FC<Props> = ({
                     form.setFieldsValue(fieldValues)
                     onRecompute()
                   }}
-                  className={`flex flex-col items-start gap-0.5 rounded-md border p-2 text-left transition-colors ${
+                  className={`flex flex-col items-start gap-0.5 rounded-lg border p-2 text-left transition-colors ${
                     selectedPreset === preset.id
                       ? "border-primary bg-primary/10"
                       : "border-border hover:border-border-strong hover:bg-surface2"
@@ -1129,7 +1129,7 @@ export const ActorEditor: React.FC<Props> = ({
                       preset.name
                     )}
                   </span>
-                  <span className="text-[10px] text-text-subtle line-clamp-2">
+                  <span className="text-caption text-text-subtle">
                     {preset.description}
                   </span>
                 </button>
@@ -1179,7 +1179,7 @@ export const ActorEditor: React.FC<Props> = ({
                         }
                       })
                     }}
-                    className="inline-flex items-center justify-center rounded-md border border-border-strong px-2 py-1 text-xs text-text hover:bg-surface2">
+                    className="inline-flex min-h-8 items-center justify-center rounded-lg border border-border-strong px-2 py-1 text-control text-text hover:bg-surface2">
                     {t("playground:actor.resetChat", "Reset for this chat")}
                   </button>
                 </div>
@@ -1190,7 +1190,7 @@ export const ActorEditor: React.FC<Props> = ({
                       void runCharacterDefault("save")
                     }}
                     disabled={profileBusy || !selectedCharacter?.id}
-                    className="inline-flex items-center justify-center rounded-md border border-border-strong px-2 py-1 text-xs text-text hover:bg-surface2 disabled:opacity-50">
+                    className="inline-flex min-h-8 items-center justify-center rounded-lg border border-border-strong px-2 py-1 text-control text-text hover:bg-surface2 disabled:opacity-50">
                     {t(
                       "playground:actor.saveAsCharacterDefault",
                       "Save as {{name}}'s default",
@@ -1203,7 +1203,7 @@ export const ActorEditor: React.FC<Props> = ({
                       void runCharacterDefault("apply")
                     }}
                     disabled={profileBusy || !selectedCharacter?.id}
-                    className="inline-flex items-center justify-center rounded-md border border-border-strong px-2 py-1 text-xs text-text hover:bg-surface2 disabled:opacity-50">
+                    className="inline-flex min-h-8 items-center justify-center rounded-lg border border-border-strong px-2 py-1 text-control text-text hover:bg-surface2 disabled:opacity-50">
                     {t("playground:actor.applyCharacterDefault", "Apply {{name}}'s default", {
                       name: selectedCharacter?.name || "character"
                     })}
@@ -1314,7 +1314,7 @@ export const ActorEditor: React.FC<Props> = ({
             name="actorNotesGmOnly"
             valuePropName="checked"
             className="!-mt-3 mb-2">
-            <Checkbox className="text-[11px] text-text-muted">
+            <Checkbox className="text-control text-text-muted">
               {t(
                 "playground:actor.notesGmOnly",
                 "GM-only: do not send notes to the model"
@@ -1331,7 +1331,7 @@ export const ActorEditor: React.FC<Props> = ({
                     "Scene notes preview"
                   )}
                 </span>
-                <label className="inline-flex items-center gap-2 text-[11px] text-text-subtle">
+                <label className="inline-flex items-center gap-2 text-control text-text-subtle">
                   <input
                     type="checkbox"
                     className="h-3 w-3"
@@ -1543,7 +1543,7 @@ export const ActorEditor: React.FC<Props> = ({
               </span>
             </div>
             {tokensOverLimit && (
-              <div className="mt-0.5 text-[11px] text-warn">
+              <div className="mt-0.5 text-caption text-warn">
                 {t(
                   "playground:actor.tokenWarning",
                   "Actor prompt is long ({{count}} tokens; soft limit {{limit}}). Consider trimming aspects or notes to save context.",

@@ -80,8 +80,11 @@ class MediaKeywordsUpdateRequest(BaseModel):
 
 
 # Make prompt and analysis_content REQUIRED so missing them yields 422
+MAX_VERSION_CONTENT_CHARS = 5_000_000
+
+
 class VersionCreateRequest(BaseModel):
-    content: str | None = Field(None, max_length=5000000, description="Content, or omit with the analyzed source hash")
+    content: str | None = Field(None, max_length=MAX_VERSION_CONTENT_CHARS, description="Content, or omit with the analyzed source hash")
     source_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$", description="Hash of the saved text analyzed")
     prompt: str = Field(..., max_length=10000, description="Prompt (max 10KB)")
     analysis_content: str = Field(..., max_length=100000, description="Analysis content (max 100KB)")

@@ -3,6 +3,7 @@ import { ChefHat, ListChecks, Minus, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
 import { classNames } from "@/libs/class-name"
+import { useAnnounce } from "@/hooks/useAnnounce"
 import type { RecipeCardIngredient, RecipeCardPayload } from "@/types/recipe-card"
 
 type RecipeCardProps = {
@@ -42,10 +43,18 @@ export function RecipeCard({ payload, className = "" }: RecipeCardProps) {
   const [servings, setServings] = React.useState(baseServings)
   const [isCookingMode, setIsCookingMode] = React.useState(false)
   const factor = baseServings > 0 ? servings / baseServings : 1
-  const servingLabel =
-    servings === 1
-      ? t("recipeCard.serving", "{{count}} serving", { count: servings })
-      : t("recipeCard.servings", "{{count}} servings", { count: servings })
+  const announce = useAnnounce()
+  const servingId = React.useId()
+  const servingLabel = (count: number) =>
+    count === 1
+      ? t("recipeCard.serving", "{{count}} serving", { count })
+      : t("recipeCard.servings", "{{count}} servings", { count })
+  const adjustServings = (delta: number) => {
+    const next = Math.min(MAX_SERVINGS, Math.max(MIN_SERVINGS, servings + delta))
+    if (next === servings) return
+    setServings(next)
+    announce(servingLabel(next))
+  }
   const durationText = React.useCallback(
     (seconds: number) =>
       seconds >= 60 && seconds % 60 === 0
@@ -67,7 +76,7 @@ export function RecipeCard({ payload, className = "" }: RecipeCardProps) {
   return (
     <section
       className={classNames(
-        "w-full max-w-full rounded-lg border border-border bg-surface px-3 py-3 text-sm text-text shadow-sm",
+        "w-full max-w-full rounded-lg border border-border bg-surface px-3 py-3 text-sm text-text shadow-sm [overflow-wrap:anywhere]",
         className
       )}
       aria-label={recipe.title}
@@ -102,23 +111,23 @@ export function RecipeCard({ payload, className = "" }: RecipeCardProps) {
       ) : null}
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium text-text-muted">{servingLabel}</span>
-        <div className="flex items-center rounded-md border border-border">
+        <span id={servingId} className="text-caption font-medium text-text-muted">{servingLabel(servings)}</span>
+        <div role="group" aria-labelledby={servingId} className="flex items-center rounded-lg border border-border">
           <button
             type="button"
             aria-label={t("recipeCard.decreaseServings", "Decrease servings")}
-            className="flex h-7 w-8 items-center justify-center text-text-muted hover:bg-surface2 hover:text-text disabled:opacity-40"
-            disabled={servings <= MIN_SERVINGS}
-            onClick={() => setServings((value) => Math.max(MIN_SERVINGS, value - 1))}
+            className="flex h-7 w-8 items-center justify-center rounded-l-lg text-text-muted hover:bg-surface2 hover:text-text aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+            aria-disabled={servings <= MIN_SERVINGS}
+            onClick={() => adjustServings(-1)}
           >
             <Minus className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
             aria-label={t("recipeCard.increaseServings", "Increase servings")}
-            className="flex h-7 w-8 items-center justify-center border-l border-border text-text-muted hover:bg-surface2 hover:text-text disabled:opacity-40"
-            disabled={servings >= MAX_SERVINGS}
-            onClick={() => setServings((value) => Math.min(MAX_SERVINGS, value + 1))}
+            className="flex h-7 w-8 items-center justify-center rounded-r-lg border-l border-border text-text-muted hover:bg-surface2 hover:text-text aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+            aria-disabled={servings >= MAX_SERVINGS}
+            onClick={() => adjustServings(1)}
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -126,7 +135,7 @@ export function RecipeCard({ payload, className = "" }: RecipeCardProps) {
         <button
           type="button"
           className={classNames(
-            "ml-auto inline-flex min-h-[28px] items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+            "ml-auto inline-flex min-h-7 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-caption font-medium transition-colors",
             isCookingMode
               ? "border-primary/50 bg-primary/10 text-primary"
               : "border-border text-text hover:bg-surface2"

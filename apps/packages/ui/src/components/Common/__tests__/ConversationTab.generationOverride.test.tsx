@@ -1,3 +1,4 @@
+import { getChatSettingsRecovery } from "@/services/chat-settings"
 import { useChatSettingsRecord } from "@/hooks/chat/useChatSettingsRecord"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useStoreMessageOption } from "@/store/option"
@@ -60,6 +61,11 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
         topic_label: null
       })
   }
+}))
+
+vi.mock("@/services/chat-settings", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/services/chat-settings")>(),
+  getChatSettingsRecovery: vi.fn()
 }))
 
 vi.mock("@/hooks/chat/useChatSettingsRecord", () => ({
@@ -583,8 +589,38 @@ describe("ConversationTab generation override controls", () => {
     expect(updateSettings).toHaveBeenCalledTimes(1)
   })
 
+  it("shows review guidance without claiming a draft exists after a failed recovery read", async () => {
+    vi.mocked(useChatSettingsRecord).mockReturnValue({
+      ...buildSettingsRecord({}),
+      settingsRecovery: { operationId: "old", destination: "chat", status: "pending", patch: { authorNote: "note" } }
+    })
+    vi.mocked(getChatSettingsRecovery).mockRejectedValueOnce(new Error("chat_settings_pending_invalid"))
+    renderConversationTab()
+    fireEvent.click(screen.getByRole("button", { name: "Review previous settings change" }))
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("Couldn't read the previous settings change")
+    expect(alert).not.toHaveTextContent(/chat_settings|proposal is retained/)
+    expect(updateSettings).not.toHaveBeenCalled()
+  })
+
+  it("retries only the refresh when settings were applied but verification failed", async () => {
+    vi.mocked(tldwClient.getChat).mockRejectedValueOnce(new Error("private server diagnostics"))
+    renderConversationTab()
+    fireEvent.change(within(screen.getByTestId("chat-generation-override")).getByRole("combobox"), {
+      target: { value: "on" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Apply conversation changes" }))
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("Settings were applied")
+    expect(alert).not.toHaveTextContent(/private server|unconfirmed changes/)
+    fireEvent.click(screen.getByRole("button", { name: "Retry conversation changes" }))
+    await waitFor(() => expect(tldwClient.getChat).toHaveBeenCalledTimes(2))
+    expect(updateSettings).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
   it("retains metadata acknowledgement when settings fails and Retry skips the acknowledged step", async () => {
-    updateSettings.mockRejectedValueOnce(new Error("Settings unavailable"))
+    updateSettings.mockRejectedValueOnce(new Error("chat_settings_server_unconfirmed", { cause: new Error("request_config_scope_changed") }))
     renderConversationTab()
     fireEvent.change(
       within(screen.getByTestId("chat-generation-override")).getByRole(
@@ -598,7 +634,9 @@ describe("ConversationTab generation override controls", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Apply conversation changes" })
     )
-    await screen.findByRole("alert")
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("The active server or account changed")
+    expect(alert).not.toHaveTextContent(/chat_settings|request_config/)
     expect(tldwClient.updateChat).toHaveBeenCalledTimes(1)
     fireEvent.click(
       screen.getByRole("button", { name: "Retry conversation changes" })

@@ -3,20 +3,45 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
-from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
 import re
 import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, cast
 
 from loguru import logger
 from pydantic import ValidationError
 
-from tldw_Server_API.app.core.TTS.speech_schemas import OpenAISpeechRequest
+from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
+    list_active_team_memberships_for_user,
+    list_org_memberships_for_user,
+)
+from tldw_Server_API.app.core.Chat.chat_target_resolution import get_default_model_for_provider
 from tldw_Server_API.app.core.config_llm_providers import get_default_provider
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
+from tldw_Server_API.app.core.exceptions import (
+    FileArtifactsError,
+    FileArtifactsValidationError,
+    LLMPolicyRefusal,
+    ResearchWorkspaceOutputJobError,
+    file_artifacts_http_status,
+)
+from tldw_Server_API.app.core.File_Artifacts.adapters.image_adapter import ImageAdapter
+from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerLeaseLost
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import capture_provider_override_call_snapshot
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    ProviderCredentialRuntime,
+    mark_provider_credential_used,
+)
 from tldw_Server_API.app.core.Research_Workspace.research_workspace_outputs import (
     ResearchWorkspaceOutputArtifactType,
     ResearchWorkspaceOutputSettings,
@@ -25,21 +50,6 @@ from tldw_Server_API.app.core.Research_Workspace.research_workspace_outputs impo
     ResearchWorkspaceOutputSubmitRequest,
     ResearchWorkspaceOutputSubmitResponse,
 )
-from tldw_Server_API.app.core.Workspaces.workspace_schemas import WorkspaceArtifactResponse
-from tldw_Server_API.app.core.exceptions import (
-    FileArtifactsError,
-    FileArtifactsValidationError,
-    LLMPolicyRefusal,
-    ResearchWorkspaceOutputJobError,
-    file_artifacts_http_status,
-)
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
-from tldw_Server_API.app.core.File_Artifacts.adapters.image_adapter import ImageAdapter
-from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Slides.presentation_rendering import PresentationRenderError, render_presentation_video
 from tldw_Server_API.app.core.Slides.slides_db import SlidesDatabase
 from tldw_Server_API.app.core.Slides.slides_generator import (
@@ -50,17 +60,19 @@ from tldw_Server_API.app.core.Slides.slides_generator import (
     SlidesSourceTooLargeError,
 )
 from tldw_Server_API.app.core.Slides.visual_style_resolver import resolve_builtin_visual_style
+from tldw_Server_API.app.core.TTS.speech_schemas import OpenAISpeechRequest
 from tldw_Server_API.app.core.TTS.tts_exceptions import TTSError, is_retryable_error
 from tldw_Server_API.app.core.TTS.tts_request_resolution import resolve_tts_request_defaults
 from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
 from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso as _utc_now_iso
+from tldw_Server_API.app.core.Workspaces.workspace_schemas import WorkspaceArtifactResponse
 
 RESEARCH_WORKSPACE_OUTPUT_JOB_DOMAIN = "research_workspace"
 RESEARCH_WORKSPACE_OUTPUT_JOB_QUEUE = "default"
 RESEARCH_WORKSPACE_OUTPUT_JOBS_QUEUE_ENV = "RESEARCH_WORKSPACE_OUTPUT_JOBS_QUEUE"
 RESEARCH_WORKSPACE_OUTPUT_JOB_TYPE = "research_workspace_output"
 
-_OUTPUT_ARTIFACT_TYPES = {"video_overview", "infographic"}
+_OUTPUT_ARTIFACT_TYPES = {"video_overview", "infographic", "summary", "compare_sources", "report"}
 _PUBLIC_ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,95}$")
 _SOURCE_CONTEXT_TOTAL_CHAR_LIMIT = 18_000
 _SOURCE_CONTEXT_PER_SOURCE_CHAR_LIMIT = 6_000
@@ -400,6 +412,35 @@ def _cleanup_research_workspace_created_outputs_for_user(
         logger.warning("Failed to clean up research workspace created outputs: user_id={}", user_id)
 
 
+def record_output_job_failure(
+    exc: Exception, *, job: dict[str, Any], payload: dict[str, Any], workspace_db: Any, job_manager: JobManager,
+) -> ResearchWorkspaceOutputJobError:
+    """Mark the job's output failed and return the public error. Raise if another worker now holds the job."""
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import error_origin
+
+    job_id, lease_id = _validated_research_workspace_output_job_id(job), job.get("lease_id")
+    artifact_type = str(payload.get("artifact_type") or "").strip()
+    if isinstance(exc, ResearchWorkspaceOutputJobError):
+        job_error = exc
+    elif isinstance(exc, ByokResolutionError):
+        # Only an outage can pass on its own. The rest needs a change to the account or its settings.
+        code = str(getattr(exc, "policy_code", None) or exc.code)
+        job_error = ResearchWorkspaceOutputJobError(code, retryable=code == "credential_store_unavailable")
+    else:
+        logger.error("Research workspace output job failed: job_id={} error={}", job_id, error_origin(exc))
+        media_output = artifact_type in {"video_overview", "infographic"}
+        job_error = ResearchWorkspaceOutputJobError(
+            "research_workspace_output_failed" if media_output else "section_output_failed", retryable=True)
+    if lease_id and (job_manager.get_job(job_id) or {}).get("lease_id") != lease_id:
+        raise WorkerLeaseLost("Another worker holds this output job") from exc
+    _try_mark_workspace_output_artifact_failed(
+        workspace_db=workspace_db, workspace_id=str(payload.get("workspace_id") or "").strip(),
+        artifact_id=str(payload.get("artifact_id") or "").strip(),
+        artifact_type=artifact_type, job_id=job_id, error_code=job_error.public_code,
+    )
+    return job_error
+
+
 async def process_research_workspace_output_payload(
     *,
     job: dict[str, Any],
@@ -427,6 +468,52 @@ async def process_research_workspace_output_payload(
         raise ResearchWorkspaceOutputJobError("output_settings_invalid", status_code=400) from exc
 
     job_id = _validated_research_workspace_output_job_id(job)
+    if artifact_type in {"summary", "compare_sources", "report"}:
+        from tldw_Server_API.app.core.Research_Workspace.section_summaries import (
+            SectionSummaryCancelled,
+            process_section_summary,
+        )
+        runtime = None
+        try:
+            team_rows, org_rows = await asyncio.gather(
+                list_active_team_memberships_for_user(user_id), list_org_memberships_for_user(user_id))
+            runtime = ProviderCredentialRuntime(
+                user_id=user_id,
+                team_ids=sorted({int(row["team_id"]) for row in team_rows if isinstance(row, dict) and row.get("team_id") is not None}),
+                org_ids=sorted({int(row["org_id"]) for row in org_rows if isinstance(row, dict) and row.get("org_id") is not None and str(row.get("status", "")).lower() == "active"}),
+                trusted_base_url_override=False,
+                override_snapshot_resolver=capture_provider_override_call_snapshot,
+            )
+            provider = settings.provider or get_default_provider()
+            # Name the default too, so that a retry cannot continue this output with another model.
+            model = settings.model or get_default_model_for_provider(provider)
+            credentials = await runtime.resolve(provider, model=model)
+            settings = settings.model_copy(update={"provider": provider, "model": model})
+            return await process_section_summary(payload=normalized_payload, workspace_db=workspace_db,
+                media_db=media_db, settings=settings, job_id=job_id, job_manager=job_manager, progress=progress,
+                lease_id=job.get("lease_id"), provider_credentials=credentials,
+                on_provider_success=lambda: mark_provider_credential_used(runtime, credentials))
+        except SectionSummaryCancelled:
+            # Use the generic Jobs cancellation path with the acquired identity.
+            # WorkerTerminalOutcome currently resolves Slides-specific identities.
+            if not job_manager.finalize_cancelled(
+                job_id, expected_uuid=str(job.get("uuid") or ""),
+                worker_id=job.get("worker_id"), lease_id=job.get("lease_id"),
+                reason="Section output cancelled; completed sections retained",
+            ):
+                raise ResearchWorkspaceOutputJobError("section_cancel_finalization_failed", retryable=False) from None
+            return {"artifact_id": artifact_id, "cancelled": True}
+        except WorkerLeaseLost:
+            raise
+        except Exception as exc:
+            job_error = record_output_job_failure(
+                exc, job=job, payload=normalized_payload, workspace_db=workspace_db, job_manager=job_manager)
+            if job_error is exc:
+                raise
+            raise job_error from exc
+        finally:
+            if runtime is not None:
+                await runtime.close()
     if artifact_type == "video_overview":
         return await _process_video_overview_output_payload(
             job=job,
@@ -1002,8 +1089,24 @@ def submit_research_workspace_output_job(
 ) -> ResearchWorkspaceOutputSubmitResponse:
     """Create a pending workspace artifact and enqueue its generation job."""
     _validate_workspace_sources(workspace_db, workspace_id, request.source_ids)
-    artifact_id = f"{request.artifact_type}-{uuid.uuid4().hex}"
-    workspace_db.workspace_store.add_workspace_artifact(
+    artifact_id = request.resume_artifact_id or f"{request.artifact_type}-{uuid.uuid4().hex}"
+    resume_key = None
+    if request.resume_artifact_id:
+        existing = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
+        if not existing or existing.get("artifact_type") != request.artifact_type:
+            raise ResearchWorkspaceOutputJobError("workspace_artifact_not_found", status_code=404, retryable=False)
+        producer = existing.get("producer_metadata") or {}
+        if producer.get("origin") != "research_workspace_output_job" or producer.get("source_ids") != request.source_ids:
+            raise ResearchWorkspaceOutputJobError("section_checkpoint_changed", status_code=409, retryable=False)
+        previous_id = producer.get("job_id")
+        if type(previous_id) is not int:
+            raise ResearchWorkspaceOutputJobError("section_checkpoint_changed", status_code=409, retryable=False)
+        old_job = job_manager.get_job(previous_id)
+        resume_key = f"section-resume:{artifact_id}:{previous_id}"
+        if old_job and old_job.get("status") in {"queued", "processing"}:
+            raise ResearchWorkspaceOutputJobError("output_job_already_running", status_code=409, retryable=False)
+    else:
+        workspace_db.workspace_store.add_workspace_artifact(
         workspace_id,
         _pending_artifact_payload(
             artifact_id=artifact_id,
@@ -1028,10 +1131,12 @@ def submit_research_workspace_output_job(
                 "user_id": str(user_id),
             },
             max_retries=1,
+            idempotency_key=resume_key,
         )
     except Exception as exc:
         try:
-            workspace_db.workspace_store.delete_workspace_artifact(workspace_id, artifact_id)
+            if not request.resume_artifact_id:
+                workspace_db.workspace_store.delete_workspace_artifact(workspace_id, artifact_id)
         except Exception as cleanup_exc:
             logger.warning(
                 "Failed to delete pending Research Workspace output artifact {} for workspace {} "
@@ -1044,6 +1149,21 @@ def submit_research_workspace_output_job(
             "output_job_enqueue_failed",
             status_code=503,
         ) from exc
+    if request.artifact_type in {"summary", "compare_sources", "report"}:
+
+        def submitted(row: dict[str, Any]) -> dict[str, Any]:
+            if (row.get("producer_metadata") or {}).get("job_id") == int(job["id"]):
+                return {}  # A worker already started this job and may have finished it.
+            return {
+                "status": unfinished_status(row, "generating"),
+                "producer_metadata": {
+                    "origin": "research_workspace_output_job", "job_id": int(job["id"]), "artifact_type": request.artifact_type,
+                    "source_ids": request.source_ids, "settings": request.settings.model_dump(exclude_none=True),
+                },
+            }
+
+        _update_workspace_output_artifact(
+            workspace_db=workspace_db, workspace_id=workspace_id, artifact_id=artifact_id, updates=submitted)
     return ResearchWorkspaceOutputSubmitResponse(
         job_id=int(job["id"]),
         status=_public_job_status(job.get("status")),
@@ -1096,6 +1216,32 @@ def get_research_workspace_output_job_status(
         error=artifact_error if artifact_error and job_error in {None, "worker_exception"} else job_error,
         result=result,
     )
+
+
+def cancel_research_workspace_output_job(*, workspace_id: str, job_id: int, job_manager: JobManager,
+    user_id: int | str, workspace_db: CharactersRAGDB) -> bool:
+    """Cancel the owned job and persist queued cancellation without discarding evidence."""
+    job = job_manager.get_job(job_id)
+    if job is None:
+        raise ResearchWorkspaceOutputJobError("job_not_found", status_code=404)
+    _validate_job_scope(job, workspace_id=workspace_id, user_id=str(user_id))
+    cancelled = job_manager.cancel_job(job_id, reason="User cancelled workspace output",
+        expected_uuid=job.get("uuid"), expected_domain=job.get("domain"), expected_job_type=job.get("job_type"))
+    current = job_manager.get_job(job_id) if cancelled else None
+    if current and current.get("status") == "cancelled":
+        payload = _normalize_job_mapping(job.get("payload"))
+        artifact_id = str(payload.get("artifact_id") or "")
+        artifact = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
+        producer = _normalize_job_mapping((artifact or {}).get("producer_metadata"))
+        # A queued video or infographic has not recorded its job on the artifact yet.
+        if artifact and producer.get("job_id") in (None, job_id):
+            _update_workspace_output_artifact(workspace_db=workspace_db, workspace_id=workspace_id, artifact_id=artifact_id,
+                updates=lambda row: {
+                    "status": unfinished_status(row, "failed"),
+                    "producer_metadata": {**_normalize_job_mapping(row.get("producer_metadata")),
+                                          "job_status": "cancelled", "error": "section_output_cancelled"},
+                })
+    return cancelled
 
 
 def _validate_workspace_sources(
@@ -1333,34 +1479,50 @@ def _update_output_job_progress(
             )
 
 
+def unfinished_status(row: Mapping[str, Any], status: str) -> str:
+    """Return the status for unfinished work: an output that is complete stays so until its text changes."""
+    return str(row["status"]) if row.get("status") in {"complete", "completed"} else status
+
+
 def _update_workspace_output_artifact(
     *,
     workspace_db: Any,
     workspace_id: str,
     artifact_id: str,
-    updates: dict[str, Any],
+    updates: dict[str, Any] | Callable[[dict[str, Any]], dict[str, Any]],
+    record_version: bool = True,
 ) -> dict[str, Any]:
-    """Update a workspace output artifact with optimistic version checks."""
-    existing = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
-    if existing is None:
-        raise ResearchWorkspaceOutputJobError("workspace_artifact_not_found", status_code=404)
-    try:
-        expected_version = int(existing.get("version"))
-    except (AttributeError, TypeError, ValueError) as exc:
-        raise ResearchWorkspaceOutputJobError("workspace_artifact_version_invalid", status_code=409) from exc
-    if expected_version < 1:
-        raise ResearchWorkspaceOutputJobError("workspace_artifact_version_invalid", status_code=409)
-    try:
-        return workspace_db.workspace_store.update_workspace_artifact(
-            workspace_id,
-            artifact_id,
-            updates,
-            expected_version=expected_version,
-        )
-    except ResearchWorkspaceOutputJobError:
-        raise
-    except Exception as exc:
-        raise ResearchWorkspaceOutputJobError("workspace_artifact_update_failed", status_code=409) from exc
+    """Update a workspace output artifact with optimistic version checks.
+
+    A callable builds the updates from the row being replaced, again after a conflicting write.
+    """
+    options = {} if record_version else {"record_version": False}
+    attempts_left = 3
+    while True:
+        attempts_left -= 1
+        existing = workspace_db.workspace_store.get_workspace_artifact(workspace_id, artifact_id)
+        if existing is None:
+            raise ResearchWorkspaceOutputJobError("workspace_artifact_not_found", status_code=404)
+        try:
+            expected_version = int(existing.get("version"))
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ResearchWorkspaceOutputJobError("workspace_artifact_version_invalid", status_code=409) from exc
+        if expected_version < 1:
+            raise ResearchWorkspaceOutputJobError("workspace_artifact_version_invalid", status_code=409)
+        values = updates(existing) if callable(updates) else updates
+        try:
+            return workspace_db.workspace_store.update_workspace_artifact(
+                workspace_id,
+                artifact_id,
+                values,
+                expected_version=expected_version,
+                **options,
+            )
+        except ResearchWorkspaceOutputJobError:
+            raise
+        except Exception as exc:
+            if not isinstance(exc, ConflictError) or not attempts_left:
+                raise ResearchWorkspaceOutputJobError("workspace_artifact_update_failed", status_code=409) from exc
 
 
 def _try_mark_workspace_output_artifact_failed(
@@ -1403,14 +1565,16 @@ def _mark_workspace_output_artifact_failed(
 ) -> None:
     """Persist the failed status and public error code on a workspace artifact."""
     public_code = _safe_public_error_code(error_code)
+    section_output = artifact_type in {"summary", "report", "compare_sources"}
     _update_workspace_output_artifact(
         workspace_db=workspace_db,
         workspace_id=workspace_id,
         artifact_id=artifact_id,
-        updates={
-            "status": "failed",
-            "content_type": "image/png" if artifact_type == "infographic" else "video/mp4",
+        updates=lambda row: {
+            "status": unfinished_status(row, "failed") if section_output else "failed",
+            "content_type": "text/markdown" if section_output else "image/png" if artifact_type == "infographic" else "video/mp4",
             "producer_metadata": {
+                **((row.get("producer_metadata") or {}) if section_output else {}),
                 "origin": "research_workspace_output_job",
                 "job_id": job_id,
                 "artifact_type": artifact_type,
@@ -1430,7 +1594,7 @@ def _pending_artifact_payload(
 ) -> dict[str, Any]:
     """Build the pending workspace artifact row for a queued output job."""
     title = settings.title_hint or artifact_type.replace("_", " ").title()
-    content_type = "video/mp4" if artifact_type == "video_overview" else "image/png"
+    content_type = "text/markdown" if artifact_type in {"summary", "compare_sources", "report"} else "video/mp4" if artifact_type == "video_overview" else "image/png"
     return {
         "id": artifact_id,
         "artifact_type": artifact_type,

@@ -133,6 +133,25 @@ describe("useCommandPaletteContentProviders (XP-06)", () => {
 
   it.each([
     {
+      scenario: "keeps the matched URL when its label repeats the same word",
+      snippet: [
+        { text: "Read [manual](https://example.org/", match: false },
+        { text: "manual", match: true },
+        { text: ").", match: false }
+      ],
+      expected: "Read [manual](https://example.org/manual)."
+    },
+    {
+      scenario: "keeps both server matches when one occurs only in a destination",
+      snippet: [
+        { text: "manual", match: true },
+        { text: " or [guide](https://example.org/", match: false },
+        { text: "manual", match: true },
+        { text: ")", match: false }
+      ],
+      expected: "manual or [guide](https://example.org/manual)"
+    },
+    {
       scenario: "keeps a matched link destination visible",
       snippet: [
         { text: "Read the [manual](https://", match: false },

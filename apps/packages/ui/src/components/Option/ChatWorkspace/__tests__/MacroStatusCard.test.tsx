@@ -18,8 +18,8 @@ const runningDetail = {
 }
 
 describe("MacroStatusCard", () => {
-  it("renders running macro status with branch count, output profile, and cancel action", () => {
-    const onCancel = vi.fn()
+  it("renders running macro status with branch count, output profile, and cancel action", async () => {
+    const onCancel = vi.fn().mockResolvedValue({ ok: true, data: { run_id: "run-1", status: "cancel_requested" } })
 
     render(
       <MacroStatusCard
@@ -43,6 +43,7 @@ describe("MacroStatusCard", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel macro run" }))
     expect(onCancel).toHaveBeenCalledWith("run-1")
+    expect(await screen.findByText("Cancellation requested")).toBeVisible()
   })
 
   it("renders failed branch summaries without raw provider secret details", () => {
@@ -77,7 +78,8 @@ describe("MacroStatusCard", () => {
       />
     )
 
-    expect(screen.getByText("provider_error")).toBeInTheDocument()
+    expect(screen.getByText(/Check the model and provider/)).toBeInTheDocument()
+    expect(screen.queryByText("provider_error")).toBeNull()
     expect(screen.queryByText(/sk-secret-provider-token/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/Authorization: Bearer/i)).not.toBeInTheDocument()
   })

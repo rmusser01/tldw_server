@@ -1,0 +1,247 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "cycle",
+      "url": "https://pubs.usgs.gov/pp/p1386a/pdf/notes/2-8hydrocycle_508.pdf",
+      "source_sha256": "f9177d4e9e1d21b33e3e71b17a3bc30f8d18db64e8de1bbdd45e65740e6899f0",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the percentage by volume held in oceans with the freshwater subtotal in the reservoir table. How much of the total is glacier ice, subsurface water, surface water and atmosphere? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "8f0e10e3a2829f97a2461d8301b173271afd08e383ed8c99e054e63be30ec658"
+            }
+          ],
+          "expected_source_facts": [
+            "Oceans 97.200% and freshwater subtotal 2.793% of total volume.",
+            "Glacier ice 2.150% and subsurface water 0.625% of total volume.",
+            "Surface water 0.017% and atmosphere 0.001% of total volume."
+          ],
+          "evidence_anchors": [
+            "Percentage by Volume",
+            "Glacier ice",
+            "2.793"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain how water density and floating ice affect the survival of aquatic organisms in lakes. Include when turnover occurs in temperate lakes and what it does. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "e985372d085a7a60213af5284870a7f1ec0741d00eb1b83166437a2df0b10f55"
+            }
+          ],
+          "expected_source_facts": [
+            "Liquid water is densest at 4°C and ice is less dense.",
+            "Floating ice allows deeper lakes to retain liquid water below the cover, supporting aquatic life.",
+            "Spring and fall turnover near 4°C oxygenates the whole water column."
+          ],
+          "evidence_anchors": [
+            "most dense",
+            "floating ice",
+            "entire water column"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "energy",
+      "url": "https://www1.eere.energy.gov/education/pdfs/basics_intermediateenergyinfobook.pdf",
+      "source_sha256": "d5a655ab6c97a5d341c9794a7e79e3841aaa482610d002086bf6a94d5d5c96e3",
+      "pdf_pages": 57,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the wind vane with the cup anemometer. What does each report, which way does the vane point, and how does the anemometer turn motion into a speed reading? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 27,
+              "extracted_page_sha256": "83b51657f3fd6668cb67a5a3bb0dcc76f788f310b370c382ac85c083fabf8c22"
+            }
+          ],
+          "expected_source_facts": [
+            "The vane reports direction and points toward the wind's source.",
+            "Cups turn a shaft faster in stronger wind.",
+            "The anemometer counts spins per minute and converts them to miles per hour."
+          ],
+          "evidence_anchors": [
+            "source of the wind",
+            "spins per minute"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain how a wind farm site is chosen and turbines are arranged. Include the spacing tradeoff and how offshore wind and turbines compare with those on land. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 28,
+              "extracted_page_sha256": "de0c6b984dd2ac24ff0b02b8b6198bd2bad2655aab567cf0cdfeeab5cbc7ffb0"
+            }
+          ],
+          "expected_source_facts": [
+            "Measure winds over several years for strength and steadiness.",
+            "Rows face the prevailing wind. Wide spacing wastes space and close spacing blocks wind.",
+            "Offshore winds are stronger and steadier. Offshore turbines generate more electricity but cost more to build and operate."
+          ],
+          "evidence_anchors": [
+            "prevailing wind",
+            "for several years",
+            "cost more to build and operate"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "earth",
+      "url": "https://eo4society.esa.int/wp-content/uploads/2021/01/EO_Compendium-for-SDGs.pdf",
+      "source_sha256": "80ad8bc2a8528dd590218f590471404d7651c3f723766936359368db353e42a8",
+      "pdf_pages": 165,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare household surveys and Earth observation for monitoring access to electricity under Indicator 7.1.1. What advantages and drawbacks do surveys have, and how can night lights complement them in remote areas? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 83,
+              "extracted_page_sha256": "8d1f71b353c577b68a636fe19bad2a5b5ba40768c4547125cdf0f5498ef5f212"
+            }
+          ],
+          "expected_source_facts": [
+            "Household surveys provide more precise and comprehensive information.",
+            "They are costly and slow and can miss remote households.",
+            "Night lights show artificial lighting in remote areas, enabling repeated monitoring that complements surveys."
+          ],
+          "evidence_anchors": [
+            "more precise",
+            "nationwide household surveys",
+            "artificial lights"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Explain the limitations of using night lights imagery to measure energy access under Target 7.1. Cover forest villages, generators and erratic power supply, and describe a way to address one of these problems. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 84,
+              "extracted_page_sha256": "8e6fc6b4fa4ed02bf325a0e97d478e5614fed360d335ca198a4477b872eba30b"
+            }
+          ],
+          "expected_source_facts": [
+            "Villages inside forests are harder to detect.",
+            "Difficulty distinguishing generators can overstate sustainable access.",
+            "Power fluctuations between orbits bias observations.",
+            "An appropriate remedy includes household surveys in forests or composites for fluctuations."
+          ],
+          "evidence_anchors": [
+            "inside forests",
+            "use of generators",
+            "Erratic power supply"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tides",
+      "url": "https://cdn.oceanservice.noaa.gov/oceanserviceprod/education/tutorial_tides/lessons/tides_tutorial.pdf",
+      "source_sha256": "a576dd127223c3f3b0d8e56a629be041c0e7cf41193b110830c807d254868dc9",
+      "pdf_pages": 36,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare spring tides and neap tides. Give the relative positions of the sun and moon, how the solar and lunar tides interact, what happens to tidal range and how often each occurs in a lunar month. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 12,
+              "extracted_page_sha256": "7173abac1701fad1d6a0c9bc22f58ca5f5994ebe4740068bf88666b79736a745"
+            }
+          ],
+          "expected_source_facts": [
+            "At new or full moon alignment adds tidal effects, with very high highs and low lows.",
+            "At right angles solar tides partially cancel lunar tides, moderating the range.",
+            "Each occurs twice per lunar month."
+          ],
+          "evidence_anchors": [
+            "additive effect",
+            "right angles",
+            "two sets of neap tides"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Describe the diurnal, semidiurnal and mixed semidiurnal tidal cycles. Explain how continents affect tidal patterns and give the regional example for each cycle. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 15,
+              "extracted_page_sha256": "bc92bbeb48ed0258faf33f0f61bc0c6c82f2aaf631b26ea29eb8d1409bab52e5"
+            }
+          ],
+          "expected_source_facts": [
+            "Continents obstruct tidal bulges and create regional differences.",
+            "Diurnal has one high and one low per day as in the Gulf of Mexico.",
+            "Semidiurnal has two similar highs and two similar lows as on the U.S. East Coast.",
+            "Mixed semidiurnal has unequal highs and unequal lows as on the U.S. West Coast."
+          ],
+          "evidence_anchors": [
+            "westward passage",
+            "Gulf of Mexico",
+            "East Coast"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pioneers",
+      "url": "https://science.nasa.gov/wp-content/uploads/2023/09/NASA_Pioneers_and_Innovators.pdf",
+      "source_sha256": "b6c8f3b04e306d7bff6938cd0af4965da85eb47c358e12594502cc126c3b62aa",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare Mary Jackson and Dorothy Vaughan at Langley. How did each advance professionally, and what technical work did each do after that change? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "76f414eaa5080b346c0ce176b8ea9b7f91be682c802e417b677a2722e5be18bc"
+            }
+          ],
+          "expected_source_facts": [
+            "Jackson advanced from research mathematician to aerospace engineer through courses and training.",
+            "Jackson studied wind tunnel and flight data to understand air flow.",
+            "Vaughan advanced from acting head of West Area Computers to official section head.",
+            "Vaughan later specialized in electronic computing and FORTRAN programming."
+          ],
+          "evidence_anchors": [
+            "special training program",
+            "West Area Computers",
+            "FORTRAN programming"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader. Summarize Dorothy Vaughan’s career at Langley. Include the leadership timeline, who made up her group, where Katherine Johnson transferred, and Vaughan's later technical work and project tests. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "76f414eaa5080b346c0ce176b8ea9b7f91be682c802e417b677a2722e5be18bc"
+            }
+          ],
+          "expected_source_facts": [
+            "Acting head of West Area Computers in 1949 and official section head in January 1951.",
+            "The group consisted entirely of African-American women mathematicians. Katherine Johnson moved to Flight Research Division.",
+            "Vaughan specialized in electronic computing and FORTRAN and participated in Scout Project tests at Wallops."
+          ],
+          "evidence_anchors": [
+            "January 1951",
+            "Flight Research Division",
+            "Scout Project"
+          ]
+        }
+      ]
+    }
+  ]
+}

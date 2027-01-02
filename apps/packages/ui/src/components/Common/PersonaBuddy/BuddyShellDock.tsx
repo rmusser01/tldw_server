@@ -214,87 +214,89 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
       >
         Drag avatar
       </div>
-      <button
-        type="button"
-        onPointerDown={onBuddyPointerDown}
-        onKeyDown={onBuddyKeyDown}
-        disabled={isDormant}
-        aria-expanded={isOpen}
-        aria-label={`Avatar for ${buddySummary.persona_name}`}
-        className="relative flex h-16 w-16 cursor-grab items-center justify-center rounded-2xl border border-border bg-bg/90 p-2 shadow-lg backdrop-blur focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:cursor-grabbing"
-      >
-        {canMountVisualRenderer && visualPack ? (
-          <AvatarPat
-            enabled={
-              !reducedMotion && !isOpen && !liveStatusLabel && visualState === "idle"
-            }
-          >
-            <div
-              data-testid="persona-buddy-visual-wrapper"
-              className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-surface2 transition-transform duration-150"
-              style={{
-                transform: `${visualFacing === "left" ? "scaleX(-1)" : "scaleX(1)"} ${nudgeActive ? "translateX(4px)" : "translateX(0)"}`
-              }}
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onPointerDown={onBuddyPointerDown}
+          onKeyDown={onBuddyKeyDown}
+          disabled={isDormant}
+          aria-expanded={isOpen}
+          aria-label={`Avatar for ${buddySummary.persona_name}`}
+          className="relative flex h-16 w-16 shrink-0 cursor-grab items-center justify-center rounded-lg border border-border bg-bg/90 p-2 shadow-lg backdrop-blur focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:cursor-grabbing"
+        >
+          {canMountVisualRenderer && visualPack ? (
+            <AvatarPat
+              enabled={
+                !reducedMotion && !isOpen && !liveStatusLabel && visualState === "idle"
+              }
             >
-              <PersonaVisualRendererHost
-                pack={visualPack}
-                requestedState={visualState}
-                generation={visualGeneration}
-                actionToken={visualActionToken}
-                rasterFallback={visualRasterFallback}
-                reducedMotion={reducedMotion}
-                fallbackLabel={buddySummary.persona_name}
-                className="max-h-10 max-w-10 object-contain"
-                onRenderError={onVisualRenderError}
-                onReady={onVisualReady}
-                onVideoPresented={onVideoPresented}
-                onVideoRetry={onVideoRetry}
-                onVideoFallback={onVideoFallback}
-                onFailure={onVisualFailure}
-                onComplete={onVisualComplete}
-              />
-              {characterBinding && (
-                <ShellCharacterLayer
-                  binding={characterBinding}
+              <div
+                data-testid="persona-buddy-visual-wrapper"
+                className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-surface2 transition-transform duration-150"
+                style={{
+                  transform: `${visualFacing === "left" ? "scaleX(-1)" : "scaleX(1)"} ${nudgeActive ? "translateX(4px)" : "translateX(0)"}`
+                }}
+              >
+                <PersonaVisualRendererHost
                   pack={visualPack}
+                  requestedState={visualState}
+                  generation={visualGeneration}
+                  actionToken={visualActionToken}
+                  rasterFallback={visualRasterFallback}
                   reducedMotion={reducedMotion}
-                  busy={characterBusy || !!slot || isOpen || !!liveStatusLabel ||
-                    liveControl?.feedback?.status === "pending" ||
-                    visualState !== "idle" || companionPhase !== "idle"}
+                  fallbackLabel={buddySummary.persona_name}
+                  className="max-h-10 max-w-10 object-contain"
+                  onRenderError={onVisualRenderError}
+                  onReady={onVisualReady}
+                  onVideoPresented={onVideoPresented}
+                  onVideoRetry={onVideoRetry}
+                  onVideoFallback={onVideoFallback}
+                  onFailure={onVisualFailure}
+                  onComplete={onVisualComplete}
                 />
-              )}
+                {characterBinding && (
+                  <ShellCharacterLayer
+                    binding={characterBinding}
+                    pack={visualPack}
+                    reducedMotion={reducedMotion}
+                    busy={characterBusy || !!slot || isOpen || !!liveStatusLabel ||
+                      liveControl?.feedback?.status === "pending" ||
+                      visualState !== "idle" || companionPhase !== "idle"}
+                  />
+                )}
+              </div>
+            </AvatarPat>
+          ) : (
+            <span aria-hidden="true" className="h-3 w-3 rounded-full bg-text-muted/50" />
+          )}
+          {liveStatusLabel ? (
+            <div
+              data-testid="persona-buddy-live-status"
+              className="absolute -bottom-6 left-0 whitespace-nowrap rounded-full border border-border bg-bg/95 px-2 py-0.5 text-caption font-medium text-text-muted shadow-sm"
+            >
+              {liveStatusLabel}
             </div>
-          </AvatarPat>
-        ) : (
-          <span aria-hidden="true" className="h-3 w-3 rounded-full bg-text-muted/50" />
-        )}
-        {liveStatusLabel ? (
-          <div
-            data-testid="persona-buddy-live-status"
-            className="absolute -bottom-6 left-0 whitespace-nowrap rounded-full border border-border bg-bg/95 px-2 py-0.5 text-[11px] font-medium text-text-muted shadow-sm"
-          >
-            {liveStatusLabel}
-          </div>
-        ) : null}
-        {urgentCount > 0 ? (
-          <span
-            data-testid="persona-buddy-urgent-badge"
-            className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-danger px-1.5 text-[11px] font-semibold text-white"
-          >
-            {urgentCount}
-          </span>
-        ) : null}
-      </button>
+          ) : null}
+          {urgentCount > 0 ? (
+            <span
+              data-testid="persona-buddy-urgent-badge"
+              className="inline-flex min-h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-danger px-1.5 text-caption font-semibold text-white"
+            >
+              {urgentCount}
+            </span>
+          ) : null}
+        </button>
 
-      <button
-        type="button"
-        ref={controlsButton}
-        aria-label="Open avatar controls"
-        onClick={onOpenControls}
-        className="absolute -right-2 -top-2 inline-flex h-6 w-6 items-center justify-center rounded-full border border-border bg-bg text-sm text-text opacity-0 shadow-sm transition-opacity focus:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100"
-      >
-        ⋯
-      </button>
+        <button
+          type="button"
+          ref={controlsButton}
+          aria-label="Open avatar controls"
+          onClick={onOpenControls}
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg [@media(pointer:coarse)]:size-11 border border-border bg-bg text-sm text-text opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100"
+        >
+          ⋯
+        </button>
+      </div>
 
       {showFirstUseHint ? (
         <div data-testid="persona-buddy-first-use-hint" className="max-w-[220px] rounded-lg border border-border bg-bg/95 px-3 py-2 text-xs text-text-muted shadow-sm">

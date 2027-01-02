@@ -1,4 +1,7 @@
 import React from "react"
+import { useTranslation } from "react-i18next"
+import { useAntdNotification } from "@/hooks/useAntdNotification"
+import { describeBrowserDictationError } from "@/utils/server-error-message"
 import {
   resolveAudioCapturePlan,
   type AudioCaptureRequestedSource
@@ -19,6 +22,7 @@ import { useServerDictation } from "@/hooks/useServerDictation"
 import type { SttSettings } from "@/hooks/useSttSettings"
 import { emitDictationDiagnostics } from "@/utils/dictation-diagnostics"
 import type { ChatComposerSurface } from "../types"
+import type { DictationSession } from "../utils"
 
 /**
  * Shared dictation orchestration consumed by both Playground and Sidepanel.
@@ -69,10 +73,11 @@ export interface UseComposerVoiceChatOptions {
    * Called whenever a transcript is produced — by either engine. Surfaces
    * use this to write into their composer state. Server dictation calls this
    * once with the full transcript; browser dictation streams via the
-   * `transcript` field and an internal effect re-emits the latest value
-   * while listening.
+   * `transcript` field and an internal effect re-emits everything heard so far
+   * while listening. Pass its `session` to `appendDictationTranscript`, so the
+   * interim words are replaced instead of added again.
    */
-  onTranscript: (text: string) => void
+  onTranscript: (text: string, session?: DictationSession) => void
   /** Receives streaming server-dictation partials without committing text. */
   onPartialTranscript?: (text: string) => void
   /**
@@ -162,6 +167,8 @@ export function useComposerVoiceChat(
   onAutoSubmitRef.current = onAutoSubmit
 
   // --- Browser SpeechRecognition ---
+  const { t } = useTranslation(["playground", "common"])
+  const notification = useAntdNotification()
   const {
     transcript,
     isListening,
@@ -172,8 +179,15 @@ export function useComposerVoiceChat(
   } = useSpeechRecognition({
     autoStop: autoSubmitVoiceMessage,
     autoStopTimeout,
-    onEnd: async () => {
-      if (autoSubmitVoiceMessage) {
+    onError: (event) => {
+      if (event.error === "aborted") return
+      notification.error({
+        message: t("playground:actions.speechErrorTitle", "Dictation failed"),
+        description: describeBrowserDictationError(event, t)
+      })
+    },
+    onEnd: (canSubmit) => {
+      if (canSubmit && autoSubmitVoiceMessage) {
         onAutoSubmitRef.current?.()
       }
     }
@@ -385,7 +399,9 @@ export function useComposerVoiceChat(
   const dictationToggleIntent = dictationStrategy.toggleIntent
 
   // --- Browser dictation ---
+  const dictationSessionRef = React.useRef<DictationSession>({})
   const startBrowserDictation = React.useCallback(() => {
+    dictationSessionRef.current = {}
     resetTranscript()
     startListening({
       continuous: true,
@@ -489,8 +505,8 @@ export function useComposerVoiceChat(
 
   // --- Browser-dictation transcript stream → onTranscript ---
   React.useEffect(() => {
-    if (isListening) {
-      onTranscriptRef.current(transcript)
+    if (isListening && transcript.trim()) {
+      onTranscriptRef.current(transcript, dictationSessionRef.current)
     }
   }, [transcript, isListening])
 

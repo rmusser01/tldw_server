@@ -7,7 +7,7 @@ export function defaultTypography(): ThemeTypography {
     fontFamily: '"Inter", system-ui, sans-serif',
     fontFamilyMono: '"Courier New", monospace',
     fontSizeBody: 14,
-    fontSizeMessage: 15,
+    fontSizeMessage: 16,
     fontSizeCaption: 12,
     fontSizeLabel: 11,
   }

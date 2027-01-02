@@ -542,6 +542,27 @@ describe("message Copy feedback (G17)", () => {
     expect(button).not.toContainElement(copied)
   })
 
+  it("keeps a delayed failure and a previous confirmation out of replacement replies", async () => {
+    let deny!: () => void
+    const pending = new Promise<void>((_, reject) => { deny = () => reject(new Error("Denied")) })
+    const copy = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined)
+    setClipboard(copy)
+    const reply = (messageId: string, message: string) => (
+      <PlaygroundMessage {...props} messageId={messageId} message={message} />
+    )
+    const { rerender } = render(reply("first", ANSWER))
+    fireEvent.click(screen.getByRole("button", { name: "copyToClipboard" }))
+    await waitFor(() => expect(copy).toHaveBeenCalledWith(ANSWER))
+    rerender(reply("first", "Revised answer"))
+    await act(async () => { deny(); await pending.catch(() => undefined) })
+    expect(screen.queryByText("Couldn't copy")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "copyToClipboard" }))
+    expect(await screen.findByText("Copied")).toBeInTheDocument()
+    expect(copy).toHaveBeenLastCalledWith("Revised answer")
+    rerender(reply("second", "Revised answer"))
+    expect(screen.queryByText("Copied")).toBeNull()
+  })
+
   it("says the copy failed instead of confirming it", async () => {
     setClipboard(vi.fn().mockRejectedValue(new Error("Denied")))
     render(<PlaygroundMessage {...props} />)

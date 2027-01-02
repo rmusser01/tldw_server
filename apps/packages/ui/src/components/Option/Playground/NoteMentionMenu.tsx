@@ -155,7 +155,7 @@ export const AttachedNoteChips: React.FC<{ onRemoved?: () => void }> = ({ onRemo
               }}
               // 32px on desktop, 44px on touch (decision 3).
               className={cn(
-                "flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-text-muted hover:bg-surface hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus",
+                "flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-surface hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus",
                 COMPOSER_TOOLBAR_TOKENS.iconControl
               )}
             >

@@ -49,7 +49,7 @@ describe("GenerationSection", () => {
       "Generation prompt",
       "Max tokens",
       "Enable abstention",
-      "Enable synthesis"
+      "Refine answers in multiple steps"
     ]) {
       expect(screen.getByText(label), label).toBeInTheDocument()
     }

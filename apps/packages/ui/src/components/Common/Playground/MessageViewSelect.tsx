@@ -12,7 +12,7 @@ export function MessageViewSelect({ value, onChange }: Props) {
   const { t } = useTranslation("playground")
   const options = [
     { value: "transcript" as const, label: t("messageViews.transcript", "Transcript"), description: t("messageViews.transcriptHelp", "For reading and everyday chat") },
-    { value: "conversation" as const, label: t("messageViews.conversation", "Conversation"), description: t("messageViews.conversationHelp", "For roleplay and character chat") },
+    { value: "conversation" as const, label: t("messageViews.conversation", "Roleplay"), description: t("messageViews.conversationHelp", "For roleplay and character chat") },
     { value: "research" as const, label: t("messageViews.research", "Research"), description: t("messageViews.researchHelp", "For sources and detailed review") }
   ]
   return (

@@ -171,9 +171,9 @@ const renderSidebar = (
     </I18nextProvider>,
   );
 const recentToggle = () =>
-  screen.getByRole("button", { name: "Recent conversations" });
+  screen.getByRole("button", { name: "Recent chats" });
 const findInput = () =>
-  screen.getByRole("textbox", { name: "Find conversations" });
+  screen.getByRole("textbox", { name: "Find chats" });
 const preferenceWrites = () =>
   io.writes.mock.calls.filter(
     ([key]) => key === recentKey || key === shortcutsKey,
@@ -380,7 +380,7 @@ describe("history-first sidebar navigation", () => {
     ).toEqual([]);
   });
 
-  it("shows Find conversations and expanded recent history before platform shortcuts on first use", async () => {
+  it("shows Find chats and expanded recent history before platform shortcuts on first use", async () => {
     renderSidebar();
     await screen.findByTestId("server-chat-list");
     expect(recentToggle()).toHaveAttribute("aria-expanded", "true");
@@ -518,7 +518,7 @@ describe("history-first sidebar navigation", () => {
     );
     // XP-11: the chat list stays on /chat; the saved choice comes back with it.
     expect(
-      screen.queryByRole("button", { name: "Recent conversations" }),
+      screen.queryByRole("button", { name: "Recent chats" }),
     ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
     expect(recentToggle()).toHaveAttribute("aria-expanded", "false");
@@ -548,7 +548,7 @@ describe("history-first sidebar navigation", () => {
     await waitFor(() => expect(io.values.get(recentKey)).toBe(true));
   });
 
-  it("opens the collapsed rail and focuses Find conversations", async () => {
+  it("opens the collapsed rail and focuses Find chats", async () => {
     const Harness = () => {
       const [collapsed, setCollapsed] = React.useState(true);
       return (
@@ -565,7 +565,7 @@ describe("history-first sidebar navigation", () => {
         </MemoryRouter>
       </I18nextProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Find conversations" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find chats" }));
     await waitFor(() => expect(findInput()).toHaveFocus());
     expect(preferenceWrites()).toEqual([]);
   });
@@ -592,7 +592,7 @@ describe("history-first sidebar navigation", () => {
         </MemoryRouter>
       </I18nextProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Find conversations" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find chats" }));
     expect(findInput()).toBeDisabled();
     await act(async () => {
       resolve("local");
@@ -631,7 +631,7 @@ describe("history-first sidebar navigation", () => {
         </I18nextProvider>,
       );
       fireEvent.click(
-        screen.getByRole("button", { name: "Find conversations" }),
+        screen.getByRole("button", { name: "Find chats" }),
       );
       expect(findInput()).toBeDisabled();
       if (changed === "new control") {
@@ -654,7 +654,7 @@ describe("history-first sidebar navigation", () => {
       // XP-11: leaving /chat takes the chat list and its search away.
       if (changed === "leaving the chat route")
         expect(
-          screen.queryByRole("textbox", { name: "Find conversations" }),
+          screen.queryByRole("textbox", { name: "Find chats" }),
         ).toBeNull();
       else expect(findInput()).not.toHaveFocus();
       if (changed === "new control")

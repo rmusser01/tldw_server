@@ -43,6 +43,7 @@ describe("Playground transcript log (AX-11)", { timeout: 60_000 }, () => {
   it("is busy while a sent message waits for its first token", async () => {
     const server = createFakeTldwServer()
     const view = await renderPlayground({ server })
+    expect(screen.queryByRole("link", { name: "Skip to messages" })).toBeNull()
     const gate = deferred()
     server.planCompletion({ reply: "Late reply", gate: gate.promise })
 
@@ -52,6 +53,16 @@ describe("Playground transcript log (AX-11)", { timeout: 60_000 }, () => {
       await view.user.keyboard("{Enter}")
       await waitFor(() => expect(within(transcriptLog()).getAllByTestId("chat-message")).toHaveLength(2), HARNESS_WAIT)
       expect(transcriptLog()).toHaveAttribute("aria-busy", "true")
+      const url = location.href
+      const link = screen.getByRole("link", { name: "Skip to messages" })
+      expect(link).toHaveAttribute("href", "#" + transcriptLog().id)
+      link.focus()
+      await view.user.keyboard("{Enter}")
+      expect(transcriptLog()).toHaveFocus()
+      expect(location.href).toBe(url)
+      await view.user.keyboard("{Alt>}{ArrowDown}{/Alt}")
+      const firstMessage = within(transcriptLog()).getAllByTestId("chat-message")[0]
+      expect(firstMessage.contains(document.activeElement)).toBe(true)
     } finally {
       gate.resolve()
     }
@@ -78,7 +89,8 @@ describe("Playground transcript log (AX-11)", { timeout: 60_000 }, () => {
       HARNESS_WAIT
     )
     await waitFor(() => expect(transcriptLog()).toHaveAttribute("aria-busy", "true"), HARNESS_WAIT)
-    const announcer = screen.getByTestId("chat-reply-announcer")
+    expect(screen.queryByTestId("chat-reply-announcer")).not.toBeInTheDocument()
+    const announcer = screen.getByTestId("live-announcer-polite")
     expect(announcer).toBeEmptyDOMElement()
     // Record what the announcer says; it clears itself shortly after.
     const announced: string[] = []

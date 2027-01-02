@@ -32,6 +32,7 @@ type QASearchTabProps = {
   onGenerationModelChange: (model: string) => void
 
   // Results
+  searchError?: string | null
   response: QASearchResponse | null
   hasAttemptedSearch: boolean
   timedOut: boolean
@@ -45,9 +46,9 @@ type QASearchTabProps = {
   answerError?: string | null
 
   // Result actions
-  onCopyAnswer: () => void
+  onCopyAnswer: () => Promise<void>
   onInsertAnswer: () => void
-  onCopyChunk: (doc: QADocument) => void
+  onCopyChunk: (doc: QADocument) => Promise<void>
   onInsertChunk: (doc: QADocument) => void
   onPinChunk: (doc: QADocument) => void
   onPreviewChunk: (doc: QADocument) => void
@@ -81,6 +82,7 @@ export const QASearchTab: React.FC<QASearchTabProps> = ({
   onGenerationProviderChange,
   generationModel,
   onGenerationModelChange,
+  searchError,
   response,
   hasAttemptedSearch,
   timedOut,
@@ -135,6 +137,7 @@ export const QASearchTab: React.FC<QASearchTabProps> = ({
       />
 
       <QAResultsView
+        searchError={searchError}
         response={response}
         loading={loading}
         hasAttemptedSearch={hasAttemptedSearch}

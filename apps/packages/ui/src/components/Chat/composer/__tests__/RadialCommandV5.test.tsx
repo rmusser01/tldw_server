@@ -130,6 +130,7 @@ describe("RadialCommandV5", () => {
     )
     const root = container.querySelector("[data-variant='v5']")
     expect(root?.getAttribute("data-density")).toBe("compact")
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveClass("text-control")
   })
 
   it("does not render facets row when no facets and no tokens", () => {

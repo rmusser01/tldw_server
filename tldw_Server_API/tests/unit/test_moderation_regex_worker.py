@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.Moderation.execution_models import (
     SubstitutionRuleSnapshot,
 )
 from tldw_Server_API.app.core.Moderation.execution_protocol import (
+    READY,
     decode_response,
     encode_request,
     snapshot_request,
@@ -82,7 +83,7 @@ def test_child_decision_succeeds_without_allocating_expanding_redaction():
         timeout=10,
         check=True,
     )
-    response = decode_response(child.stdout, request)
+    response = decode_response(child.stdout.removeprefix(READY), request)
     assert response.reason is None
     assert response.result.action == "redact"
     assert response.result.redacted_text is None
@@ -259,7 +260,7 @@ def test_main_isolated_benign_child_resource_posture_and_imports():
         timeout=10,
         check=True,
     )
-    response = decode_response(child.stdout, request)
+    response = decode_response(child.stdout.removeprefix(READY), request)
     assert response.result.action == "redact"
     assert child.stderr == b""
     assert response.resource_limits["core"] == (sys.platform != "win32")
@@ -295,7 +296,7 @@ def test_worker_child_import_graph_excludes_application_initializers():
         [sys.executable, "-I", "-S", "-c", code], input=encode_request(request), capture_output=True, timeout=10
     )
     assert child.returncode == 0, child.stderr.decode()
-    assert decode_response(child.stdout, request).reason is None
+    assert decode_response(child.stdout.removeprefix(READY), request).reason is None
 
 
 @pytest.mark.parametrize("template", [r"\1", r"\g<name>", r"\g<0>", r"\101", r"\n", r"\\", r"\&", "literal"])
@@ -361,7 +362,7 @@ def test_child_reports_limit_failure_without_decoding_policy():
         check=True,
     )
     assert child.stderr == b""
-    assert decode_response(child.stdout, request).reason == "worker_unavailable"
+    assert decode_response(child.stdout.removeprefix(READY), request).reason == "worker_unavailable"
 
 
 @pytest.mark.parametrize("operation", ["redact", "redact_with_count"])
@@ -413,7 +414,7 @@ def test_child_rejects_unverified_infinite_hard_resource_limit():
         check=True,
     )
     assert child.stderr == b""
-    assert decode_response(child.stdout, request).reason == "worker_unavailable"
+    assert decode_response(child.stdout.removeprefix(READY), request).reason == "worker_unavailable"
 
 
 def test_child_response_byte_cap_includes_resource_posture():
@@ -431,8 +432,9 @@ def test_child_response_byte_cap_includes_resource_posture():
         timeout=10,
         check=True,
     )
-    assert len(child.stdout) <= cap
-    assert decode_response(child.stdout, request).reason == "size_exceeded"
+    assert child.stdout.startswith(READY)
+    assert len(child.stdout) <= len(READY) + cap
+    assert decode_response(child.stdout.removeprefix(READY), request).reason == "size_exceeded"
 
 
 def test_child_never_exceeds_even_an_unreportably_small_response_cap():
@@ -444,7 +446,8 @@ def test_child_never_exceeds_even_an_unreportably_small_response_cap():
         timeout=10,
     )
     assert child.returncode != 0
-    assert child.stdout == child.stderr == b""
+    assert child.stdout == READY
+    assert child.stderr == b""
 
 
 @pytest.mark.parametrize("scan", [1, 100])

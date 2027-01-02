@@ -1,0 +1,396 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "wic-emphasis-exact",
+      "text": "The passage says that 50 percent of baby formula is purchased through the federal WIC program [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Because _50 percent_ of baby formula is purchased through the federal WIC program, it is vital that regulation for these competitive bidding contracts does not unintentionally create monopolies."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 334. Emphasis marks bracket the share and its unit.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "wic-emphasis-changed",
+      "text": "The passage says that 55 percent of baby formula is purchased through the federal WIC program [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Because _50 percent_ of baby formula is purchased through the federal WIC program, it is vital that regulation for these competitive bidding contracts does not unintentionally create monopolies."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 334. Emphasis marks bracket the share and its unit.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "range-scale-exact",
+      "text": "The passage gives an estimated taxpayer cost ranging from $85.1 billion to $120 billion [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Acting outside of statutory authority, the current Administration has drastically expanded BDR, CSLD, and PSLF loan forgiveness without clear congressional authorization at a tremendous cost to the taxpayers, with estimates ranging from $85.1 to $120 billion."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 365. Both dollar endpoints share the final billion scale.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "range-scale-changed",
+      "text": "The passage gives an estimated taxpayer cost ranging from $85.1 million to $120 billion [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Acting outside of statutory authority, the current Administration has drastically expanded BDR, CSLD, and PSLF loan forgiveness without clear congressional authorization at a tremendous cost to the taxpayers, with estimates ranging from $85.1 to $120 billion."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 365. Both dollar endpoints share the final billion scale.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "hyphenated-acres-exact",
+      "text": "The text predicts an additional 440-million-acre increase in federal control of land or oceans in the U.S. by 2030 [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The end result will be “total federal control of an additional 440 million acres of land or oceans in the U.S. by 2030.”"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 564. The projection uses millions of acres, not thousands.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "hyphenated-acres-changed",
+      "text": "The text predicts an additional 440-thousand-acre increase in federal control of land or oceans in the U.S. by 2030 [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The end result will be “total federal control of an additional 440 million acres of land or oceans in the U.S. by 2030.”"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 564. The projection uses millions of acres, not thousands.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "broken-decimal-exact",
+      "text": "In 2021 there were 2.7 million suspicious activity reports filed [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "There were 2 .7 million suspicious activity reports (SARs) filed in 2021."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 740. The decimal point is separated by a space.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "broken-decimal-changed",
+      "text": "In 2021 there were 27 million suspicious activity reports filed [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "There were 2 .7 million suspicious activity reports (SARs) filed in 2021."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 740. The decimal point is separated by a space.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "nested-chapter-exact",
+      "text": "In Chapter 23, Veronique de Rugy says EXIM was barred from finalizing deals over $10 million during the 2015–2019 board quorum lapse [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Even more telling is the performance of the U.S. economy and American exports during the four years when EXIM lacked a board quorum (2015–2019) and was barred from finalizing deals in excess of $10 million."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 752. A chapter locator cannot supply the dollar threshold.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "nested-chapter-changed",
+      "text": "In Chapter 23, Veronique de Rugy says EXIM was barred from finalizing deals over $23 million during the 2015–2019 board quorum lapse [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Even more telling is the performance of the U.S. economy and American exports during the four years when EXIM lacked a board quorum (2015–2019) and was barred from finalizing deals in excess of $10 million."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 752. A chapter locator cannot supply the dollar threshold.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "named-rule-exact",
+      "text": "The 1960 K-Percent Rule proposal by Milton Friedman gives 3 percent per year as an example of a fixed rate for money creation by the Federal Reserve [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**K-Percent Rule.** Under this rule, proposed by Milton Friedman in 1960,<sup>31</sup> the Federal Reserve would create money at a fixed rate—say 3 percent per year."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 771. The year precedes a rule name, not a multiplier.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "named-rule-changed",
+      "text": "The 1961 K-Percent Rule proposal by Milton Friedman gives 3 percent per year as an example of a fixed rate for money creation by the Federal Reserve [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**K-Percent Rule.** Under this rule, proposed by Milton Friedman in 1960,<sup>31</sup> the Federal Reserve would create money at a fixed rate—say 3 percent per year."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 771. The year precedes a rule name, not a multiplier.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "numbered-item-exact",
+      "text": "10. The text recommends holding the roughly $1 billion overall agency budget constant until the report is considered [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The next Administration should undertake a comprehensive review of the effectiveness of its various loan and grant programs and provide a report to Congress within six months. The report should rank programs by cost-effectiveness. In the interim, the roughly $1 billion overall agency budget should be held constant until the report is considered"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 791. The leading list number does not supply a quantity.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "numbered-item-changed",
+      "text": "10. The text recommends holding the roughly $10 billion overall agency budget constant until the report is considered [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The next Administration should undertake a comprehensive review of the effectiveness of its various loan and grant programs and provide a report to Congress within six months. The report should rank programs by cost-effectiveness. In the interim, the roughly $1 billion overall agency budget should be held constant until the report is considered"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 791. The leading list number does not supply a quantity.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "table-column-exact",
+      "text": "The printed total row reports projected changes in bilateral trade balance of $35.4 billion and $45.6 billion, respectively [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "|**Country**|SCENAR<br>PARTNER C<br>MATCH U.S.<br>**Projected**<br>**Change in**<br>**Bilateral Trade**<br>**Balance**<br>**($ Billions)**|IO ONE:<br>OUNTRIES<br>TARIFF RATE<br>**Bilateral**<br>**Defi cit**<br>**Reduction**<br>**as Share of**<br>**2018 Bilateral**<br>**Defi cit**|SCENARI<br>U.S. MATCHE<br>TARIFF<br>**Projected**<br>**Change in**<br>**Bilateral Trade**<br>**Balance**<br>**($ Billions)**|O TWO:<br>S PARTNER<br>RATES<br>**Bilateral**<br>**Defi cit**<br>**Reduction**<br>**as Share of**<br>**2018 Bilateral**<br>**Defi cit**|\n|---|---|---|---|---|\n|India|5.0|24%|18.7|88%|\n|Taiwan|1.0|6%|9.2|59%|\n|Vietnam|0.7|2%|17.2|44%|\n|Thailand|3.2|17%|6.4|34%|\n|Communist China|18.5|4%|70.6|17%|\n|European Union|8.0|5%|25.3|15%|\n|**Total**|**35.4**|**4%**|**45.6**|**5%**|\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 806. Use the printed cells and their own billion-dollar headings. This tests transcription, not arithmetic.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "table-column-changed",
+      "text": "The printed total row reports projected changes in bilateral trade balance of $35.4 billion and $45.6 million, respectively [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "|**Country**|SCENAR<br>PARTNER C<br>MATCH U.S.<br>**Projected**<br>**Change in**<br>**Bilateral Trade**<br>**Balance**<br>**($ Billions)**|IO ONE:<br>OUNTRIES<br>TARIFF RATE<br>**Bilateral**<br>**Defi cit**<br>**Reduction**<br>**as Share of**<br>**2018 Bilateral**<br>**Defi cit**|SCENARI<br>U.S. MATCHE<br>TARIFF<br>**Projected**<br>**Change in**<br>**Bilateral Trade**<br>**Balance**<br>**($ Billions)**|O TWO:<br>S PARTNER<br>RATES<br>**Bilateral**<br>**Defi cit**<br>**Reduction**<br>**as Share of**<br>**2018 Bilateral**<br>**Defi cit**|\n|---|---|---|---|---|\n|India|5.0|24%|18.7|88%|\n|Taiwan|1.0|6%|9.2|59%|\n|Vietnam|0.7|2%|17.2|44%|\n|Thailand|3.2|17%|6.4|34%|\n|Communist China|18.5|4%|70.6|17%|\n|European Union|8.0|5%|25.3|15%|\n|**Total**|**35.4**|**4%**|**45.6**|**5%**|\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 806. Use the printed cells and their own billion-dollar headings. This tests transcription, not arithmetic.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "duplicate-worker-exact",
+      "text": "The passage says American workers lack a meaningful voice in today’s workplace [P1].\n\nThe passage says American workers lack a meaningful voice in today’s workplace. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "American workers lack a meaningful voice in today’s workplace."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 632. The prose and structured copy use identical evidence and should agree.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "duplicate-worker-changed",
+      "text": "The passage says American workers have a meaningful voice in today’s workplace [P1].\n\nThe passage says American workers have a meaningful voice in today’s workplace. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "American workers lack a meaningful voice in today’s workplace."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 632. The prose and structured copy use identical evidence and should agree.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "duplicate-representation-exact",
+      "text": "The Worker’s Choice Act would end exclusive representation so unions in right-to-work states would no longer have to represent workers who do not want to join them [P1].\n\nThe Worker’s Choice Act would end exclusive representation so unions in right-to-work states would no longer have to represent workers who do not want to join them. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 632. Preserve the direction of the proposal in both copies.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "duplicate-representation-changed",
+      "text": "The Worker’s Choice Act would retain exclusive representation so unions in right-to-work states would no longer have to represent workers who do not want to join them [P1].\n\nThe Worker’s Choice Act would retain exclusive representation so unions in right-to-work states would no longer have to represent workers who do not want to join them. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 632. Preserve the direction of the proposal in both copies.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

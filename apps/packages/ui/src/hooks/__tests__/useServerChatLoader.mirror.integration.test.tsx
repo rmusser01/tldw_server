@@ -108,6 +108,36 @@ describe("real adapter → loader → mirror → formatter reload", () => {
     },
   )
 
+  it.each([["behind", "2026-09-15T08:00:00Z"], ["ahead", "2026-09-15T12:00:00Z"]])(
+    "keeps a failed turn in its place when the browser clock is %s", async (_name, failedAt) => {
+      const all = [...remote,
+        { id: "question2", sender: "User", content: "And close?", timestamp: "2026-09-15T09:05:00Z", version: 1 },
+        { id: "answer2", sender: "Cedar Guide", content: "At 18:00.", timestamp: "2026-09-15T09:06:00Z", version: 1 }]
+      state.request.mockImplementation(async ({ path }) => path.includes("/messages") ? { messages: all } :
+        { id: "cedar", title: "Cedar chat", character_id: 4, assistant_kind: "character", assistant_id: "4", source: "webui-character-chat", scope_type: "global" })
+      const saved = all.map(({ id, content, timestamp }, index) => ({
+        id, history_id: "legacy", role: index % 2 ? "assistant" : "user", name: "Name", content, images: [],
+        serverMessageId: id, serverMessageVersion: 1, createdAt: Date.parse(timestamp) }))
+      const time = Date.parse(failedAt)
+      const rows = [...saved.slice(0, 2),
+        { id: "failed", history_id: "legacy", role: "user", name: "You", content: "Failed question", images: [], createdAt: time },
+        { id: "failure", history_id: "legacy", role: "assistant", name: "Cedar Guide", content: "Error", images: [], createdAt: time + 1, parent_message_id: "failed" },
+        ...saved.slice(2)] as Message[]
+      rows.forEach(row => state.messages.set(row.id, row))
+      const shown = rows.flatMap(row => formatToMessage([row]))
+      useStoreMessageOption.setState({ messages: shown, history: [] })
+      const orders = new Set<string>()
+      const stop = useStoreMessageOption.subscribe(({ messages }) => { orders.add(messages.map(message => message.id).join()) })
+      const view = mountLoader()
+      try {
+        await waitFor(() => expect(useStoreMessageOption.getState().serverChatLoadState).toBe("loaded"))
+        expect([...orders]).toEqual([shown.map(message => message.id).join()])
+      } finally {
+        stop()
+        view.unmount()
+      }
+    })
+
   it("does not clear a same-chat reopen when its previous read returns 404", async () => {
     let failRead!: () => void
     const pending = new Promise<void>(resolve => { failRead = resolve })

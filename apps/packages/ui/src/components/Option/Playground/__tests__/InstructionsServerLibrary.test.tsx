@@ -216,8 +216,56 @@ describe("InstructionsServerLibrary", () => {
 
     const row = await useRow(user, section, "Server rules")
 
-    expect(await within(row).findByText("Couldn't load this prompt from the server.")).toBeInTheDocument()
+    expect(await within(row).findByRole("status")).toHaveTextContent("Couldn't load this prompt from the server.")
+    expect(within(row).getByRole("status")).toHaveTextContent(/try again/i)
     expect(box().value).toBe("")
+  })
+
+  it("reports a failed list and retries without changing the draft", async () => {
+    mocks.listAllServerPrompts.mockRejectedValueOnce({ status: 429, detail: "private failure" })
+    const user = userEvent.setup()
+    renderInstructions()
+    const section = await openServerSection(user)
+    const notice = await within(section).findByRole("status")
+    expect(notice).toHaveTextContent("Could not load server prompts. Wait a moment and try again.")
+    expect(notice).not.toHaveTextContent("private failure")
+    await user.type(box(), "Keep my draft")
+    await user.click(within(section).getByRole("button", { name: "Retry" }))
+    expect(await within(section).findByText("Server rules")).toBeInTheDocument()
+    expect(within(section).queryByRole("status")).toBeNull()
+    expect(within(section).getByRole("button", { name: "Refresh" })).toHaveFocus()
+    expect(box()).toHaveValue("Keep my draft")
+  })
+
+  it("ignores a stale failure after another prompt has been chosen", async () => {
+    let rejectSlow!: (error: Error) => void
+    mocks.getServerPromptDetail.mockImplementationOnce(() =>
+      new Promise((_, reject) => { rejectSlow = reject })
+    )
+    const user = userEvent.setup()
+    renderInstructions()
+    const section = await openServerSection(user)
+    const row = await useRow(user, section, "Server rules")
+    await useRow(user, section, "Server tone")
+    await waitFor(() => expect(box()).toHaveValue("Be warm."))
+    await act(async () => rejectSlow(new Error("internal detail")))
+    expect(within(row).queryByRole("status")).toBeNull()
+  })
+
+  it("explains an account change on Save and keeps the staged prompt", async () => {
+    const user = userEvent.setup()
+    const { setSelectedSystemPrompt } = renderInstructions()
+    const section = await openServerSection(user)
+    await useRow(user, section, "Server rules")
+    await waitFor(() => expect(box()).toHaveValue("Follow the house style."))
+    mocks.getServerPromptDetail.mockRejectedValueOnce(new Error("request_config_scope_changed"))
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    expect(mocks.error).toHaveBeenCalledWith({
+      message: "Couldn't save the instructions. The active server or account changed. Reopen the page and try again."
+    })
+    expect(box()).toHaveValue("Follow the house style.")
+    expect(setSelectedSystemPrompt).not.toHaveBeenCalled()
+    expect(mocks.upsertServerLibraryPromptCopy).not.toHaveBeenCalled()
   })
 
   it("hides the section when no server is configured", async () => {

@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "dnc",
+      "url": "https://democrats.org/wp-content/uploads/2025/07/2024-Democratic-Party-Platform.pdf",
+      "source_sha256": "83689ef6daaa798c417484a0d276d45fb0f5a86f1923ec335410b8a31da0535a",
+      "pdf_pages": 92,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "According to the Democratic platform, what vulnerability motivated the CHIPS and Science Act and what was the intended remedy?",
+          "source_pages": [
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "ef41cc6a1c26881c8a9d317d604ce60256d65b8979a85975cc7b74ac23198b54"
+            }
+          ],
+          "expected_source_facts": [
+            "The pandemic exposed dependence on foreign chips. The stated aim was to restore US chip production."
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "What number does the platform give for people in areas without high-speed internet, and what access goal does it state?",
+          "source_pages": [
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "ef41cc6a1c26881c8a9d317d604ce60256d65b8979a85975cc7b74ac23198b54"
+            }
+          ],
+          "expected_source_facts": [
+            "45 million people in areas lacking high-speed service. Affordable reliable high-speed internet for every household is a goal."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rnc",
+      "url": "https://prod-static.gop.com/media/RNC2024-Platform.pdf",
+      "source_sha256": "f8d39656bc2438a7c90d182ea55552a268281e426b52775fa2f1b17bc955b3e9",
+      "pdf_pages": 28,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Which tariff and reciprocal trade measures does the Republican platform propose, and how does it qualify the link with taxes?",
+          "source_pages": [
+            {
+              "pdf_page": 15,
+              "extracted_page_sha256": "e7c730163c0afb5a081e3249cc655d4039bf432f4b2765ed81273911334d8ec1"
+            }
+          ],
+          "expected_source_facts": [
+            "Baseline tariffs on foreign goods and passage of the Trump Reciprocal Trade Act. Taxes could fall, with no guaranteed reduction."
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Under Buy American and Hire American, which firms would be barred from doing business with whom?",
+          "source_pages": [
+            {
+              "pdf_page": 16,
+              "extracted_page_sha256": "04f56f506fa9b049f8db1faa60dd48f5cb6da0ac6341b7d82adde23d24b1e5b3"
+            }
+          ],
+          "expected_source_facts": [
+            "The platform proposes excluding companies that outsource jobs from federal business."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "law",
+      "url": "https://www.govinfo.gov/content/pkg/PLAW-117publ167/pdf/PLAW-117publ167.pdf",
+      "source_sha256": "d54282d575a016ea573ddffe5a40177362a3088720582ab750f15a5cd0ae3e65",
+      "pdf_pages": 394,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Under section 102(a)(1), where is the CHIPS for America Fund established and which Secretary is named?",
+          "source_pages": [
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "29138b313c418c44023401c58309bdd88a4daaec201efe9ff408ce39b8575a37"
+            }
+          ],
+          "expected_source_facts": [
+            "The US Treasury holds the fund for the Secretary of Commerce."
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Under section 102(a)(2)(A)(i), distinguish the fiscal year 2022 total appropriation from the portion for section 9902. How long is the appropriation available?",
+          "source_pages": [
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "29138b313c418c44023401c58309bdd88a4daaec201efe9ff408ce39b8575a37"
+            }
+          ],
+          "expected_source_facts": [
+            "24 billion dollars for FY2022 including 19 billion for section 9902. Available until expended."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "policy",
+      "url": "https://www.brookings.edu/wp-content/uploads/2022/11/FP_20221103_semiconductor_strategy.pdf",
+      "source_sha256": "ac5c77ba33490a1431d10e75664de0ec2802f68cc2b8d9c7283a5ae525d0e4c7",
+      "pdf_pages": 47,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Identify the author and publication month and year of A Semiconductor Strategy for the United States.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "b5389bf26defbdda685ffe62f0e58d7c33d8e6ee1563c49d2b89ad8dd7f710ec"
+            }
+          ],
+          "expected_source_facts": [
+            "Christopher A. Thomas, October 2022."
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Does the executive summary recommend focusing solely on manufacturing capacity? Explain what it proposes for research and commercialization.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "b7ad4210947349467dec73889fd3e28f78e61adf6ed06be974d6074cde532877"
+            }
+          ],
+          "expected_source_facts": [
+            "No. Strengthen the whole semiconductor industry, including fundamental research and commercializing breakthroughs."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "url": "https://www.govinfo.gov/content/pkg/GOVPUB-PR-PURL-gpo156599/pdf/GOVPUB-PR-PURL-gpo156599.pdf",
+      "source_sha256": "e10309e529d840c3cd1ebb44b1fc8fb0f7d74fa308d6d29f7b777a7b73192204",
+      "pdf_pages": 250,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "What review did Executive Order 14017 direct, and when was it signed?",
+          "source_pages": [
+            {
+              "pdf_page": 6,
+              "extracted_page_sha256": "4f46bf1917b03a1b4f338d48c8b54da9c7f0642eac39bccf9901eb8b9680cc5c"
+            }
+          ],
+          "expected_source_facts": [
+            "A review of critical US supply chains for risks, vulnerabilities and resilience. Signed February 24, 2021."
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Which percentages does the report associate with Taiwanese firms and with China, and what exactly does each measure?",
+          "source_pages": [
+            {
+              "pdf_page": 12,
+              "extracted_page_sha256": "0c90b9bff596e90b4ef0c01014ec3ceca11bd59b9a7e091ea1649a3d2c1f1e74"
+            }
+          ],
+          "expected_source_facts": [
+            "Taiwanese firms accounted for 92 percent of leading-edge semiconductor production. China held over 75 percent of advanced battery cell fabrication capacity."
+          ]
+        }
+      ]
+    }
+  ]
+}

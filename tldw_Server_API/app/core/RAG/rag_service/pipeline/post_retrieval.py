@@ -194,52 +194,6 @@ def explain_and_expand_sources(rcfg: RagRunConfig, state: "PipelineState") -> No
     if not rcfg.self_correct.enable_knowledge_strips:
         _explain_sources(rcfg, state)
 
-    # ========== SIBLING INCLUSION ==========
-    if rcfg.processing.include_sibling_chunks and state.result.documents and rcfg.processing.sibling_window and rcfg.processing.sibling_window > 0:
-        siblings_start = time.time()
-        try:
-            # Index docs by parent and index
-            parents: dict[str, dict[int, up.Document]] = {}
-            for d in state.result.documents:
-                pid = str(d.metadata.get("parent_id", ""))
-                cidx_md = d.metadata.get("chunk_index", -1)
-                cidx = (
-                    int(cidx_md)
-                    if isinstance(cidx_md, int) or (isinstance(cidx_md, str) and cidx_md.isdigit())
-                    else -1
-                )
-                if pid and cidx >= 0:
-                    parents.setdefault(pid, {})[cidx] = d
-
-            sibling_added: list[up.Document] = []
-            seen_ids = {getattr(d, "id", None) for d in state.result.documents}
-
-            for d in list(state.result.documents):
-                pid = str(d.metadata.get("parent_id", ""))
-                cidx_md = d.metadata.get("chunk_index", -1)
-                cidx = (
-                    int(cidx_md)
-                    if isinstance(cidx_md, int) or (isinstance(cidx_md, str) and cidx_md.isdigit())
-                    else -1
-                )
-                if not pid or cidx < 0:
-                    continue
-                siblings = parents.get(pid, {})
-                # expand symmetrically up to window size
-                for w in range(1, int(rcfg.processing.sibling_window) + 1):
-                    for adj in (cidx - w, cidx + w):
-                        sdoc = siblings.get(adj)
-                        if sdoc is not None and getattr(sdoc, "id", None) not in seen_ids:
-                            sibling_added.append(sdoc)
-                            seen_ids.add(getattr(sdoc, "id", None))
-
-            if sibling_added:
-                state.result.documents.extend(sibling_added)
-            state.result.metadata["siblings_added_count"] = len(sibling_added)
-            state.result.timings["sibling_inclusion"] = time.time() - siblings_start
-        except (AttributeError, TypeError, ValueError) as e:
-            state.result.errors.append(f"Sibling inclusion failed: {str(e)}")
-
     # Cap documents to top_k when reranking is disabled
     if (not state.enable_reranking or state.reranking_strategy == "none") and state.result.documents:
         try:
@@ -288,7 +242,7 @@ async def _generate_citations(rcfg: RagRunConfig, state: "PipelineState") -> "Ch
                             style_enum if style_enum is not None else up.CitationStyle.MLA if up.CitationStyle else None
                         ),
                         include_chunks=bool(rcfg.citations.enable_chunk_citations),
-                        max_citations=min(len(state.result.documents), (rcfg.rerank.rerank_top_k or state.top_k or 10)),
+                        max_citations=max(5, rcfg.rerank.rerank_top_k or state.top_k or 10),  # generation numbers up to 5
                         **(
                             {
                                 "credential_runtime": rcfg.runtime.credential_runtime,
@@ -309,7 +263,7 @@ async def _generate_citations(rcfg: RagRunConfig, state: "PipelineState") -> "Ch
                             style_enum if style_enum is not None else up.CitationStyle.MLA if up.CitationStyle else None
                         ),
                         include_chunks=bool(rcfg.citations.enable_chunk_citations),
-                        max_citations=min(len(state.result.documents), (rcfg.rerank.rerank_top_k or state.top_k or 10)),
+                        max_citations=max(5, rcfg.rerank.rerank_top_k or state.top_k or 10),  # generation numbers up to 5
                     )
 
                 # Combined citations list for backward compatibility

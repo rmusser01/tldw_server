@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo } from "react"
+import { useTranslation } from "react-i18next"
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { buildACPClientConfig } from "@/services/acp/connection"
 import { browserExecutionHost } from "@/services/execution-host/BrowserExecutionHostClient"
 import {
   AgentWorkbenchApiClient,
-  AgentWorkbenchApiError,
 } from "@/services/tldw/domains/agent-workbench-api"
 import { useAgentWorkbenchStore } from "@/store/agent-workbench"
 import type { PlaygroundWorkbenchTab } from "./PlaygroundWorkbenchSlot"
@@ -83,9 +85,29 @@ export const ConnectedChangesPanel: React.FC = () => {
   )
   const diffs = useMemo(() => Object.values(turnDiffsByAttemptId), [turnDiffsByAttemptId])
 
+  const refresh = async (attemptId: string, revertedPaths?: string[]) => {
+    const previous = turnDiffsByAttemptId[attemptId]
+    const refreshed = await api?.getTurnDiff(previous.workspace_id, attemptId).catch(() => null)
+    // A reset or a newer snapshot owns the panel now.
+    if (useAgentWorkbenchStore.getState().turnDiffsByAttemptId[attemptId] !== previous) {
+      return { refreshFailed: true }
+    }
+    if (refreshed) {
+      setTurnDiff(refreshed)
+    } else if (revertedPaths?.length) {
+      // The write was accepted. Keep confirmed paths out of subsequent undo actions.
+      const files = previous.files.map(file =>
+        revertedPaths.includes(file.path) ? { ...file, reverted: true } : file
+      )
+      setTurnDiff({ ...previous, files, reverted: files.every(file => file.reverted) })
+    }
+    return { refreshFailed: !refreshed }
+  }
+
   return (
     <WorkbenchChangesPanel
       turnDiffs={diffs}
+      disconnected={!api}
       onAddFeedback={async (params) => {
         if (!api) return
         await api.addTurnDiffFeedback(params.workspaceId, params.attemptId, {
@@ -93,32 +115,22 @@ export const ConnectedChangesPanel: React.FC = () => {
           hunk_index: params.hunkIndex,
           comment: params.comment,
         })
-        const refreshed = await api.getTurnDiff(params.workspaceId, params.attemptId).catch(() => null)
-        if (refreshed) setTurnDiff(refreshed)
+        return refresh(params.attemptId)
       }}
       onGuardedUndo={async (params) => {
         if (!api) return
-        try {
-          await api.undoTurnDiff(params.workspaceId, params.attemptId, {
-            paths: params.paths,
-            expected_new_sha256_by_path: params.expectedNewSha256ByPath,
-          })
-          const refreshed = await api.getTurnDiff(params.workspaceId, params.attemptId).catch(() => null)
-          if (refreshed) setTurnDiff(refreshed)
-          return { conflict: false }
-        } catch (err) {
-          if (err instanceof AgentWorkbenchApiError && err.status === 409) {
-            return { conflict: true, conflictMessage: err.message }
-          }
-          throw err
-        }
+        const result = await api.undoTurnDiff(params.workspaceId, params.attemptId, {
+          paths: params.paths,
+          expected_new_sha256_by_path: params.expectedNewSha256ByPath,
+        })
+        return refresh(params.attemptId, result.reverted_paths)
       }}
     />
   )
 }
 
 export const ConnectedTerminalPanel: React.FC = () => {
-  const { config } = useCanonicalConnectionConfig()
+  const { config, loading } = useCanonicalConnectionConfig()
   const activeWorkspaceId = useAgentWorkbenchStore((s) => s.activeWorkspaceId)
   const activeScratchId = useAgentWorkbenchStore((s) => s.activeScratchId)
   const upsertTerminal = useAgentWorkbenchStore((s) => s.upsertTerminal)
@@ -127,6 +139,9 @@ export const ConnectedTerminalPanel: React.FC = () => {
     [config]
   )
   const effectiveWorkspaceId = activeWorkspaceId || activeScratchId
+  const [revision, retry] = React.useReducer((value: number) => value + 1, 0)
+  const request = useMemo(() => ({ api, effectiveWorkspaceId, revision }), [api, effectiveWorkspaceId, revision])
+  const [loaded, setLoaded] = React.useState<{ request: typeof request; error?: unknown } | null>(null)
 
   useEffect(() => {
     if (!api || !effectiveWorkspaceId) return
@@ -134,7 +149,8 @@ export const ConnectedTerminalPanel: React.FC = () => {
     void api
       .listWorkspaceTerminals(effectiveWorkspaceId)
       .then((res) => {
-        if (cancelled || !Array.isArray(res?.terminals)) return
+        if (cancelled) return
+        if (!Array.isArray(res?.terminals)) throw new Error("Invalid terminal list")
         for (const item of res.terminals) {
           const existing = useAgentWorkbenchStore.getState().terminalsById[item.terminal_id]
           upsertTerminal({
@@ -150,16 +166,23 @@ export const ConnectedTerminalPanel: React.FC = () => {
             scrollback: existing?.scrollback ?? [],
           })
         }
+        setLoaded({ request })
       })
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        if (!cancelled) setLoaded({ request, error })
+      })
     return () => {
       cancelled = true
     }
-  }, [api, effectiveWorkspaceId, upsertTerminal])
+  }, [api, effectiveWorkspaceId, request, upsertTerminal])
 
   return (
     <WorkbenchTerminalPanel
+      key={effectiveWorkspaceId}
       workspaceId={effectiveWorkspaceId}
+      disconnected={!api && !loading}
+      listing={Boolean(effectiveWorkspaceId && (api ? loaded?.request !== request : loading))}
+      listFailure={loaded?.request === request && "error" in loaded ? { error: loaded.error, retry } : undefined}
       onCreateTerminal={async (wsId) => {
         if (!api) return null
         const created = await api.createWorkspaceTerminal(wsId, { authority_lane: "user_cli" })
@@ -210,17 +233,45 @@ export const ConnectedFleetPanel: React.FC = () => {
     [config]
   )
 
+  const updateWorktree = (id: string, changes: Partial<WorktreeSummary>) => {
+    if (!activeWorkspaceId) return
+    const latest = useAgentWorkbenchStore.getState().worktreesByWorkspaceId[activeWorkspaceId]
+    const original = worktrees.find(w => w.worktree_id === id)
+    if (!original || !latest?.includes(original)) return
+    setWorktrees(activeWorkspaceId, latest.map(w => w === original ? { ...w, ...changes } : w))
+  }
+
+  const refreshWorktrees = async (result: { worktree_id: string; status: string }) => {
+    if (!api || !activeWorkspaceId) return
+    const refreshed = await api.listWorkspaceWorktrees(activeWorkspaceId).catch(() => null)
+    if (refreshed && useAgentWorkbenchStore.getState().worktreesByWorkspaceId[activeWorkspaceId] === worktrees) {
+      setWorktrees(activeWorkspaceId, refreshed.worktrees)
+    } else {
+      updateWorktree(result.worktree_id, { status: result.status })
+    }
+    return { refreshFailed: !refreshed }
+  }
+
   return (
     <WorkbenchFleetPanel
+      key={JSON.stringify([activeSessionId, activeWorkspaceId])}
+      disconnected={!api}
       parentSessionId={activeSessionId}
       childrenRuns={childrenRuns}
       worktrees={worktrees}
       usage={activeRun?.usage}
       onCancelChild={async (childId) => {
         if (!api || !activeSessionId) return
-        await api.cancelFleetChild(activeSessionId, childId)
+        const { child } = await api.cancelFleetChild(activeSessionId, childId)
         const refreshed = await api.listFleetChildren(activeSessionId).catch(() => null)
-        if (refreshed) setFleetChildren(activeSessionId, refreshed.children)
+        const latest = useAgentWorkbenchStore.getState().fleetByParentSessionId[activeSessionId]
+        if (refreshed && latest === childrenRuns) {
+          setFleetChildren(activeSessionId, refreshed.children)
+        } else if (latest) {
+          const original = childrenRuns.find(run => run.child_id === childId)
+          setFleetChildren(activeSessionId, latest.map(run => run === original ? child : run))
+        }
+        return { refreshFailed: !refreshed }
       }}
       onSteerChild={async (childId, content) => {
         if (!api || !activeSessionId) return
@@ -233,22 +284,15 @@ export const ConnectedFleetPanel: React.FC = () => {
       onPreviewWorktreeDiff={async (worktreeId) => {
         if (!api || !activeWorkspaceId) return
         const diffed = await api.diffWorkspaceWorktree(activeWorkspaceId, worktreeId)
-        setWorktrees(
-          activeWorkspaceId,
-          worktrees.map((w) => (w.worktree_id === worktreeId ? diffed : w))
-        )
+        updateWorktree(worktreeId, diffed)
       }}
       onApplyWorktree={async (worktreeId, baseCommit) => {
         if (!api || !activeWorkspaceId) return
-        await api.applyWorkspaceWorktree(activeWorkspaceId, worktreeId, baseCommit)
-        const refreshed = await api.listWorkspaceWorktrees(activeWorkspaceId).catch(() => null)
-        if (refreshed) setWorktrees(activeWorkspaceId, refreshed.worktrees)
+        return refreshWorktrees(await api.applyWorkspaceWorktree(activeWorkspaceId, worktreeId, baseCommit))
       }}
       onDiscardWorktree={async (worktreeId) => {
         if (!api || !activeWorkspaceId) return
-        await api.discardWorkspaceWorktree(activeWorkspaceId, worktreeId)
-        const refreshed = await api.listWorkspaceWorktrees(activeWorkspaceId).catch(() => null)
-        if (refreshed) setWorktrees(activeWorkspaceId, refreshed.worktrees)
+        return refreshWorktrees(await api.discardWorkspaceWorktree(activeWorkspaceId, worktreeId))
       }}
     />
   )
@@ -257,7 +301,7 @@ export const ConnectedFleetPanel: React.FC = () => {
 export const ConnectedWorkspaceBindingBar: React.FC<{ sessionKey: string }> = ({
   sessionKey,
 }) => {
-  const { config } = useCanonicalConnectionConfig()
+  const { config, loading } = useCanonicalConnectionConfig()
   const activeWorkspaceId = useAgentWorkbenchStore((s) => s.activeWorkspaceId)
   const activeScratchId = useAgentWorkbenchStore((s) => s.activeScratchId)
   const setActiveWorkspaceBinding = useAgentWorkbenchStore((s) => s.setActiveWorkspaceBinding)
@@ -267,8 +311,67 @@ export const ConnectedWorkspaceBindingBar: React.FC<{ sessionKey: string }> = ({
     [config]
   )
 
+  const { t } = useTranslation(["playground", "common"])
+  const announce = useAnnounce()
+  const [pending, setPending] = React.useState(false)
+  const [error, setError] = React.useState("")
+  const request = React.useRef<symbol | null>(null)
+
+  useEffect(() => {
+    setPending(false)
+    setError("")
+    return () => {
+      request.current = null
+    }
+  }, [sessionKey, api, activeWorkspaceId, activeScratchId])
+
+  const submitScratch = async (name?: string) => {
+    if (!api || loading || request.current) return
+    const submission = Symbol()
+    request.current = submission
+    setPending(true)
+    setError("")
+    try {
+      if (activeScratchId && name) {
+        const promoted = await api.promoteScratchWorkspace(activeScratchId, name)
+        if (request.current !== submission) return
+        if (!promoted.workspace_id || promoted.scratch_id !== activeScratchId || promoted.status !== "promoted") {
+          throw new Error("Invalid scratch promotion")
+        }
+        setActiveWorkspaceBinding({ workspaceId: promoted.workspace_id, scratchId: null, scratchRootPath: null })
+        announce(t("playground:scratchWorkspace.promoted", "Workspace promoted and selected."))
+      } else {
+        const created = await api.createScratchWorkspace(sessionKey)
+        if (request.current !== submission) return
+        if (!created.scratch_id || !created.root_path || created.status !== "active") {
+          throw new Error("Invalid scratch workspace")
+        }
+        setActiveWorkspaceBinding({ workspaceId: null, scratchId: created.scratch_id, scratchRootPath: created.root_path })
+        setAgentModeEnabled(true)
+        announce(t("playground:scratchWorkspace.created", "Private scratch workspace ready."))
+      }
+    } catch (cause) {
+      if (request.current !== submission) return
+      const summary = activeScratchId
+        ? t("playground:scratchWorkspace.promoteFailed", "Could not confirm workspace promotion.")
+        : t("playground:scratchWorkspace.createFailed", "Could not confirm scratch workspace creation.")
+      setError(formatServerRequestErrorToast(cause, summary, t, "reviewWorkspaces", { connectionRecovery: "reviewWorkspaces" }))
+    } finally {
+      if (request.current === submission) {
+        request.current = null
+        setPending(false)
+      }
+    }
+  }
+
   return (
     <PlaygroundWorkspaceBindingBar
+      key={sessionKey}
+      scratchError={error}
+      scratchPending={pending}
+      scratchUnavailable={loading
+        ? t("playground:scratchWorkspace.loading", "Checking the server connection.")
+        : !api ? t("playground:scratchWorkspace.offline", "Connect to the server to create or promote a private scratch workspace.") : undefined}
       workspaces={
         activeWorkspaceId
           ? [{ id: activeWorkspaceId, name: activeWorkspaceId, rootReady: true }]
@@ -280,27 +383,8 @@ export const ConnectedWorkspaceBindingBar: React.FC<{ sessionKey: string }> = ({
         setActiveWorkspaceBinding({ workspaceId: wsId })
         if (wsId) setAgentModeEnabled(true)
       }}
-      onStartScratch={async () => {
-        setAgentModeEnabled(true)
-        if (!api) {
-          setActiveWorkspaceBinding({ scratchId: `scratch_${sessionKey.slice(0, 8)}` })
-          return
-        }
-        const created = await api.createScratchWorkspace(sessionKey)
-        setActiveWorkspaceBinding({
-          scratchId: created.scratch_id,
-          scratchRootPath: created.root_path,
-        })
-      }}
-      onPromoteScratch={async (workspaceName) => {
-        if (!api || !activeScratchId) return
-        const promoted = await api.promoteScratchWorkspace(activeScratchId, workspaceName)
-        setActiveWorkspaceBinding({
-          workspaceId: promoted.workspace_id,
-          scratchId: null,
-          scratchRootPath: null,
-        })
-      }}
+      onStartScratch={() => void submitScratch()}
+      onPromoteScratch={(name) => void submitScratch(name)}
     />
   )
 }

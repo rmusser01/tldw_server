@@ -1,15 +1,17 @@
 import React from "react"
+import { describeKnowledgeRequestError } from "@/utils/server-error-message"
 import { Button, Spin } from "antd"
 import { Sparkles } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { RagPinnedResult } from "@/utils/rag-format"
 import type { QASearchResponse, QADocument } from "../hooks/useQASearch"
-import { SearchEmptyState } from "../SearchTab/SearchEmptyState"
+import { SearchEmptyState, SearchWarning } from "../SearchTab/SearchEmptyState"
 import { GeneratedAnswerCard } from "./GeneratedAnswerCard"
 import { SourceChunksList } from "./SourceChunksList"
 import { scrollToTopWithin } from "./scroll-within"
 
 type QAResultsViewProps = {
+  searchError?: string | null
   response: QASearchResponse | null
   loading: boolean
   hasAttemptedSearch: boolean
@@ -26,9 +28,9 @@ type QAResultsViewProps = {
   onGenerateAnswer?: () => void
   answerLoading?: boolean
   answerError?: string | null
-  onCopyAnswer: () => void
+  onCopyAnswer: () => Promise<void>
   onInsertAnswer: () => void
-  onCopyChunk: (doc: QADocument) => void
+  onCopyChunk: (doc: QADocument) => Promise<void>
   onInsertChunk: (doc: QADocument) => void
   onPinChunk: (doc: QADocument) => void
   onPreviewChunk: (doc: QADocument) => void
@@ -39,6 +41,7 @@ type QAResultsViewProps = {
  * generated answer, which the user asks for (CC-10, owner decision [2]).
  */
 export const QAResultsView: React.FC<QAResultsViewProps> = ({
+  searchError,
   response,
   loading,
   hasAttemptedSearch,
@@ -57,7 +60,7 @@ export const QAResultsView: React.FC<QAResultsViewProps> = ({
   onPinChunk,
   onPreviewChunk
 }) => {
-  const { t } = useTranslation(["sidepanel"])
+  const { t } = useTranslation(["sidepanel", "common"])
   // Focus and announce an answer the user asked for (CC-10 review).
   const answerHeadingRef = React.useRef<HTMLHeadingElement>(null)
   const answerRequestedRef = React.useRef(false)
@@ -111,30 +114,25 @@ export const QAResultsView: React.FC<QAResultsViewProps> = ({
     return <SearchEmptyState variant="initial" />
   }
 
-  if (!response) {
-    return <SearchEmptyState variant="no-results" />
-  }
+  const hasAnswer = !!response?.generatedAnswer
+  const hasDocs = !!response?.documents.length
+  const hasResults = hasAnswer || hasDocs
+  const warning = searchError || (response?.errors.length
+    ? describeKnowledgeRequestError(response.errors, t, hasResults ? "partial" : "search")
+    : null)
 
-  const hasAnswer = !!response.generatedAnswer
-  const hasDocs = response.documents.length > 0
-
-  if (!hasAnswer && !hasDocs) {
+  if (!hasResults && !warning) {
     return <SearchEmptyState variant="no-results" />
   }
 
   return (
     <div ref={resultsRef} className="flex flex-col gap-4">
-      {/* Errors */}
-      {response.errors.length > 0 && (
-        <div className="rounded-lg border border-warn/30 bg-warn/5 p-3">
-          <p className="text-xs text-warn">
-            {response.errors.join("; ")}
-          </p>
-        </div>
+      {warning && (
+        <SearchWarning message={warning} onRetry={hasResults ? undefined : onRetry} />
       )}
 
       {/* Source Chunks, with Generate answer in their header */}
-      {hasDocs && (
+      {response && hasDocs && (
         <SourceChunksList
           documents={response.documents}
           query={query}
@@ -170,7 +168,7 @@ export const QAResultsView: React.FC<QAResultsViewProps> = ({
       )}
 
       {/* Generated Answer, after the sources and only on request */}
-      {hasAnswer && (
+      {response && hasAnswer && (
         <GeneratedAnswerCard
           answer={response.generatedAnswer!}
           totalTime={response.totalTime}

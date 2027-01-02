@@ -113,7 +113,7 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
           type="button"
           onClick={onClose}
           aria-label={t("common:close", "Close")}
-          className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
@@ -137,7 +137,7 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
                 "playground:annotations.commentPlaceholder",
                 "Add a review note anchored to this passage…"
               )}
-              className="w-full rounded-md border border-border bg-surface p-2 text-caption text-text placeholder:text-text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="w-full rounded-lg border border-border bg-surface p-2 text-caption text-text placeholder:text-text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             />
             <div className="flex justify-end">
               <button
@@ -145,7 +145,7 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
                 data-testid="annotation-save-button"
                 disabled={!comment.trim()}
                 onClick={handleSave}
-                className="inline-flex min-h-8 items-center rounded-md bg-primary px-3 font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex min-h-8 items-center rounded-lg bg-primary px-3 font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 {t("playground:annotations.save", "Save annotation")}
               </button>
@@ -195,7 +195,7 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
                               "playground:annotations.resolve",
                               "Mark resolved"
                             )}
-                            className="inline-flex min-h-7 items-center gap-1 rounded border border-border bg-surface px-2 font-medium text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                            className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 font-medium text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                           >
                             <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                             {t("playground:annotations.resolveShort", "Resolve")}
@@ -209,7 +209,7 @@ export const ReviewAnnotationDrawer: React.FC<ReviewAnnotationDrawerProps> = ({
                           type="button"
                           onClick={() => void onDeleteAnnotation(annotation.id)}
                           aria-label={t("common:delete", "Delete")}
-                          className="inline-flex min-h-7 min-w-7 items-center justify-center rounded text-text-muted hover:bg-surface hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                          className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-lg text-text-muted hover:bg-surface hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                         >
                           <Trash2 className="h-3 w-3" aria-hidden="true" />
                         </button>

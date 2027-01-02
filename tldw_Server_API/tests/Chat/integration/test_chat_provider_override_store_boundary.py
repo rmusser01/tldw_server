@@ -666,3 +666,51 @@ async def test_chats_first_check_asks_for_the_users_own_key_only_for_an_off_list
     error = await chat_endpoint._override_error_before_the_key("openai", "gpt-4o-mini", 7, macro=macro)
 
     assert ((error or {}).get("error_code"), asked) == expected
+
+
+@pytest.mark.asyncio
+async def test_chat_waits_for_shared_recovery_and_rechecks_denial(monkeypatch):
+    ready = asyncio.Event()
+
+    async def recover():
+        await asyncio.sleep(0)
+        monkeypatch.setattr(overrides_module, "_OVERRIDE_CACHE_HEALTHY", True)
+        ready.set()
+
+    checks = []
+
+    def check(provider, model):
+        checks.append(model)
+        if not ready.is_set():
+            raise ByokResolutionError("credential_store_unavailable", provider)
+        return {"error_code": "provider_disabled"}
+
+    monkeypatch.setattr(overrides_module, "validate_provider_override", check)
+    monkeypatch.setattr(overrides_module, "_OVERRIDE_CACHE_HEALTHY", False)
+    monkeypatch.setattr(overrides_module, "_OVERRIDE_RECOVERY_TASK", asyncio.create_task(recover()))
+    result = await chat_endpoint._override_error_before_the_key("openai", "test", 1, macro=False)
+    assert result == {"error_code": "provider_disabled"}
+    assert checks == ["test", "test"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["capacity_exhausted", "worker_unavailable", "deadline_exceeded", "size_exceeded"])
+async def test_input_retries_only_a_worker_that_could_not_start_with_same_deadline(monkeypatch, reason):
+    scopes = []
+
+    async def evaluate(operation, *, metadata):
+        with chat_service.execution_scope() as scope:
+            scopes.append(scope)
+        if len(scopes) == 1:
+            raise chat_service.ModerationExecutionError(reason)
+        return operation()
+
+    monkeypatch.setattr(chat_service, "run_moderation_async", evaluate)
+    with chat_service.execution_scope() as original:
+        if reason == "worker_unavailable":
+            assert await chat_service._evaluate_chat_input(lambda: "block", 12) == "block"
+            assert scopes == [original, original]
+        else:
+            with pytest.raises(chat_service.ModerationExecutionError, match=reason):
+                await chat_service._evaluate_chat_input(lambda: "block", 12)
+            assert scopes == [original]

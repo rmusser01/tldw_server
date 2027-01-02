@@ -121,6 +121,27 @@ def deny(case: str, provider: str = "huggingface", model: str = DENIED_MODEL) ->
     return 403, detail
 
 
+def stub_hf_tokenizer(monkeypatch) -> list[str]:
+    """Answer the local input-length check with an in-memory tokenizer; returns the model names looked up."""
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast
+
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(models.BPE(vocab={chr(i): i for i in range(128)}, merges=[])),
+        model_max_length=512,
+    )
+    lookups: list[str] = []
+
+    def load(model_name: str, _cache_dir: str, _revision: str | None, _trust_remote_code: bool) -> Any:
+        lookups.append(model_name)
+        return tokenizer
+
+    monkeypatch.setattr(Embeddings_Create, "_load_hf_input_tokenizer", load)
+    return lookups
+
+
 def provider_503(monkeypatch) -> list[str]:
     """Every adapter answers 503, as a provider outage or an open breaker does (not a refusal); returns the attempts."""
     from fastapi import HTTPException
@@ -133,6 +154,7 @@ def provider_503(monkeypatch) -> list[str]:
         attempts.append(provider)
         raise HTTPException(503, f"Service temporarily unavailable for provider {provider}. Please try again later.")
 
+    stub_hf_tokenizer(monkeypatch)
     monkeypatch.setattr(provider_runtime, "_embed_with_adapter", unavailable)
     return attempts
 

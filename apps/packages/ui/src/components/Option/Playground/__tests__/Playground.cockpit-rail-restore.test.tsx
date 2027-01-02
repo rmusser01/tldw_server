@@ -41,6 +41,16 @@ const renderShell = ({
 };
 
 describe("Playground cockpit rail restore tabs", () => {
+  it("closes the open mobile panel when skipping to chat", () => {
+    renderShell({ leftRailVisible: true, rightRailVisible: true });
+    fireEvent.click(screen.getByRole("button", { name: "Runtime" }));
+    fireEvent.click(screen.getByRole("link", { name: "Skip to chat" }));
+    expect(screen.getByTestId("playground-cockpit-mobile-rails")).toHaveAttribute(
+      "data-mobile-panel", "none",
+    );
+    expect(screen.getByTestId("playground-cockpit-main")).toHaveFocus();
+  });
+
   it("closes the active mobile panel without changing saved rail visibility and restores tab focus", () => {
     const onLeftRailVisibleChange = vi.fn();
     const onRightRailVisibleChange = vi.fn();
@@ -286,7 +296,11 @@ describe("Playground cockpit rail restore tabs", () => {
         activeSurface="mobile"
         leftRailVisible
         rightRailVisible
-        leftRail={<div data-testid="single-context-body">Context tools</div>}
+        leftRail={
+          <div data-testid="single-context-body">
+            <input role="combobox" aria-expanded="true" aria-label="Pick context" />
+          </div>
+        }
         rightRail={<div data-testid="single-runtime-body">Runtime tools</div>}
       >
         <div>Chat transcript</div>
@@ -298,12 +312,25 @@ describe("Playground cockpit rail restore tabs", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByTestId("single-context-body")).not.toBeInTheDocument();
 
+    expect(screen.queryByTestId("playground-cockpit-mode-summary")).toBeNull();
+    expect(screen.getByRole("group", { name: "Chat panels" })).toBeVisible();
+    expect(screen.getByTestId("playground-cockpit-mobile-panel-summary")).toHaveTextContent(
+      "Panels hidden. Your draft is still available below.",
+    );
     const contextButton = screen.getByRole("button", { name: "Context" });
     fireEvent.click(contextButton);
     expect(screen.getAllByTestId("single-context-body")).toHaveLength(1);
     const contextPanel = screen.getByRole("region", { name: "Context" });
     expect(contextPanel).toHaveClass("absolute", "max-h-[65dvh]");
 
+    for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+      expect(fireEvent.keyDown(contextPanel, { key: "Escape", ...flags })).toBe(true);
+    }
+    const picker = screen.getByRole("combobox", { name: "Pick context" });
+    picker.focus();
+    expect(fireEvent.keyDown(picker, { key: "Escape" })).toBe(true);
+    expect(picker).toHaveFocus();
+    expect(contextPanel).toBeVisible();
     fireEvent.keyDown(contextPanel, { key: "Escape" });
     expect(
       screen.getByTestId("playground-cockpit-mobile-rails"),

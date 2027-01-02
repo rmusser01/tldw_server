@@ -1,0 +1,24 @@
+{
+  "api": {
+    "base_url": "http://127.0.0.1:8000",
+    "api_key_env": "TLDW_API_KEY",
+    "timeout_seconds": 600
+  },
+  "models": [
+    {
+      "key": "luna",
+      "provider": "openai",
+      "model": "gpt-6-luna",
+      "max_tokens": 16384
+    }
+  ],
+  "retrieval": {
+    "modes": [
+      "hybrid"
+    ],
+    "top_k": 80,
+    "rerank_top_k": 12,
+    "rerank_keep_top": 8,
+    "hybrid_alpha": 0.5
+  }
+}

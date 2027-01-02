@@ -179,7 +179,7 @@ describe("CommandPalette shortcut hints", () => {
     expect(transitions).not.toHaveBeenCalled()
 
     window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
-    const searchInput = await screen.findByRole("textbox", {
+    const searchInput = await screen.findByRole("combobox", {
       name: "Search commands"
     })
     fireEvent.change(searchInput, { target: { value: "Favorite prompt" } })
@@ -193,6 +193,27 @@ describe("CommandPalette shortcut hints", () => {
     expect(commandAction).toHaveBeenCalledOnce()
     expect(transitions).toHaveBeenCalledOnce()
     expect(transitions).toHaveBeenCalledWith(destination)
+  })
+
+  it.each([
+    ["Find conversations", "Find chats", "Search chat history"],
+    ["Ingest Current Page", "Add files or links", "Open Quick Ingest to choose what to add"]
+  ])("finds the renamed %s action and activates it once", async (query, label, hint) => {
+    const find = vi.fn()
+    const add = vi.fn()
+    render(
+      <MemoryRouter>
+        <CommandPalette scope="sidepanel" onSearchHistory={find} onIngestPage={add} />
+      </MemoryRouter>
+    )
+    window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
+    const search = await screen.findByRole("combobox", { name: "Search commands" })
+    fireEvent.change(search, { target: { value: query } })
+    const option = screen.getByRole("option", { selected: true })
+    expect(option).toHaveAccessibleName(`${label} ${hint}`)
+    fireEvent.keyDown(search, { key: "Enter" })
+    expect(find).toHaveBeenCalledTimes(label === "Find chats" ? 1 : 0)
+    expect(add).toHaveBeenCalledTimes(label === "Add files or links" ? 1 : 0)
   })
 
   it("shows configured shortcut hints only for actions with real keyboard bindings", async () => {
@@ -246,10 +267,10 @@ describe("CommandPalette shortcut hints", () => {
     const goToSettings = screen.getByRole("option", { name: /Go to Settings/i })
     expect(goToSettings.querySelector("kbd")).toBeNull()
 
-    const ingestCurrentPage = screen.getByRole("option", {
-      name: /Ingest Current Page/i
+    const addContent = screen.getByRole("option", {
+      name: /Add files or links/i
     })
-    expect(ingestCurrentPage.querySelector("kbd")).toBeNull()
+    expect(addContent.querySelector("kbd")).toBeNull()
 
     const switchModel = screen.getByRole("option", { name: /Switch Model/i })
     expect(switchModel.querySelector("kbd")).toBeNull()
@@ -350,7 +371,7 @@ describe("CommandPalette shortcut hints", () => {
 
     window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
 
-    const searchInput = await screen.findByRole("textbox", {
+    const searchInput = await screen.findByRole("combobox", {
       name: "Search commands"
     })
     expect(searchInput).toHaveFocus()
@@ -387,7 +408,7 @@ describe("CommandPalette shortcut hints", () => {
     fireEvent.keyDown(composer, { key: "k", ctrlKey: true })
 
     expect(
-      await screen.findByRole("textbox", { name: "Search commands" })
+      await screen.findByRole("combobox", { name: "Search commands" })
     ).toHaveFocus()
 
     fireEvent.keyDown(document, { key: "Escape" })

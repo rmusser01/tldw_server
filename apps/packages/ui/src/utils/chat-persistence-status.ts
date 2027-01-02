@@ -26,6 +26,13 @@ export const CHAT_PERSISTENCE_KINDS = [
 
 export type ChatPersistenceKind = (typeof CHAT_PERSISTENCE_KINDS)[number]
 
+export const temporaryChatCopy = {
+  startTitle: "Start a Temporary chat?",
+  startBody: "This will clear your current chat. Messages in the new Temporary chat can stay on this device across reloads until you close or clear the chat. They will not be added to server history.",
+  lockedTitle: "Temporary chat is still on",
+  lockedBody: "Start a new chat to save future messages in your chat history."
+}
+
 export type ChatPersistenceCopy = {
   /** Short status, e.g. for a badge or the first line of a tooltip. */
   pill: string
@@ -102,7 +109,7 @@ export const getChatPersistenceCopy = (
     case "serverUnconfirmed":
       return {
         pill: translate(t, "serverUnconfirmedPill", "Save status unconfirmed"),
-        description: translate(t, "serverUnconfirmed", "This chat is linked to server history. Review retained outcomes and reload history to confirm the latest turn before sending again.")
+        description: translate(t, "serverUnconfirmed", "Reload this chat to check whether your last message and reply were saved before you send another message.")
       }
     case "serverNotLoaded":
       return {
@@ -110,7 +117,7 @@ export const getChatPersistenceCopy = (
         description: translate(
           t,
           "serverNotLoaded",
-          "This conversation couldn't be loaded. Your messages are safe on the server."
+          "This chat couldn't be loaded. Your messages are safe on the server."
         )
       }
     case "server":

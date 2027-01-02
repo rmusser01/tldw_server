@@ -1,9 +1,12 @@
 import React from "react"
-import type { TabInfo, MentionPosition } from "~/hooks/useTabMentions"
+import type { TabInfo, MentionPosition, TabNotice } from "~/hooks/useTabMentions"
 import { Globe, X, RefreshCw } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { SuggestionCountStatus } from "@/components/Common/SuggestionCountStatus"
 import { comboboxOptionId } from "@/hooks/useComposerCombobox"
+
+const mentionActionClass =
+  "inline-flex min-h-7 min-w-7 items-center justify-center rounded-lg text-text-subtle hover:text-text aria-disabled:opacity-50 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
 
 export type TabMentionGroup = {
   category: string
@@ -20,7 +23,7 @@ interface MentionsDropdownProps {
   onActiveIndexChange: (index: number) => void
   onClose: () => void
   refetchTabs: () => Promise<void>
-  onMentionsOpen: () => Promise<void>
+  tabNotice?: TabNotice
 }
 
 export const MentionsDropdown: React.FC<MentionsDropdownProps> = ({
@@ -33,17 +36,11 @@ export const MentionsDropdown: React.FC<MentionsDropdownProps> = ({
   onActiveIndexChange,
   onClose,
   refetchTabs,
-  onMentionsOpen
+  tabNotice
 }) => {
   const { t } = useTranslation(["common", "sidepanel"])
   const activeOptionRef = React.useRef<HTMLDivElement>(null)
-  const [isRefreshing, setIsRefreshing] = React.useState(false)
-
-  React.useEffect(() => {
-    if (show) {
-      onMentionsOpen()
-    }
-  }, [show, onMentionsOpen])
+  const isRefreshing = tabNotice?.loading === true
 
   React.useEffect(() => {
     if (show)
@@ -53,22 +50,14 @@ export const MentionsDropdown: React.FC<MentionsDropdownProps> = ({
       })
   }, [show, activeIndex, groupedTabs])
 
-  const handleRefreshTabs = async () => {
-    if (isRefreshing) return
-
-    setIsRefreshing(true)
-    try {
-      await refetchTabs()
-    } catch (error) {
-      console.error("Failed to refresh tabs:", error)
-    } finally {
-      setIsRefreshing(false)
-    }
-  }
-
   if (!show) return null
 
-  const count = groupedTabs.reduce((total, group) => total + group.items.length, 0)
+  const groupOffsets: number[] = []
+  let count = 0
+  for (const group of groupedTabs) {
+    groupOffsets.push(count)
+    count += group.items.length
+  }
   const emptyText = mentionPosition?.query
     ? t(
         "playground:mentions.noTabsMatching",
@@ -88,7 +77,6 @@ export const MentionsDropdown: React.FC<MentionsDropdownProps> = ({
       })
   const refreshLabel = t("playground:mentions.refreshTabs", "Refresh tabs")
   const closeLabel = t("common:close", "Close")
-  let globalIndex = 0
 
   return (
     <div
@@ -99,25 +87,26 @@ export const MentionsDropdown: React.FC<MentionsDropdownProps> = ({
         onClose()
       }}
     >
-      <SuggestionCountStatus open={show} text={countText} />
+      <SuggestionCountStatus open={show} text={tabNotice?.text ?? countText} />
       <div className="p-2 border-b border-border flex items-center justify-between">
         <span className="text-sm font-medium text-text">
           {t("playground:mentions.selectTab", "Select tab")}
         </span>
         <div className="flex items-center gap-2">
           <button
-            onClick={handleRefreshTabs}
-            disabled={isRefreshing}
+            onClick={() => { if (!isRefreshing) void refetchTabs() }}
+            aria-disabled={isRefreshing}
+            aria-busy={isRefreshing}
             type="button"
-            className="text-text-subtle hover:text-text disabled:opacity-50 disabled:cursor-not-allowed"
+            className={mentionActionClass}
             title={refreshLabel}
             aria-label={refreshLabel}>
-            <RefreshCw aria-hidden="true" className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`} />
+            <RefreshCw aria-hidden="true" className={`h-4 w-4 ${isRefreshing ? "motion-safe:animate-spin" : ""}`} />
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="text-text-subtle hover:text-text"
+            className={mentionActionClass}
             aria-label={closeLabel}
             title={closeLabel}>
             <X className="h-4 w-4" aria-hidden="true" />
@@ -132,18 +121,17 @@ export const MentionsDropdown: React.FC<MentionsDropdownProps> = ({
           aria-label={t("playground:mentions.dropdownLabel", "Tab mention suggestions")}
           className="max-h-56 overflow-y-auto"
         >
-          {groupedTabs.map(({ category, items }) => (
+          {groupedTabs.map(({ category, items }, groupIndex) => (
             <div key={category} role="group" aria-label={category}>
               <div
                 aria-hidden="true"
-                className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-text-subtle"
+                className="px-3 py-1 [overflow-wrap:anywhere] text-label font-semibold uppercase tracking-wide text-text-subtle"
                 data-testid={`mentions-category-${category}`}
               >
                 {category}
               </div>
-              {items.map((tab) => {
-                const index = globalIndex
-                globalIndex += 1
+              {items.map((tab, itemIndex) => {
+                const index = groupOffsets[groupIndex] + itemIndex
                 return (
                   <div
                     key={tab.id}
@@ -191,18 +179,8 @@ export const MentionsDropdown: React.FC<MentionsDropdownProps> = ({
           ))}
         </div>
       ) : (
-        <div className="p-4 text-center text-text-subtle text-sm">
-          <p>{emptyText}</p>
-          <button
-            type="button"
-            onClick={handleRefreshTabs}
-            disabled={isRefreshing}
-            title={isRefreshing ? t("playground:mentions.refreshing", "Refreshing...") : refreshLabel}
-            className="mt-2 text-primary hover:text-primaryStrong disabled:opacity-50">
-            {isRefreshing
-              ? t("playground:mentions.refreshing", "Refreshing...")
-              : refreshLabel}
-          </button>
+        <div className="p-4 text-center text-text-muted text-control [overflow-wrap:anywhere]">
+          <p>{tabNotice?.text ?? emptyText}</p>
         </div>
       )}
     </div>

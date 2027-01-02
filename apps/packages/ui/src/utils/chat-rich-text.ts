@@ -34,7 +34,6 @@ const FORBID_TAGS = [
 const FORBID_ATTR = ["style", "srcset"]
 const ALLOWED_PROTOCOLS = new Set(["http", "https", "mailto", "tel", "blob"])
 const DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|gif|webp|svg\+xml);base64,[a-z0-9+/=\s]+$/i
-const FENCED_CODE_RE = /```[\s\S]*?```/g
 const BLOCK_SPOILER_RE = /\[spoiler\]([\s\S]*?)\[\/spoiler\]/gi
 const INLINE_SPOILER_RE = /\|\|([^|\n][\s\S]*?)\|\|/g
 
@@ -92,40 +91,47 @@ const installDomPurifyHooks = () => {
   hooksInstalled = true
 }
 
-const transformOutsideCodeBlocks = (
-  input: string,
-  transform: (value: string) => string
-): string => {
-  const text = String(input || "")
-  let result = ""
-  let lastIndex = 0
-
-  for (const match of text.matchAll(FENCED_CODE_RE)) {
-    const index = match.index ?? 0
-    result += transform(text.slice(lastIndex, index))
-    result += match[0]
-    lastIndex = index + match[0].length
-  }
-
-  result += transform(text.slice(lastIndex))
-  return result
-}
-
 const applySpoilerTransforms = (input: string): string => {
   const withBlockSpoilers = input.replace(
     BLOCK_SPOILER_RE,
     (_match, content: string) =>
-      `<details class=\"st-spoiler\"><summary>Spoiler</summary>\n${content}\n</details>`
+      `<details class="st-spoiler"><summary>Spoiler</summary>\n${content}\n</details>`
   )
 
   return withBlockSpoilers.replace(
     INLINE_SPOILER_RE,
-    (_match, content: string) => `<span class=\"st-inline-spoiler\">${content}</span>`
+    (_match, content: string) => `<span class="st-inline-spoiler">${content}</span>`
   )
 }
 
-export const preprocessStCompatMarkdown = (markdown: string): string =>
-  transformOutsideCodeBlocks(String(markdown || ""), applySpoilerTransforms)
+export const preprocessStCompatMarkdown = (markdown: string): string => {
+  const text = String(markdown || "").replace(/\r\n?/g, "\n")
+  if (!/\|\||\[spoiler\]/i.test(text)) return text
+
+  // Marked strips quote prefixes and list indentation from nested code tokens.
+  // Tag potential spoiler delimiters in a lexer-only copy so we can mask their
+  // original positions even when a token's raw text is no longer contiguous.
+  const delimiters = /\|\||\[\/?spoiler\]/gi
+  const tagged = text.replaceAll("\uE000", "\uE001").replace(
+    delimiters,
+    (delimiter, offset: number) => `${delimiter}\uE000${offset}\uE000`
+  )
+  const protectedOffsets = new Set<number>()
+  stCompatMarked.walkTokens(stCompatMarked.lexer(tagged), token => {
+    if (token.type !== "code" && token.type !== "codespan") return
+    for (const match of token.raw.matchAll(/\uE000(\d+)\uE000/g)) protectedOffsets.add(Number(match[1]))
+  })
+
+  const literals: string[] = []
+  // Escape user-supplied placeholders alongside the protected delimiters.
+  const masked = text.replace(/\uE000|\|\||\[\/?spoiler\]/gi, (delimiter, offset: number) => {
+    if (delimiter !== "\uE000" && !protectedOffsets.has(offset)) return delimiter
+    literals.push(delimiter)
+    return "\uE000"
+  })
+  let index = 0
+  return applySpoilerTransforms(masked).replaceAll("\uE000", () => literals[index++])
+}
 
 export const normalizeChatRichTextMode = (
   value: unknown,
@@ -151,18 +157,18 @@ export const sanitizeChatRichHtml = (html: string): string => {
 // when a reply starts at ## or jumps from, for example, # to ####.
 export const createChatHeadingOutline = () => {
   const ranks: number[] = []
-  return (tag: string) => {
-    const rank = Number(tag[1])
+  return (rank: number) => {
     while (ranks.length && ranks[ranks.length - 1] >= rank) ranks.pop()
     ranks.push(rank)
-    return `h${Math.min(6, 2 + ranks.length)}`
+    return Math.min(6, 2 + ranks.length)
   }
 }
 
 export const prepareChatRichHtmlForDisplay = (
   html: string,
   allowExternalImages: boolean,
-  nestHeadings = false
+  nestHeadings = false,
+  headingOffset = 0
 ): string => {
   const raw = String(html || "")
   if (typeof DOMParser === "undefined") return raw
@@ -209,19 +215,28 @@ export const prepareChatRichHtmlForDisplay = (
     img.classList.add("rounded-md", "border", "border-border")
   }
 
-  if (nestHeadings) {
-    const nextHeading = createChatHeadingOutline()
-    for (const heading of doc.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
-      heading.removeAttribute("aria-level")
+  if (nestHeadings || headingOffset) {
+    const nextHeading = nestHeadings ? createChatHeadingOutline() : undefined
+    for (const heading of doc.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading" i]')) {
       const tag = heading.localName
-      const nestedTag = nextHeading(tag)
-      if (nestedTag === tag) continue
+      const native = /^h[1-6]$/.test(tag)
+      const level = native ? Number(tag[1]) : Number(heading.getAttribute("aria-level"))
+      // ARIA headings default to level two when the author omits a valid level.
+      const rank = Number.isInteger(level) && level > 0 ? level : 2
+      const nestedRank = nextHeading?.(rank) ?? rank
+      const displayRank = Math.min(6, nestedRank + headingOffset)
+      if (!native) {
+        heading.setAttribute("aria-level", String(displayRank))
+        continue
+      }
 
-      const nested = doc.createElement(nestedTag)
+      heading.removeAttribute("aria-level")
+      if (displayRank === rank) continue
+      const nested = doc.createElement(`h${displayRank}`)
       for (const { name, value } of heading.attributes) {
         nested.setAttribute(name, value)
       }
-      nested.dataset.chatMarkdownHeading = tag
+      if (nestedRank !== rank) nested.dataset.chatMarkdownHeading = tag
       nested.append(...heading.childNodes)
       heading.replaceWith(nested)
     }
@@ -233,12 +248,13 @@ export const prepareChatRichHtmlForDisplay = (
 export const renderStCompatMarkdownToHtml = (
   markdown: string,
   allowExternalImages: boolean,
-  nestHeadings = false
+  nestHeadings = false,
+  headingOffset = 0
 ): string => {
   const preprocessed = preprocessStCompatMarkdown(String(markdown || ""))
   const rawRendered = stCompatMarked.parse(preprocessed)
   const renderedHtml =
     typeof rawRendered === "string" ? rawRendered : String(preprocessed)
   const safeHtml = sanitizeChatRichHtml(renderedHtml)
-  return prepareChatRichHtmlForDisplay(safeHtml, allowExternalImages, nestHeadings)
+  return prepareChatRichHtmlForDisplay(safeHtml, allowExternalImages, nestHeadings, headingOffset)
 }

@@ -92,7 +92,7 @@ export const PlaygroundSemanticTraceControls: React.FC = () => {
                 data-testid={`trace-mode-${option}`}
                 aria-pressed={active}
                 onClick={() => handleSelectMode(option)}
-                className={`min-h-7 rounded px-2 py-0.5 font-medium capitalize transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                className={`min-h-7 rounded-lg px-2 py-0.5 font-medium capitalize transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                   active
                     ? "bg-primary text-primary-foreground"
                     : "text-text-muted hover:text-text"
@@ -150,7 +150,7 @@ export const PlaygroundSemanticTraceControls: React.FC = () => {
               type="button"
               data-testid="trace-full-cancel"
               onClick={() => setConfirmFullOpen(false)}
-              className="min-h-8 rounded-md border border-border bg-surface px-2.5 py-1 font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="min-h-8 rounded-lg border border-border bg-surface px-2.5 py-1 font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {t("common:cancel", "Cancel")}
             </button>
@@ -158,7 +158,7 @@ export const PlaygroundSemanticTraceControls: React.FC = () => {
               type="button"
               data-testid="trace-full-confirm"
               onClick={handleConfirmFull}
-              className="min-h-8 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="min-h-8 rounded-lg bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {t("playground:inspector.confirmFullAction", "Enable Full trace")}
             </button>
@@ -176,7 +176,7 @@ export const PlaygroundSemanticTraceControls: React.FC = () => {
             data-testid="trace-export-button"
             disabled={traces.length === 0}
             onClick={handleExport}
-            className="inline-flex min-h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+            className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
           >
             <Download className="h-3 w-3" aria-hidden="true" />
             {t("common:export", "Export")}
@@ -186,7 +186,7 @@ export const PlaygroundSemanticTraceControls: React.FC = () => {
             data-testid="trace-purge-button"
             disabled={traces.length === 0}
             onClick={() => void purgeSemanticTraces()}
-            className="inline-flex min-h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 font-medium text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+            className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 font-medium text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
           >
             <Trash2 className="h-3 w-3" aria-hidden="true" />
             {t("playground:inspector.purgeTraces", "Purge")}
@@ -211,7 +211,7 @@ export const PlaygroundSemanticTraceControls: React.FC = () => {
                       curr === entry.id ? null : entry.id
                     )
                   }
-                  className="flex min-h-8 w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="flex min-h-8 w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   <span className="line-clamp-2 min-w-0 grow basis-36 break-words font-mono text-text">
                     {entry.method} {entry.endpoint}

@@ -1,4 +1,8 @@
 import React from "react"
+import { decodeChatErrorPayload, isChatErrorRecord } from "@/utils/chat-error-payload"
+import { formatChatErrorActionText } from "@/utils/chat-error-copy"
+import { toChatTurnPreview } from "@/utils/plain-text-preview"
+import { useChatCopy } from "@/hooks/useChatCopy"
 import { useTranslation } from "react-i18next"
 import {
   Activity,
@@ -103,9 +107,6 @@ const extractThinkingText = (msg: InspectorMessageLike): string | null => {
   }
   return null
 }
-
-const stripThinkingTags = (text: string): string =>
-  text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim()
 
 type TurnUsageMetrics = {
   messageId: string
@@ -249,7 +250,7 @@ export const PlaygroundConversationInspector: React.FC<
   const [expandedSnapshotKeys, setExpandedSnapshotKeys] = React.useState<
     Record<string, boolean>
   >({})
-  const [copiedId, setCopiedId] = React.useState<string | null>(null)
+  const { copiedId, handleCopy } = useChatCopy()
 
   React.useEffect(() => {
     if (activeView !== "exchanges") return
@@ -268,18 +269,6 @@ export const PlaygroundConversationInspector: React.FC<
       }
     }
   }, [activeView])
-
-  const handleCopy = React.useCallback(async (id: string, text: string) => {
-    try {
-      await navigator.clipboard?.writeText(text)
-      setCopiedId(id)
-      setTimeout(() => {
-        setCopiedId((current) => (current === id ? null : current))
-      }, 1500)
-    } catch {
-      // Clipboard may be unavailable in restricted contexts.
-    }
-  }, [])
 
   const capacityPercent = React.useMemo(() => {
     if (!contextCapacity.maxTokens || contextCapacity.maxTokens <= 0) return 0
@@ -408,7 +397,7 @@ export const PlaygroundConversationInspector: React.FC<
           "playground:inspector.viewSwitcherAria",
           "Conversation inspector views"
         )}
-        className="flex shrink-0 items-center gap-1 border-b border-border bg-surface2/50 px-3 py-2"
+        className="flex shrink-0 items-stretch gap-1 border-b border-border bg-surface2/50 px-3 py-2"
       >
         {views.map((view) => {
           const isActive = activeView === view.id
@@ -419,14 +408,14 @@ export const PlaygroundConversationInspector: React.FC<
               data-testid={`inspector-view-tab-${view.id}`}
               aria-pressed={isActive}
               onClick={() => setActiveView(view.id)}
-              className={`inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+              className={`inline-flex min-h-10 min-w-0 flex-1 flex-wrap content-center items-center justify-center gap-x-1.5 gap-y-1 rounded-lg px-2 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                 isActive
-                  ? "bg-surface text-text shadow-xs border border-border"
+                  ? "bg-surface text-text shadow-sm border border-border"
                   : "border border-transparent text-text-muted hover:bg-surface/60 hover:text-text"
               }`}
             >
               {view.icon}
-              <span className="truncate">{view.label}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{view.label}</span>
             </button>
           )
         })}
@@ -494,7 +483,7 @@ export const PlaygroundConversationInspector: React.FC<
                     data-testid="inspector-save-temporary-chat"
                     disabled={promotingTemporaryChat}
                     onClick={onPromoteTemporaryChat}
-                    className="inline-flex min-h-8 shrink-0 items-center rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-text hover:bg-surface2 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-8 shrink-0 items-center rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-text hover:bg-surface2 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     {promotingTemporaryChat
                       ? t("playground:temporary.saving", "Saving…")
@@ -507,16 +496,16 @@ export const PlaygroundConversationInspector: React.FC<
                   <span className="text-caption text-text-muted">
                     {t(
                       "playground:inspector.compactionHint",
-                      "Summarize earlier turns for model context without deleting history."
+                      "Summarize earlier messages without deleting them."
                     )}
                   </span>
                   <button
                     type="button"
                     data-testid="inspector-open-compaction-preview"
                     onClick={onOpenCompactionPreview}
-                    className="inline-flex min-h-8 shrink-0 items-center rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-8 shrink-0 items-center rounded-lg border border-border bg-surface px-2.5 text-xs font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
-                    {t("playground:inspector.compactAction", "Compact")}
+                    {t("playground:inspector.compactAction", "Summarize")}
                   </button>
                 </div>
               )}
@@ -674,9 +663,14 @@ export const PlaygroundConversationInspector: React.FC<
                       msg.isBot || msg.role === "assistant"
                     )
                     const toolCalls = msg.toolCalls || msg.tool_calls || []
-                    const thinkingText = extractThinkingText(msg)
-                    const previewText = stripThinkingTags(
-                      String(msg.message || "")
+                    const content = String(msg.message || "")
+                    const isError = isAssistant && isChatErrorRecord(content)
+                    const turnText = isError
+                      ? formatChatErrorActionText(decodeChatErrorPayload(content), t)
+                      : content
+                    const thinkingText = isError ? null : extractThinkingText(msg)
+                    const previewText = toChatTurnPreview(
+                      turnText, isAssistant ? "assistant" : "user"
                     )
                     const timestamp = formatTimestamp(msg.createdAt)
                     const isExpanded = Boolean(expandedExchangeIds[messageId])
@@ -720,12 +714,9 @@ export const PlaygroundConversationInspector: React.FC<
                                 "Copy turn content"
                               )}
                               onClick={() =>
-                                void handleCopy(
-                                  messageId,
-                                  String(msg.message || "")
-                                )
+                                void handleCopy(messageId, turnText)
                               }
-                              className="inline-flex h-6 w-6 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                              className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                             >
                               {copiedId === messageId ? (
                                 <Check className="h-3 w-3" aria-hidden="true" />
@@ -737,7 +728,7 @@ export const PlaygroundConversationInspector: React.FC<
                         </div>
 
                         {previewText && (
-                          <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-caption leading-relaxed text-text">
+                          <p className="mt-1.5 line-clamp-3 [overflow-wrap:anywhere] text-caption leading-relaxed text-text">
                             {previewText}
                           </p>
                         )}
@@ -842,7 +833,7 @@ export const PlaygroundConversationInspector: React.FC<
                   <button
                     type="button"
                     onClick={() => clearChatRequestDebugHistory()}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-caption font-medium text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-caption font-medium text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     <Trash2 className="h-3 w-3" aria-hidden="true" />
                     {t("common:clear", "Clear")}
@@ -904,7 +895,7 @@ export const PlaygroundConversationInspector: React.FC<
                                   JSON.stringify(snapshot.body, null, 2)
                                 )
                               }
-                              className="inline-flex h-6 w-6 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                              className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                             >
                               {copiedId === key ? (
                                 <Check className="h-3 w-3" aria-hidden="true" />

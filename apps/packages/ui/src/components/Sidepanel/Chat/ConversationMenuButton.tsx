@@ -1,3 +1,4 @@
+import { isComposerComposing } from "@/hooks/useComposerCombobox"
 import React from "react"
 import type { MenuProps } from "antd"
 import { MoreHorizontal } from "lucide-react"
@@ -11,7 +12,36 @@ import { MenuButton } from "@/components/a11y/MenuButton"
 export const ConversationMenuContext = React.createContext<{
   items: MenuProps["items"]
   label: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
 } | null>(null)
+
+/** Route row shortcuts through the same trigger as pointer and touch actions. */
+export function ConversationMenuRow({
+  children,
+  className
+}: React.PropsWithChildren<{ className: string }>) {
+  const menu = React.useContext(ConversationMenuContext)
+  const openMenu = (event: React.SyntheticEvent<HTMLDivElement>) => {
+    // Portal events from the menu also bubble through the row in React.
+    if (!menu || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
+    event.preventDefault()
+    event.stopPropagation()
+    menu.onOpenChange(true)
+  }
+  return (
+    <div
+      className={className}
+      onContextMenu={openMenu}
+      onKeyDown={event => {
+        if (isComposerComposing(event) || event.altKey || event.ctrlKey || event.metaKey) return
+        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openMenu(event)
+      }}
+    >
+      {children}
+    </div>
+  )
+}
 
 /**
  * A "⋯" button that opens the same menu as right-clicking the tab. Renders
@@ -21,13 +51,13 @@ export const ConversationMenuButton = () => {
   const menu = React.useContext(ConversationMenuContext)
   if (!menu) return null
   return (
-    <MenuButton menu={{ items: menu.items }}>
+    <MenuButton menu={{ items: menu.items }} open={menu.open} onOpenChange={menu.onOpenChange}>
       {(triggerProps) => (
         <button
           {...triggerProps}
           type="button"
           onClick={(event) => event.stopPropagation()}
-          className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+          className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
           aria-label={menu.label}
           title={menu.label}
         >

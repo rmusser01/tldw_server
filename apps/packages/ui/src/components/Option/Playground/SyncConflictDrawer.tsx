@@ -1,4 +1,8 @@
 import React from "react"
+import { wrapTabAtDialogEdges } from "@/components/Common/dialog-tab-wrap"
+import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
+import { useTranslation } from "react-i18next"
+import { describeChatSyncConflictError } from "@/utils/server-error-message"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import { db } from "@/db/dexie/schema"
@@ -73,6 +77,8 @@ const previewText = (payload: Record<string, unknown>): string => {
   return JSON.stringify(payload, null, 2)
 }
 
+const controlClass = `${COMPOSER_TOOLBAR_TOKENS.textControl} max-w-full [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`
+
 export const SyncConflictDrawer: React.FC<SyncConflictDrawerProps> = ({
   open,
   conflicts,
@@ -81,39 +87,50 @@ export const SyncConflictDrawer: React.FC<SyncConflictDrawerProps> = ({
   onResolve,
   onClose
 }) => {
-  React.useEffect(() => {
-    if (!open) return
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault()
-        onClose()
-      }
-    }
-    window.addEventListener("keydown", handleKeyDown)
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown)
-    }
-  }, [open, onClose])
+  const dialogRef = React.useRef<HTMLDialogElement>(null)
+  const closeRef = React.useRef<HTMLButtonElement>(null)
+
+  React.useLayoutEffect(() => {
+    const dialog = dialogRef.current
+    if (!open || !dialog) return
+    if (dialog.showModal) dialog.showModal()
+    else dialog.open = true
+    closeRef.current?.focus()
+    return () => dialog.close?.()
+  }, [open])
+
+  const resolve = (id: string, action: SyncH4ConflictAction) => {
+    // Resolution disables the focused control and can remove its whole row.
+    closeRef.current?.focus()
+    onResolve(id, action)
+  }
 
   if (!open) return null
 
   const unresolved = conflicts.filter((c) => c.status === "unresolved")
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
+    <dialog
+      ref={dialogRef}
+      aria-modal="true"
+      aria-label="Sync conflict resolution"
+      onKeyDown={wrapTabAtDialogEdges}
+      onCancel={(event) => {
+        event.preventDefault()
+        onClose()
+      }}
+      className="fixed inset-0 z-50 m-0 h-full max-h-none w-full max-w-none bg-transparent p-0 open:flex open:justify-end backdrop:bg-transparent"
+    >
       <div
         aria-hidden="true"
         data-testid="sync-conflict-backdrop"
         onClick={onClose}
         className="fixed inset-0 bg-black/40"
       />
-      <aside
-        role="dialog"
-        aria-modal="true"
-        aria-label="Sync conflict resolution"
-        className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-border bg-surface text-text shadow-xl"
+      <div
+        className="relative z-10 flex h-full w-full min-w-0 max-w-md flex-col [overflow-wrap:anywhere] border-l border-border bg-surface text-text shadow-xl"
       >
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+        <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
           <div>
             <h2 className="text-sm font-semibold text-text">
               Sync Conflicts ({unresolved.length})
@@ -124,8 +141,9 @@ export const SyncConflictDrawer: React.FC<SyncConflictDrawerProps> = ({
           </div>
           <button
             type="button"
+            ref={closeRef}
             onClick={onClose}
-            className="rounded-md border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface"
+            className={`${controlClass} border border-border bg-surface2 text-text hover:bg-surface shrink-0`}
           >
             Close
           </button>
@@ -152,7 +170,7 @@ export const SyncConflictDrawer: React.FC<SyncConflictDrawerProps> = ({
                   key={conflict.conflictId}
                   className="space-y-2.5 rounded-xl border border-border bg-surface2 p-3"
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-medium text-text">
                       {conflict.domain} · {conflict.objectId.slice(0, 12)}
                     </span>
@@ -184,24 +202,24 @@ export const SyncConflictDrawer: React.FC<SyncConflictDrawerProps> = ({
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => onResolve(conflict.conflictId, "duplicate_rename")}
-                      className="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                      onClick={() => resolve(conflict.conflictId, "duplicate_rename")}
+                      className={`${controlClass} bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-50`}
                     >
                       Keep Both
                     </button>
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => onResolve(conflict.conflictId, "overwrite")}
-                      className="rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-text hover:bg-surface2 disabled:opacity-50"
+                      onClick={() => resolve(conflict.conflictId, "overwrite")}
+                      className={`${controlClass} border border-border bg-surface text-text hover:bg-surface2 disabled:opacity-50`}
                     >
                       Use Mine
                     </button>
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => onResolve(conflict.conflictId, "skip")}
-                      className="rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-text-muted hover:text-text disabled:opacity-50"
+                      onClick={() => resolve(conflict.conflictId, "skip")}
+                      className={`${controlClass} border border-border bg-surface text-text-muted hover:text-text disabled:opacity-50`}
                     >
                       Keep Server
                     </button>
@@ -211,8 +229,8 @@ export const SyncConflictDrawer: React.FC<SyncConflictDrawerProps> = ({
             })
           )}
         </div>
-      </aside>
-    </div>
+      </div>
+    </dialog>
   )
 }
 
@@ -238,30 +256,29 @@ export const ConnectedSyncConflictDrawer: React.FC<
     [config, explicitScopeKey]
   )
 
+  // Retire pending reads and resolution feedback together when the account changes.
+  return activeScopeKey ? <ScopedSyncConflicts key={activeScopeKey} activeScopeKey={activeScopeKey} /> : null
+}
+
+const ScopedSyncConflicts = ({ activeScopeKey }: { activeScopeKey: string }) => {
+  const { t } = useTranslation("common")
   const [open, setOpen] = React.useState(false)
   const [conflicts, setConflicts] = React.useState<SyncConflictRow[]>([])
   const [resolvingId, setResolvingId] = React.useState<string | null>(null)
   const [resolveError, setResolveError] = React.useState<string | null>(null)
-  const clientRef = React.useRef<{
-    scopeKey: string
-    client: ChatSyncV2Client
-  } | null>(null)
+  const [client] = React.useState(() => new ChatSyncV2Client({ scopeKey: activeScopeKey }))
 
-  React.useEffect(() => {
-    // Reset all UI and client state immediately on account/config switch so
-    // conflicts from a previous account can never render or resolve under a new scope.
-    setOpen(false)
-    setConflicts([])
-    setResolvingId(null)
-    setResolveError(null)
-    clientRef.current = null
-  }, [activeScopeKey])
+  const triggerRef = React.useRef<HTMLButtonElement>(null)
+  const wasOpen = React.useRef(false)
+  React.useLayoutEffect(() => {
+    if (wasOpen.current && !open && document.activeElement === document.body) {
+      const target = triggerRef.current ?? document.getElementById("main-content")
+      target?.focus()
+    }
+    wasOpen.current = open
+  }, [open])
 
   const loadConflicts = React.useCallback(async () => {
-    if (!activeScopeKey) {
-      setConflicts([])
-      return
-    }
     try {
       let rows: SyncConflictRow[] = []
       if (typeof db.syncConflicts?.where === "function") {
@@ -290,7 +307,6 @@ export const ConnectedSyncConflictDrawer: React.FC<
       void loadConflicts()
     }
     const handleOpen = () => {
-      if (!activeScopeKey) return
       void loadConflicts()
       setOpen(true)
     }
@@ -300,48 +316,36 @@ export const ConnectedSyncConflictDrawer: React.FC<
       window.removeEventListener(SYNC_CONFLICTS_UPDATED_EVENT, handleUpdated)
       window.removeEventListener(OPEN_SYNC_CONFLICTS_EVENT, handleOpen)
     }
-  }, [activeScopeKey, loadConflicts])
+  }, [loadConflicts])
 
   const handleResolve = React.useCallback(
     async (conflictId: string, action: SyncH4ConflictAction) => {
-      if (!activeScopeKey) return
       setResolvingId(conflictId)
       setResolveError(null)
       try {
-        if (
-          !clientRef.current ||
-          clientRef.current.scopeKey !== activeScopeKey
-        ) {
-          clientRef.current = {
-            scopeKey: activeScopeKey,
-            client: new ChatSyncV2Client({ scopeKey: activeScopeKey })
-          }
-        }
-        await clientRef.current.client.resolveConflict(conflictId, action)
+        await client.resolveConflict(conflictId, action)
         await loadConflicts()
       } catch (error) {
-        const message =
-          error instanceof Error && error.message.trim()
-            ? error.message
-            : "Could not resolve sync conflict. Please try again."
-        setResolveError(message)
+        setResolveError(describeChatSyncConflictError(error, t))
       } finally {
         setResolvingId(null)
       }
     },
-    [activeScopeKey, loadConflicts]
+    [client, loadConflicts, t]
   )
 
-  if (!activeScopeKey || (!open && conflicts.length === 0)) return null
+  if (!open && conflicts.length === 0) return null
 
   return (
     <>
       {!open && conflicts.length > 0 && (
         <button
           type="button"
+          ref={triggerRef}
+          aria-haspopup="dialog"
           data-testid="sync-conflicts-trigger"
           onClick={() => setOpen(true)}
-          className="fixed bottom-4 right-4 z-40 rounded-full border border-warn/40 bg-surface px-3 py-1.5 text-xs font-medium text-text shadow-md hover:bg-surface2"
+          className={`${controlClass} fixed bottom-4 right-4 z-40 border border-warn/40 bg-surface text-text shadow-md hover:bg-surface2 max-w-[calc(100%-2rem)]`}
         >
           Sync conflicts ({conflicts.length})
         </button>

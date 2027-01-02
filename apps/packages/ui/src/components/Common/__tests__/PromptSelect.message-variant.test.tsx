@@ -4,7 +4,7 @@
  * the side panel uses, keeps its instruction groups and actions.
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -138,7 +138,7 @@ describe("PromptSelect message variant", { timeout: 60_000 }, () => {
       expect(within(menu).queryByRole("menuitem", { name: action })).not.toBeInTheDocument()
     }
     expect(within(menu).getAllByRole("menuitem", { name: /Favorite ask/ })).toHaveLength(1)
-    expect(menu.querySelector(".ant-dropdown-menu-item-active")).toBeNull()
+    expect(menu.querySelector(".ant-dropdown-menu-item-selected")).toBeNull()
   })
 
   it("message variant never changes the instructions", async () => {
@@ -190,7 +190,22 @@ describe("PromptSelect message variant", { timeout: 60_000 }, () => {
     expect(within(menu).getByText("Quick prompts")).toBeInTheDocument()
     expect(within(menu).getByRole("menuitem", { name: "Edit system prompt" })).toBeInTheDocument()
     expect(within(menu).getByRole("menuitem", { name: "Clear current system prompt" })).toBeInTheDocument()
-    expect(menu.querySelector(".ant-dropdown-menu-item-active")).not.toBeNull()
+    expect(menu.querySelector(".ant-dropdown-menu-item-selected")).not.toBeNull()
     expect(screen.getByTestId("chat-prompt-select")).toBeInTheDocument()
+  })
+
+  it("moves past the selected prompt with the arrow keys", async () => {
+    renderPicker()
+    const menu = await openFromEvent()
+    await within(menu).findByText("System prompts")
+    const items = within(menu).getAllByRole("menuitem")
+    // The antd menu skips items without a layout box, which jsdom never gives.
+    for (const item of items) Object.defineProperty(item, "offsetParent", { value: item.parentElement })
+    const selected = items.findIndex(item => item.classList.contains("ant-dropdown-menu-item-selected"))
+    act(() => items[selected].focus())
+    fireEvent.keyDown(items[selected], { key: "ArrowDown", keyCode: 40 })
+    await waitFor(() => expect(items[selected + 1]).toHaveFocus())
+    fireEvent.keyDown(items[selected + 1], { key: "ArrowDown", keyCode: 40 })
+    await waitFor(() => expect(items[selected + 2]).toHaveFocus())
   })
 })

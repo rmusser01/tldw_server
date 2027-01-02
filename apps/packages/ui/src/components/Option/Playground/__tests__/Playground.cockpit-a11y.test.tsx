@@ -154,10 +154,10 @@ describe("Playground cockpit accessibility", () => {
       "false",
     );
     expect(
-      screen.getByRole("complementary", { name: "Chat cockpit context" }),
+      screen.getByRole("complementary", { name: "Chat context panel" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("complementary", { name: "Chat cockpit runtime" }),
+      screen.getByRole("complementary", { name: "Chat runtime panel" }),
     ).toBeInTheDocument();
   });
 
@@ -241,7 +241,7 @@ describe("Playground cockpit accessibility", () => {
     expect(mobileRails).toHaveAttribute("data-mobile-panel", "none");
     expect(onLeftRailVisibleChange).toHaveBeenCalledExactlyOnceWith(true);
     expect(
-      screen.getByRole("complementary", { name: "Chat cockpit context" }),
+      screen.getByRole("complementary", { name: "Chat context panel" }),
     ).toBeInTheDocument();
 
     runtime.focus();
@@ -328,10 +328,10 @@ describe("Playground cockpit accessibility", () => {
     );
 
     expect(
-      screen.getByRole("complementary", { name: "Chat cockpit context" }),
+      screen.getByRole("complementary", { name: "Chat context panel" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("complementary", { name: "Chat cockpit runtime" }),
+      screen.getByRole("complementary", { name: "Chat runtime panel" }),
     ).toBeInTheDocument();
     expect(
       screen.getByTestId("playground-cockpit-mobile-rails"),
@@ -373,7 +373,7 @@ describe("Playground cockpit accessibility", () => {
     );
     expect(summary).toHaveClass("sr-only");
     expect(summary).toHaveTextContent(
-      "Context panel active. Composer draft remains available below.",
+      "Context panel open. Your draft is still available below.",
     );
   });
 
@@ -399,15 +399,14 @@ describe("Playground cockpit accessibility", () => {
       name: "Show context",
     });
     const runtimeToggle = within(
-      screen.getByRole("complementary", { name: "Chat cockpit runtime" }),
+      screen.getByRole("complementary", { name: "Chat runtime panel" }),
     ).getByRole("button", {
       name: "Hide runtime",
     });
 
-    expect(contextToggle).toHaveAttribute(
-      "aria-controls",
-      "playground-cockpit-left-rail",
-    );
+    expect(contextToggle).toHaveAttribute("aria-expanded", "false");
+    expect(document.getElementById("playground-cockpit-left-rail")).toBeNull();
+    expect(contextToggle).not.toHaveAttribute("aria-controls");
     expect(runtimeToggle).toHaveAttribute(
       "aria-controls",
       "playground-cockpit-right-rail",
@@ -437,7 +436,7 @@ describe("Playground cockpit accessibility", () => {
     );
 
     const contextRail = screen.getByRole("complementary", {
-      name: "Chat cockpit context",
+      name: "Chat context panel",
     });
     const contextCollapse = within(contextRail).getByRole("button", {
       name: "Hide context",
@@ -448,10 +447,9 @@ describe("Playground cockpit accessibility", () => {
     const runtimeRestore = screen.getByRole("button", {
       name: "Show runtime",
     });
-    expect(runtimeRestore).toHaveAttribute(
-      "aria-controls",
-      "playground-cockpit-right-rail",
-    );
+    expect(runtimeRestore).toHaveAttribute("aria-expanded", "false");
+    expect(document.getElementById("playground-cockpit-right-rail")).toBeNull();
+    expect(runtimeRestore).not.toHaveAttribute("aria-controls");
     fireEvent.click(runtimeRestore);
     expect(onRightRailVisibleChange).toHaveBeenCalledWith(true);
   });
@@ -479,14 +477,14 @@ describe("Playground cockpit accessibility", () => {
     );
 
     const contextToggle = within(
-      screen.getByRole("complementary", { name: "Chat cockpit context" }),
+      screen.getByRole("complementary", { name: "Chat context panel" }),
     ).getByRole("button", { name: "Hide context" });
     contextToggle.focus();
     await user.keyboard("{Enter}");
     expect(onLeftRailVisibleChange).toHaveBeenCalledWith(false);
 
     const runtimeToggle = within(
-      screen.getByRole("complementary", { name: "Chat cockpit runtime" }),
+      screen.getByRole("complementary", { name: "Chat runtime panel" }),
     ).getByRole("button", { name: "Hide runtime" });
     runtimeToggle.focus();
     await user.keyboard("{Enter}");
@@ -628,7 +626,7 @@ describe("Playground cockpit accessibility", () => {
     );
 
     const composition = screen.getByRole("region", {
-      name: "Next message composition",
+      name: "Request preview",
     });
     expect(
       within(composition).getByText("No assistant attached to next message"),

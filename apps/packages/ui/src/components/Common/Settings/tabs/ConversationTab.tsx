@@ -1,3 +1,4 @@
+import { describeConversationSettingsFailure } from "@/utils/server-error-message"
 import { FileIcon, X } from "lucide-react"
 import { getChatSettingsRecovery, type ChatSettingsTarget } from "@/services/chat-settings"
 import type { ChatSettingsRecord, ChatGenerationOverride } from "@/types/chat-session-settings"
@@ -89,15 +90,6 @@ export const CONVERSATION_TAB_QUERY_KEYS = {
   listCharacters: ["tldw:listCharacters", "conversation-tab"] as const,
   pinnedMessages: (serverChatId: string | null) =>
     ["conversation-tab:pinned-messages", serverChatId] as const
-}
-
-function isErrorWithMessage(error: unknown): error is { message: string } {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "message" in error &&
-    typeof (error as { message?: unknown }).message === "string"
-  )
 }
 
 const sanitizeDepth = (value: unknown): number => {
@@ -700,14 +692,14 @@ export function ConversationTab({
       const fresh = await getChatSettingsRecovery(target)
       if (!mounted.current || !isCurrent() || !settingsIsCurrent?.() || target.validate_lease?.() === false || draftRef.current.revision !== revision) return
       if (!fresh || fresh.operationId !== recovery.operationId || fresh.destination !== recovery.destination || JSON.stringify(fresh.patch) !== JSON.stringify(recovery.patch))
-        throw new Error("The previous settings change changed elsewhere. Refresh recovery before reviewing it.")
+        throw new Error("chat_settings_recovery_changed")
       const next = { settings: structuredClone(fresh.patch), details: {}, revision: revision + 1, recoveryId: fresh.operationId }
       draftRef.current = next
       setDraft(next)
       setSaveError(null)
       reportDraft(next, true)
     } catch (error) {
-      if (mounted.current && isCurrent() && settingsIsCurrent?.()) setSaveError(isErrorWithMessage(error) ? error.message : "The previous settings change could not be read.")
+      if (mounted.current && isCurrent() && settingsIsCurrent?.()) setSaveError(describeConversationSettingsFailure(error, "review", t))
       await refreshRecovery?.(target)
     } finally {
       if (pendingRef.current === attempt) {
@@ -737,12 +729,12 @@ export function ConversationTab({
         const target = mode === "ordinary" ? captureTarget() : undefined
         const expectedVersion = metadataVersionRef.current ?? undefined
         if (hasDetails && (!serverChatId || !target?.requestScope || !Number.isSafeInteger(expectedVersion) || (expectedVersion ?? 0) <= 0))
-          throw new Error("Reload this saved conversation before changing its details.")
+          throw new Error("chat_settings_reload_required")
         if (captured.details.topic_label !== undefined) captured.details.topic_label = captured.details.topic_label?.trim() || null
         if (!captured.recoveryId && captured.settings.authorNote !== undefined) captured.settings.authorNote = captured.settings.authorNote.trim()
         if (!captured.recoveryId && captured.settings.characterMemoryById) {
           // Native history cannot project per-character memory; an omitted key is not a server deletion.
-          if (serverChatId) throw new Error("This server cannot change per-character memory here. Use a local chat for these edits.")
+          if (serverChatId) throw new Error("chat_settings_local_memory")
           captured.settings.characterMemoryById = Object.fromEntries(Object.entries({ ...normalizeCharacterMemoryById(appliedSettings?.characterMemoryById), ...captured.settings.characterMemoryById })
             .filter(([, entry]) => entry.note.trim())
             .map(([id, entry]) => [id, { note: entry.note.trim(), updatedAt: new Date().toISOString() }]))
@@ -768,10 +760,10 @@ export function ConversationTab({
             const fresh = await tldwClient.getChat(target.serverChatId!, { ...options, requiredMetadata: Object.keys(details) })
             if (!proposal.isCurrent()) return
             if (fresh.id !== target.serverChatId || !Number.isSafeInteger(fresh.version) || (fresh.version ?? 0) < proposal.expectedVersion!)
-              throw new Error("The conversation metadata could not be verified. Reload before saving.")
+              throw new Error("chat_settings_reload_required")
             if (fresh.version! > proposal.expectedVersion! && Object.entries(details).every(([key, value]) => fresh[key as keyof typeof fresh] === value)) reconciled = fresh
             else if (fresh.version !== proposal.expectedVersion)
-              throw new Error("This conversation changed elsewhere. Your edits remain staged; cancel and reload before applying them.")
+              throw new Error("chat_settings_recovery_changed")
           }
           proposal.detailsAttempted = true
           const updated = reconciled ?? await tldwClient.updateChat(target.serverChatId!, details, {
@@ -780,7 +772,7 @@ export function ConversationTab({
           if (!proposal.isCurrent()) return
           if (updated.id !== target.serverChatId || !Number.isSafeInteger(updated.version) || updated.version! <= proposal.expectedVersion! ||
             Object.entries(details).some(([key, value]) => !Object.prototype.hasOwnProperty.call(updated, key) || updated[key as keyof typeof updated] !== value))
-            throw new Error("The server did not confirm these conversation changes. Reload before retrying.")
+            throw new Error("chat_settings_details_unconfirmed")
           proposal.detailsAcknowledged = true
           proposal.observedVersion = updated.version!
           const canPublish = () => {
@@ -810,7 +802,7 @@ export function ConversationTab({
           })
           if (!proposal.isCurrent()) return
           if (fresh.id !== target.serverChatId || !Number.isSafeInteger(fresh.version) || (fresh.version ?? 0) <= 0 || fresh.version! < (proposal.observedVersion ?? 0))
-            throw new Error("Settings were applied, but the conversation version could not be verified. Retry to refresh it.")
+            throw new Error("chat_settings_refresh_failed")
           const canPublish = () => {
             const live = useStoreMessageOption.getState()
             return proposal!.isCurrent() && live.serverChatId === target.serverChatId && (live.serverChatVersion ?? 0) <= fresh.version!
@@ -829,10 +821,10 @@ export function ConversationTab({
         reportDraft(next, false)
       } catch (error) {
         if (error && typeof error === "object" && "settingsOperationId" in error && typeof error.settingsOperationId === "string") proposal.settingsOperationId = error.settingsOperationId
-        if (proposal.isCurrent()) setSaveError(isErrorWithMessage(error)
-          ? error.message === "chat_settings_recovery_requires_compatible_path" ? "The server has not confirmed this change. It is retained; this chat cannot resend these settings. Review the saved setup or start a compatible chat."
-          : error.message === "chat_settings_recovery_changed" ? "That previous change was verified or replaced elsewhere. Cancel this proposal and refresh before editing." : error.message
-          : "Conversation changes could not be applied.")
+        if (proposal.isCurrent()) {
+          const stage = proposal.settingsAcknowledged ? "refresh" : "apply"
+          setSaveError(describeConversationSettingsFailure(error, stage, t))
+        }
       } finally {
         if (pendingRef.current === attempt) {
           pendingRef.current = null
@@ -840,7 +832,7 @@ export function ConversationTab({
         }
       }
     } catch (error) {
-      if (canEdit) setSaveError(isErrorWithMessage(error) ? error.message : "Conversation changes could not be applied.")
+      if (canEdit) setSaveError(describeConversationSettingsFailure(error, "apply", t))
     }
   }
   const previewSettingsFingerprint = JSON.stringify(appliedSettings)
@@ -906,8 +898,8 @@ export function ConversationTab({
             </Button>
           </div>
           {selectedSystemPrompt && (
-            <div className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] text-primary">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary" />
+            <div className="inline-flex max-w-full items-center gap-2 rounded-lg border border-primary/30 bg-primary/10 px-2 py-0.5 text-caption text-primary">
+              <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
               <span>
                 {t(
                   "playground:composer.sceneTemplateActive",
@@ -975,7 +967,7 @@ export function ConversationTab({
                   type="button"
                   aria-label={`${t("common:removeFile", "Remove file")}: ${file.filename}`}
                   onClick={() => onRemoveFile(file.id)}
-                  className="rounded p-1 text-danger hover:bg-danger/10 hover:text-danger">
+                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-danger hover:bg-danger/10 hover:text-danger">
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -996,7 +988,16 @@ export function ConversationTab({
         {verifyRecoveryOnly && <p role="status">{t("common:modelSettings.conversation.nativeRecoveryVerification", "This previous change is unavailable in saved server chat. Verify checks server status without resending it.")}</p>}
         {draft.recoveryId && <details><summary>{t("playground:composer.recoveredSettings", "Recovered settings to verify")}</summary><pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(draft.settings, null, 2).slice(0, 4000)}</pre></details>}
       {!canEdit && <p role="status">{t("playground:composer.conversationUnready", "Conversation settings are not ready. Check the selected chat and account before editing.")}</p>}
-      {saveError && <p role="alert">{saveError} {verifyRecoveryOnly ? t("common:modelSettings.conversation.nativeRecoveryRetained", "Your exact previous change is retained. Verify reads its server status; it does not resend this unsupported change.") : t("playground:composer.conversationRetryHelp", "Your proposal is retained. Retry applies only unconfirmed changes; Cancel discards unapplied edits.")}</p>}
+        {saveError && (
+          <p role="alert">
+            {saveError}
+            {hasDraft && !proposalRef.current?.settingsAcknowledged && (
+              verifyRecoveryOnly
+                ? " " + t("common:modelSettings.conversation.nativeRecoveryRetained", "Your exact previous change is retained. Verify reads its server status; it does not resend this unsupported change.")
+                : " " + t("playground:composer.conversationRetryHelp", "Your proposal is retained. Retry applies only unconfirmed changes; Cancel discards unapplied edits.")
+            )}
+          </p>
+        )}
       <div className="flex flex-wrap gap-2">
         <Button className="min-h-[40px]" htmlType="button" type="primary" aria-label={applyLabel} aria-busy={pending} loading={pending} disabled={!canEdit || !hasDraft || pending || Boolean(settingsRecovery && !draft.recoveryId && !proposalRef.current)} onClick={() => void applyChanges()}>
           {applyLabel}
@@ -1012,7 +1013,7 @@ export function ConversationTab({
         label={t("playground:composer.conversationStatus", "Conversation status")}
         help={t(
           "playground:composer.stateHelp",
-          'Default state is "in-progress." Update it as the conversation progresses.'
+          "The default state is “in-progress.” Update it as the chat progresses."
         )}>
         <Select
           aria-label={t("playground:composer.conversationStatus", "Conversation status")}
@@ -1376,7 +1377,7 @@ export function ConversationTab({
             {t("common:modelSettings.conversation.resetNativePrimary", "Reset to primary character")}
           </Button>}
           {isAvailableCharactersError && (
-            <p className="text-[11px] text-danger">
+            <p className="text-body text-danger">
               {t("playground:composer.participants.loadError", {
                 defaultValue:
                   "Failed to load character list. Participant options may be incomplete."
@@ -1563,7 +1564,7 @@ export function ConversationTab({
                 key={entry.id}
                 className="rounded bg-surface px-2 py-1 text-xs text-text"
               >
-                <span className="mr-1 uppercase text-[10px] text-text-subtle">
+                <span className="mr-1 uppercase text-label text-text-subtle">
                   {entry.role}
                 </span>
                 <span>{entry.content.slice(0, 180)}</span>

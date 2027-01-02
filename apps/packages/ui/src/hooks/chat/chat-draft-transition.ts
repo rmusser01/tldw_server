@@ -142,6 +142,6 @@ export const confirmTemporaryChatDiscard = (
     window.confirm(
       i18n.t("common:temporaryChatDiscardConfirmation", {
         defaultValue:
-          "Discard this Temporary conversation?\n\nCancel keeps it on this device so you can copy messages before continuing. OK discards its messages."
+          "Discard this Temporary chat?\n\nCancel keeps it on this device so you can copy messages before continuing. OK discards its messages."
       })
     ));

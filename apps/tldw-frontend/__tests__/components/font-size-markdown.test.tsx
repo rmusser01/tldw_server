@@ -28,6 +28,7 @@ it("scales the prose container and keeps descendants relative to that container"
     <FontSizeProvider>
       <article className="prose">
         <blockquote><p><code>Quoted code</code></p></blockquote>
+        <pre className="text-sm"><code>Fenced code</code></pre>
         <ul><li><ol><li>Nested list</li></ol></li></ul>
         <h1>Heading</h1><h2>Subheading</h2><h3>Section</h3><h4>Detail</h4>
         <figure><figcaption>Caption</figcaption></figure>
@@ -46,6 +47,8 @@ it("scales the prose container and keeps descendants relative to that container"
     return rule?.style.getPropertyValue("font-size")
   }
   expect(fontSize(".prose")).toContain("var(--font-scale)")
+  expect(fontSize("pre")).toContain("var(--font-scale)")
+  expect(fontSize("pre code")).toBeUndefined()
   for (const tag of ["blockquote", "p", "ul", "ol", "h4"]) {
     expect(fontSize(tag), tag).toBe("1em")
   }

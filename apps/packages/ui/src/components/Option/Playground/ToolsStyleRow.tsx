@@ -20,7 +20,7 @@ const StylePresets: React.FC<{ style: ChatStyle; "aria-describedby"?: string }> 
           aria-pressed={style.preset === key}
           disabled={!style.ready}
           onClick={() => style.choose(key)}
-          className={`min-h-8 rounded-md border px-2 text-xs ${
+          className={`min-h-8 rounded-lg border px-2 text-xs ${
             style.preset === key ? "border-primary bg-primary/10 text-text" : "border-border bg-surface text-text-muted hover:bg-surface2"
           } disabled:cursor-not-allowed disabled:opacity-50`}>
           {t(`playground:presets.${key}.label`, PRESET_LABELS[key])}

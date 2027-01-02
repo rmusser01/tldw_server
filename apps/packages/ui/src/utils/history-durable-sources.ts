@@ -45,7 +45,7 @@ const metadataSchema = z.object({
     (start === undefined && end === undefined) || (start !== undefined && end !== undefined && start <= end)))
 const sourceSchema = z.object({
   name: text(1000), type: text(128), mode: z.literal("rag"), url: text(2048, true),
-  pageContent: text(4000).refine(value => Array.from(value).length <= 1000), metadata: metadataSchema
+  pageContent: text(32000).refine(value => Array.from(value).length <= 8000), metadata: metadataSchema
 }).strict()
 const resultSchema = z.object({ version: z.literal(1), sources: z.array(sourceSchema).max(20) }).strict()
 const hex64 = z.string().regex(/^[0-9a-f]{64}$/)
@@ -58,16 +58,17 @@ export const parseHistoryDurableResult = (value: unknown, mode: "plain" | "rag")
   if (!parsed.success) return fail()
   const result = parsed.data
   if ((mode === "plain" && result.sources.length !== 0) || (mode === "rag" && result.sources.length === 0) ||
-      result.sources.reduce((sum, source) => sum + Array.from(source.pageContent).length, 0) > 16000 ||
+      result.sources.reduce((sum, source) => sum + Array.from(source.pageContent).length, 0) > 64000 ||
       new Set(result.sources.map(source => source.pageContent)).size !== result.sources.length ||
-      bytes(JSON.stringify(result)) > 65536) return fail()
+      bytes(JSON.stringify(result)) > 262144) return fail()
   // Key ordering changes no byte count; hashing stays in the canonical body helper.
   return freeze(JSON.parse(JSON.stringify(result)))
 }
 const rawSourceKeys = ["name", "type", "mode", "url", "pageContent", "metadata", "content", "text", "snippet",
   "score", "relevance", "chunk_id", "chunkId", "strategy", "retrieval_strategy", "search_mode",
   "source_type", "rationale", "reason", "why_selected"]
-const rawMetadataKeys = ["source", "title", "chunk_id", "chunkId", "retrieval_strategy", "reranking_strategy",
+/** Every metadata field a saved source can use. */
+export const rawMetadataKeys = ["source", "title", "chunk_id", "chunkId", "retrieval_strategy", "reranking_strategy",
   "search_mode", "source_type", "type", "selection_reason", "rationale", "reason", "why_selected",
   "score", "relevance", "rerank_score", "bm25_norm", "page", "loc", "url", "media_type", "chunk_type",
   "created_at", "last_modified", "transcription_model", "retrieval_mode", "paragraph_kind", "highlighted",

@@ -13,12 +13,12 @@ import { getBrowserRuntime, isExtensionRuntime } from "@/utils/browser-runtime"
 import type { PdfAppearance, PdfZoomMode, ViewMode } from "../../types"
 import { MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL } from "../../types"
 
+// Use packaged workers in every environment so the viewer respects the CSP
+// and works offline. Next.js postinstall copies the matching react-pdf worker.
 function getPdfWorkerSrc(): string {
   const runtime = getBrowserRuntime()
-  if (isExtensionRuntime(runtime)) {
-    return runtime?.getURL
-      ? runtime.getURL("pdf.worker.min.mjs")
-      : `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`
+  if (isExtensionRuntime(runtime) && runtime?.getURL) {
+    return runtime.getURL("pdf.worker.min.mjs")
   }
   // The WebUI installs the matching same-origin worker in public/.
   return "/pdf.worker.min.mjs"

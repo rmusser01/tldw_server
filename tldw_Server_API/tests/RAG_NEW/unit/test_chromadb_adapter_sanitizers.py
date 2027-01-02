@@ -13,7 +13,6 @@ from tldw_Server_API.app.core.RAG.rag_service.vector_stores.chromadb_adapter imp
     ChromaDBAdapter,
 )
 
-
 pytestmark = pytest.mark.unit
 
 _PRIVATE_COLLECTION = "private_collection"
@@ -419,21 +418,22 @@ async def test_search_failure_reraises_and_sanitizes_log(
 
 
 @pytest.mark.asyncio
-async def test_multi_search_collection_failure_returns_empty_and_sanitizes_logs(
+async def test_multi_search_reraises_when_no_collection_could_be_searched_and_sanitizes_logs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     logger_stub = _RecordingLogger()
     monkeypatch.setattr(chromadb_adapter, "logger", logger_stub)
     adapter = _adapter_with_manager(_FailingSearchManager())
 
-    result = await adapter.multi_search([_PRIVATE_COLLECTION], [0.1, 0.2], k=1)
+    with pytest.raises(RuntimeError, match=_PRIVATE_EXCEPTION):
+        await adapter.multi_search([_PRIVATE_COLLECTION], [0.1, 0.2], k=1)
 
-    assert result == []
     _assert_records_are_sanitized(
         logger_stub,
         [
             ("error", "Failed to search ChromaDB collection"),
             ("warning", "Failed to search ChromaDB collection during multi-search"),
+            ("error", "Failed to perform ChromaDB multi-search"),
         ],
     )
 

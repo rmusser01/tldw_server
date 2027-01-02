@@ -1,11 +1,14 @@
 import React from "react"
+import { ChatTranscriptLog, ChatTranscriptTurn } from "../ChatTranscriptLog"
+import { formatChatMessageAuthorName, resolveReplyModel } from "@/utils/chat-model-label"
+import { describeReadAloudError, formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { Button } from "antd"
 import { Mic, Send, Volume2, Square } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useServerDictation } from "@/hooks/useServerDictation"
 import { useSttSettings } from "@/hooks/useSttSettings"
 import { useTTS } from "@/hooks/useTTS"
-import { decodeChatErrorPayload } from "@/utils/chat-error-message"
+import { decodeChatErrorPayload } from "@/utils/chat-error-payload"
 import {
   acceptBuddyTurn,
   acknowledgeBuddyResult,
@@ -120,8 +123,12 @@ export const BuddyInteraction = ({
   )
   const latestConversationLabel = React.useRef(conversationLabel)
   latestConversationLabel.current = conversationLabel
-  const messages =
-    transcript.conversationId === selectedId ? transcript.messages : []
+  const messages = React.useMemo(
+    () => transcript.conversationId === selectedId
+      ? transcript.messages.filter(message => message.role !== "system")
+      : [],
+    [selectedId, transcript]
+  )
   const replySettings =
     transcript.conversationId === selectedId ? transcript.replySettings : null
   const effectiveModel = model.trim() || replySettings?.model || ""
@@ -198,6 +205,7 @@ export const BuddyInteraction = ({
     let active = true
     let pending = false
     let schedule: BuddyPoll | null = null
+    const changedTarget = new Error(label("changedTarget", "Attachment changed. Refresh before replying."))
     const poll = async () => {
       if (pending) return
       pending = true
@@ -205,12 +213,7 @@ export const BuddyInteraction = ({
         const passiveReadOptions = { suppressBackendUnavailableEvent: true }
         const state = await getBuddyAttachment(passiveReadOptions)
         if (!state.attachment || state.version !== attachmentVersion)
-          throw new Error(
-            label(
-              "changedTarget",
-              "Attachment changed. Refresh before replying."
-            )
-          )
+          throw changedTarget
         const [results, activeTurns, updates] = await Promise.all([
           listBuddyTurns({ pages: turnPages }, passiveReadOptions),
           listBuddyTurns({ status: "active" }, passiveReadOptions),
@@ -294,7 +297,9 @@ export const BuddyInteraction = ({
           e instanceof Error ? e.message : "Avatar interaction unavailable"
         schedule?.settle(buddyFailureSignature(message))
         if (active) {
-          setLoadError(message)
+          setLoadError(e === changedTarget ? changedTarget.message : formatServerRequestErrorToast(
+            e, label("loadFailed", "Could not load the avatar chat."), t
+          ))
           setTranscript({ conversationId: "", messages: [] })
           setTurns([])
           setActivity([])
@@ -323,6 +328,7 @@ export const BuddyInteraction = ({
     attachmentVersion,
     conversation,
     label,
+    t,
     onAttentionChange,
     cancelSpeech,
     visible,
@@ -367,7 +373,7 @@ export const BuddyInteraction = ({
       })
     })()
       .catch((e) => {
-        if (generation === speechGeneration.current) setError(e.message)
+        if (generation === speechGeneration.current) setError(describeReadAloudError(e, t))
       })
       .finally(() => {
         activeSpeech.current = null
@@ -383,7 +389,8 @@ export const BuddyInteraction = ({
     attachment,
     attachmentVersion,
     conversations,
-    conversationLabel
+    conversationLabel,
+    t
   ])
   const pause = () => {
     cancelSpeech()
@@ -434,14 +441,10 @@ export const BuddyInteraction = ({
       setRevision((value) => value + 1)
     } catch (e) {
       if (!mounted.current) return
-      setError(
-        e instanceof Error
-          ? e.message
-          : label(
-              "sendFailed",
-              "Reply could not be confirmed. Your draft is retained. Retry uses the same request identity."
-            )
-      )
+      setError(formatServerRequestErrorToast(
+        e, label("sendFailed", "Could not confirm your reply. Your draft is still here."),
+        t, "reviewChatSave", { connectionRecovery: "reviewChatSave" }
+      ))
     } finally {
       pendingSend.current = false
       if (mounted.current) setSending(false)
@@ -482,7 +485,7 @@ export const BuddyInteraction = ({
   return (
     <section
       className="space-y-3 text-sm text-text"
-      aria-label={label("interaction", "Avatar conversation")}
+      aria-label={label("interaction", "Avatar chat")}
     >
       {error ? (
         <p role="alert" className="text-danger">
@@ -516,7 +519,9 @@ export const BuddyInteraction = ({
                 onClick={() =>
                   void stopBuddyTurn(turn.id)
                     .then(() => setRevision((r) => r + 1))
-                    .catch((e) => setError(e.message))
+                    .catch((e) => setError(formatServerRequestErrorToast(
+                      e, label("stopFailed", "Could not confirm that the reply stopped."), t
+                    )))
                 }
               >
                 {label("stop", "Stop")}
@@ -528,7 +533,7 @@ export const BuddyInteraction = ({
       {activity.some((item) => !item.acknowledged) ? (
         <div
           className="space-y-2"
-          aria-label={label("newResults", "New conversation results")}
+          aria-label={label("newResults", "New chat results")}
         >
           {activity
             .filter((item) => !item.acknowledged)
@@ -553,7 +558,9 @@ export const BuddyInteraction = ({
                       result_message_id: item.result.id
                     })
                       .then(() => setRevision((r) => r + 1))
-                      .catch((e) => setError(e.message))
+                      .catch((e) => setError(formatServerRequestErrorToast(
+                        e, label("markReadFailed", "Could not mark the reply as read."), t
+                      )))
                   }
                 >
                   {label("markRead", "Mark read")}
@@ -570,11 +577,8 @@ export const BuddyInteraction = ({
             {conversationLabel(turn.conversation_id, turn.conversation_title)}:{" "}
             {label(
               "turnFailed",
-              "The reply did not complete. Check the conversation before retrying; earlier effects may already be saved."
-            )}{" "}
-            {turn.error_code ? (
-              <span>{turn.error_code.replace(/_/g, " ")}</span>
-            ) : null}
+              "The reply did not complete. Some changes may have been saved. Check the chat before trying again."
+            )}
           </p>
         ))}
       {moreTurns ? (
@@ -584,32 +588,47 @@ export const BuddyInteraction = ({
       ) : null}
       {conversation ? (
         <>
-          <div
-            className="max-h-[35dvh] min-h-24 space-y-3 overflow-y-auto rounded-md border border-border p-3"
-            role="log"
-            aria-label={`${label("transcript", "Conversation history")}: ${conversationLabel(conversation.id, conversation.title)}`}
-          >
-            {messages
-              .filter((m) => m.role !== "system")
-              .map((message) => (
-                <div key={message.id}>
-                  <p className="mb-1 font-semibold">
-                    {message.role === "user"
-                      ? label("you", "You")
-                      : conversation.assistant_name ||
-                        label("assistant", "Assistant")}
-                  </p>
-                  <p className="whitespace-pre-wrap break-words leading-6">
-                    {presentBuddyMessage(message)}
-                  </p>
-                </div>
-              ))}
-            {!messages.length ? (
-              <p className="text-text-muted">
-                {label("emptyTranscript", "No messages loaded yet.")}
-              </p>
-            ) : null}
-          </div>
+          {transcript.conversationId === selectedId && (
+            <ChatTranscriptLog
+              key={selectedId}
+              className="max-h-[35dvh] min-h-24 space-y-3 overflow-y-auto rounded-md border border-border p-3"
+              label={`${label("transcript", "Chat history")}: ${conversationLabel(conversation.id, conversation.title)}`}
+              messages={messages}
+              isStreaming={false}
+              preserveScroll
+            >
+              {messages.map((message, index) => {
+                const user = message.role === "user"
+                const author = user ? label("you", "You") :
+                  conversation.assistant_name || label("assistant", "Assistant")
+                const meta = message.metadata_extra
+                const replyModel = user ? "" : formatChatMessageAuthorName(
+                  resolveReplyModel(meta?.model_id, meta?.generation_info, meta?.model_name, meta?.modelId, meta?.modelName)
+                )
+                const name = replyModel && replyModel !== author ? `${author}, ${replyModel}` : author
+                const speaker = user ? author : t("playground:aria.replyFrom", "Reply from {{speaker}}", { speaker: name })
+                return (
+                  <ChatTranscriptTurn
+                    key={message.id}
+                    message={{ speaker, timestamp: Date.parse(message.created_at) }}
+                    position={index + 1}
+                    total={messages.length}
+                    className="min-w-0 [overflow-wrap:anywhere]"
+                  >
+                    <p aria-hidden="true" className="mb-1 font-semibold">{author}</p>
+                    <p className="whitespace-pre-wrap break-words leading-6">
+                      {presentBuddyMessage(message)}
+                    </p>
+                  </ChatTranscriptTurn>
+                )
+              })}
+              {!messages.length && (
+                <p className="text-text-muted">
+                  {label("emptyTranscript", "No messages loaded yet.")}
+                </p>
+              )}
+            </ChatTranscriptLog>
+          )}
           <form
             onSubmit={(e) => {
               e.preventDefault()
@@ -625,7 +644,7 @@ export const BuddyInteraction = ({
               id="buddy-reply"
               rows={3}
               maxLength={12000}
-              className="block w-full resize-y rounded-md border border-border bg-surface p-3 text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+              className="block w-full resize-y rounded-lg border border-border bg-surface p-3 text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
               value={draft}
               onChange={(e) => {
                 const value = e.target.value
@@ -686,7 +705,7 @@ export const BuddyInteraction = ({
                     ? label("modelRequired", "Model (required)")
                     : label("modelOverride", "Model override (optional)")}
                   <input
-                    className="w-full rounded border border-border bg-surface p-2"
+                    className="w-full rounded-lg border border-border bg-surface p-2"
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
                     placeholder={
@@ -703,7 +722,7 @@ export const BuddyInteraction = ({
                     ? label("providerRequired", "Provider (required)")
                     : label("providerOverride", "Provider override (optional)")}
                   <input
-                    className="w-full rounded border border-border bg-surface p-2"
+                    className="w-full rounded-lg border border-border bg-surface p-2"
                     value={provider}
                     onChange={(e) => setProvider(e.target.value)}
                     placeholder={
@@ -723,7 +742,7 @@ export const BuddyInteraction = ({
         <p>
           {label(
             "selectToReply",
-            "Choose a conversation above to read context or reply."
+            "Choose a chat above to read it or reply."
           )}
         </p>
       )}

@@ -606,6 +606,22 @@ def test_quote_and_explicit_paragraph_kinds_keep_their_parent(structure_store):
     ]
 
 
+def test_repeated_heading_starts_a_new_section_with_its_own_parent():
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime.structure_index_ops import _structure_from_chunks
+
+    paths = [["One"], ["One", "Notes"], ["One", "Notes"], ["Two"], ["Two", "Notes"], ["One"], ["One", "Notes"]]
+    chunks = [
+        {"text": "x", "start_char": n * 10, "end_char": n * 10 + 10, "metadata": {"section_path": path}}
+        for n, path in enumerate(paths)
+    ]
+    sections, paragraphs = _structure_from_chunks(chunks, "text")
+    assert [(s["path"], s["start_char"], s["end_char"], s["parent"] and s["parent"]["start_char"]) for s in sections] == [
+        ("One", 0, 30, None), ("Two", 30, 50, None), ("One", 50, 70, None),
+        ("One / Notes", 10, 30, 0), ("Two / Notes", 40, 50, 30), ("One / Notes", 60, 70, 50),
+    ]
+    assert [p["path"] for p in paragraphs] == [" / ".join(path) for path in paths]
+
+
 def test_literal_slash_heading_is_distinct_from_a_nested_path(structure_store):
     from tldw_Server_API.app.api.v1.endpoints.media import navigation
 

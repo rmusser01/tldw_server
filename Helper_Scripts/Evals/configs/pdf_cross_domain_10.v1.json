@@ -1,0 +1,252 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "risk",
+      "url": "https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.100-1.pdf",
+      "source_sha256": "7576edb531d9848825814ee88e28b1795d3a84b435b4b797d3670eafdc4a89f1",
+      "pdf_pages": 48,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "When considering the negative impact of a potential event, which two factors determine risk in the AI Risk Management Framework? Cite the passage.",
+          "source_pages": [
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "bdb2b0f39cffae71d405c1f9c3064ddbab6fe9065a8776a468ef9d461f0fa27b"
+            }
+          ],
+          "expected_source_facts": [
+            "Magnitude of harm if the event occurs",
+            "Likelihood of occurrence"
+          ],
+          "evidence_anchors": [
+            "negative impact, or magni",
+            "likelihood of occurrence"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the Risk Tolerance section of the AI Risk Management Framework in 110–160 words for a general reader. Explain what risk tolerance means, why it can vary and what the framework leaves open. Cite the passages.",
+          "source_pages": [
+            {
+              "pdf_page": 12,
+              "extracted_page_sha256": "18640ee29d6a0ff0bcd615e090c62d662c15cbde3ef2ccbf8ebdb7b31d9df954"
+            }
+          ],
+          "expected_source_facts": [
+            "Readiness to bear risk to achieve objectives",
+            "Context, priorities or resource differences can change tolerance",
+            "The framework does not prescribe tolerance"
+          ],
+          "evidence_anchors": [
+            "readiness to bear",
+            "organizational priorities",
+            "does not prescribe risk tolerance"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "postal",
+      "url": "https://www.govinfo.gov/content/pkg/COMPS-16858/pdf/COMPS-16858.pdf",
+      "source_sha256": "f56e6ea547a67bff18d4b73df7c207f728881317fca761f253f0abe6eee2179c",
+      "pdf_pages": 28,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Under Section 205 on funding the Postal Regulatory Commission, when does the Commission have to submit its yearly budget, to whom, and what happens if the Governors make no adjustment? Cite the law.",
+          "source_pages": [
+            {
+              "pdf_page": 23,
+              "extracted_page_sha256": "7b9aa29778c4247864428a00df1d78cb13f05575a610f94ad9c609b2982b0b2f"
+            }
+          ],
+          "expected_source_facts": [
+            "By September 1 each fiscal year starting with fiscal 2022",
+            "To the Postal Service for the following fiscal year",
+            "Deemed approved as submitted absent adjustment"
+          ],
+          "evidence_anchors": [
+            "September 1",
+            "submit to the Postal Service",
+            "deemed approved as submitted"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the Postal Service performance information website requirements in 110–160 words for a general reader. Explain how people can search, view and download information, including any limit on bulk access. Cite the law.",
+          "source_pages": [
+            {
+              "pdf_page": 21,
+              "extracted_page_sha256": "33854ddadf77d0cdad14c8b640565514dc7bd925a7fab2aaeed96b6a1b93bcbf"
+            }
+          ],
+          "expected_source_facts": [
+            "Search by street address, ZIP Code or post office box",
+            "Interactive dashboard with searchable, sortable and filterable information",
+            "To the extent practicable, bulk downloads of information and search results"
+          ],
+          "evidence_anchors": [
+            "street address, ZIP Code",
+            "interactive dashboard",
+            "to the extent practicable",
+            "download in bulk"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "space",
+      "url": "https://ares.jsc.nasa.gov/missions/artemis/MoonToMarsObjectives.pdf",
+      "source_sha256": "1b13961855b4169107c76a36fbddd7ede48614075e6059d31d4c04d5a1f46839",
+      "pdf_pages": 13,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In the Background, how does NASA distinguish an objectives-based approach from a capabilities-based approach to human deep space exploration? Give one example of a choice that comes later. Cite the text.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "4022a535346eb44061925803b4c4b773fb913ea959b6dad1865de73078bf370d"
+            }
+          ],
+          "expected_source_facts": [
+            "What and why before how",
+            "A launch vehicle, technology or acquisition approach is an example of how"
+          ],
+          "evidence_anchors": [
+            "objectives-based approach focuses",
+            "specific launch vehicle"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the recurring tenets in Moon to Mars Objectives in 110–160 words for a general reader. Cover crew return and crew time, partnership goals, and the qualification on maintainability and reuse. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 5,
+              "extracted_page_sha256": "5d2b3d6e86a25cf8a352e7d869cc8068767c7c01995baf21f22cf5c0f4a61ef9"
+            }
+          ],
+          "expected_source_facts": [
+            "Safe return to Earth and mitigation of health impacts",
+            "Maximize science and engineering time within planned mission durations",
+            "International partners and US industry pursue common goals",
+            "When practical, design for maintainability, reuse or recycling for sustainable operations and Earth independence"
+          ],
+          "evidence_anchors": [
+            "return crews safely",
+            "within planned mission durations",
+            "U.S. industry",
+            "when practical"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "households",
+      "url": "https://www.federalreserve.gov/publications/files/2023-report-economic-well-being-us-households-202405.pdf",
+      "source_sha256": "bb2f214641ac2907027d8203db412178e1a710d1005695c3ba4522d04c49421a",
+      "pdf_pages": 82,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In the 2023 household report, what share of adults had set aside an emergency fund for three months of expenses, and what share could not cover three months by any means? Cite the text.",
+          "source_pages": [
+            {
+              "pdf_page": 37,
+              "extracted_page_sha256": "607c976169f47c0bf2477096042203422a9fd7357138b71dffabd38c656c62e6"
+            },
+            {
+              "pdf_page": 38,
+              "extracted_page_sha256": "99caac3bf00be1ed017961888acba30c4b3d7d761e89094ed41a5357dc108d34"
+            }
+          ],
+          "expected_source_facts": [
+            "54 percent had set aside the funds",
+            "31 percent could not cover three months by any means"
+          ],
+          "evidence_anchors": [
+            "54 percent of adults",
+            "Thirty-one percent of adults indicated"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the discussion of emergency expenses in 110–160 words for a general reader. Compare how adults would pay an unexpected $400 expense with what they could cover using only savings. Explain why the distinction matters, using the 2023 figures and citations.",
+          "source_pages": [
+            {
+              "pdf_page": 36,
+              "extracted_page_sha256": "2b472e059994e34a242d830fe4690e6d3e307a3cf08174ae7c697f32b9f5bf84"
+            },
+            {
+              "pdf_page": 37,
+              "extracted_page_sha256": "607c976169f47c0bf2477096042203422a9fd7357138b71dffabd38c656c62e6"
+            }
+          ],
+          "expected_source_facts": [
+            "63 percent would pay $400 with cash or its equivalent",
+            "68 percent could pay at least $500 using savings alone",
+            "Some could use cash but might choose other methods"
+          ],
+          "evidence_anchors": [
+            "63 percent of adults",
+            "Sixty-eight percent of adults",
+            "other methods"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "solar",
+      "url": "https://www.energy.gov/sites/default/files/2021-09/Solar%20Futures%20Study.pdf",
+      "source_sha256": "09958551dec1ad3a5a5ea7d9152ee4c1281a04eff7067ec0947a0e09dbd10ab9",
+      "pdf_pages": 310,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In the Solar Futures Study executive summary, how much does electricity demand grow in the Decarb+E scenario in each of the two periods from 2020 through 2050, and why? Cite the study.",
+          "source_pages": [
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "c7edc02337a01900309c6148aaceb8e7b2f6d10bbadf77828cd157add9bca41b"
+            }
+          ],
+          "expected_source_facts": [
+            "About 30 percent between 2020 and 2035",
+            "A further 34 percent between 2035 and 2050",
+            "Electrification of buildings, vehicles and industry"
+          ],
+          "evidence_anchors": [
+            "about 30% from 2020 to 2035",
+            "additional 34%",
+            "industrial processes"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the three core scenarios in the Solar Futures Study executive summary in 110–160 words for a general reader. Contrast their policy and electricity demand assumptions. Give the grid emissions targets and baseline, distinguishing scenarios from actual outcomes. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "f97da4c522ebe404eaf6b5eabb1eeb33ed1c9ad8bcd1fbbc51145560bea58117"
+            }
+          ],
+          "expected_source_facts": [
+            "Reference includes existing policies without comprehensive grid decarbonization",
+            "Decarb assumes 95 percent less grid CO2 by 2035 and 100 percent by 2050 relative to 2005 with standard demand projections",
+            "Decarb+E includes large-scale electrification of end uses"
+          ],
+          "evidence_anchors": [
+            "existing state and federal",
+            "95% reduction",
+            "100% reduction by 2050",
+            "standard future projections",
+            "large-scale electrification of end uses"
+          ]
+        }
+      ]
+    }
+  ]
+}

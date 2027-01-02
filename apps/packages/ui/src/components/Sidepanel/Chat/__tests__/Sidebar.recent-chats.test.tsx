@@ -15,6 +15,7 @@ import type { ServerChatHistoryItem } from "@/hooks/useServerChatHistory"
 import type { SidepanelChatTab } from "@/store/sidepanel-chat-tabs"
 
 const io = vi.hoisted(() => ({
+  density: false,
   listeners: new Set<(profileChanged: boolean) => void>(),
   serverHistory: vi.fn(),
   recentLocal: vi.fn(),
@@ -87,7 +88,9 @@ vi.mock("@/hooks/useBulkChatOperations", () => ({
     applyBulkDelete: vi.fn()
   })
 }))
-vi.mock("@plasmohq/storage/hook", () => ({ useStorage: () => [288, vi.fn()] }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (key: string, fallback: unknown) => [key === 'ff_workspaceListDensity' ? io.density : fallback, vi.fn()]
+}))
 vi.mock("../ModeToggle", () => ({ ModeToggle: () => null }))
 vi.mock("../ConversationContextMenu", () => ({
   ConversationContextMenu: ({ children }: { children?: React.ReactNode }) => <>{children}</>
@@ -172,6 +175,7 @@ const recentTitles = () =>
     .map((button) => button.textContent)
 
 beforeEach(() => {
+  io.density = false
   io.listeners.clear();
   io.readProfile.mockReset().mockResolvedValue({ history_profile_id: 'profile-alice' });
   io.serverHistory
@@ -198,6 +202,34 @@ beforeEach(() => {
 });
 
 describe('side-panel recent chats (XS-06)', () => {
+  it('keeps spacing unchanged and the density trial hidden by default', () => {
+    renderSidebar({ tabs: [openTab('one', {})], activeTabId: 'one' })
+    expect(screen.queryByRole('button', { name: 'Compact rows' })).toBeNull()
+    expect(screen.getByTitle('Tab one').parentElement).toHaveClass('py-1')
+  })
+
+  it('compacts open tabs and recent chats without replacing the current button or changing row actions', async () => {
+    io.density = true
+    const { onOpenLocalHistory } = renderSidebar({ tabs: [openTab('one', {})], activeTabId: 'one' })
+    const toggle = screen.getByRole('button', { name: 'Compact rows' })
+    const current = screen.getByTitle('Tab one')
+    const local = await screen.findByTitle('Local middle')
+    const server = screen.getByTitle('Server newest')
+    toggle.focus()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveFocus()
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(current).toHaveAttribute('aria-current', 'true')
+    for (const button of [current, local, server]) {
+      expect(button).toBeInTheDocument()
+      expect(button.parentElement).toHaveClass('py-0')
+    }
+    fireEvent.click(toggle)
+    expect(current.parentElement).toHaveClass('py-1')
+    fireEvent.click(local)
+    expect(onOpenLocalHistory).toHaveBeenCalledWith('l-mid')
+  })
+
   it('lists recent server and local chats, newest first, without a search', async () => {
     renderSidebar();
 
@@ -329,6 +361,7 @@ it('keeps an owned server mirror origin when its conversation is outside the ove
   const mirror = await screen.findByRole('button', {
     name: /^Missing from overview\s*Server copy$/,
   });
+  expect(within(mirror).getByText('Server copy').parentElement).toHaveClass('text-caption', 'flex-wrap');
   fireEvent.click(mirror);
   expect(onOpenLocalHistory).toHaveBeenCalledWith('mirror');
   expect(onOpenServerChat).not.toHaveBeenCalled();

@@ -1,4 +1,5 @@
 import React from "react"
+import { describeSavedChatFileError } from "./saved-chat-file-feedback"
 import { useTranslation } from "react-i18next"
 import { Download } from "lucide-react"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
@@ -23,7 +24,7 @@ export function SavedChatFiles({
   supplied?: SavedChatFileSet
   scope?: ChatScope
 }) {
-  const { t } = useTranslation("playground")
+  const { t } = useTranslation(["playground", "common"])
   const owner = useHistorySelectionContext()?.getCurrent().owner
   const scoped =
     owner?.kind === "native" &&
@@ -55,14 +56,14 @@ export function SavedChatFiles({
       )
       downloadBlob(blob, name)
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Download failed.")
+      setError(describeSavedChatFileError(e, "download", t))
     } finally {
       setPending(null)
     }
   }
   return (
     <div
-      className="flex flex-wrap items-center gap-2"
+      className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
       aria-label={t("chat.savedOriginals", "Saved originals")}
     >
       {files.map((file) => {
@@ -76,7 +77,7 @@ export function SavedChatFiles({
           <button
             key={file.position}
             type="button"
-            className="inline-flex items-center gap-1.5 rounded border border-border bg-surface px-2 py-1 text-sm text-text"
+            className="inline-flex min-h-8 min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-border bg-surface px-2 py-1 text-start text-control text-text"
             aria-label={t("chat.downloadOriginal", {
               defaultValue: "Download {{name}}",
               name
@@ -85,13 +86,13 @@ export function SavedChatFiles({
             disabled={pending !== null}
             onClick={() => void download(file, name)}
           >
-            <Download className="h-4 w-4" aria-hidden="true" />
-            {name}
+            <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
           </button>
         )
       })}
       {error && (
-        <span role="alert" className="text-sm text-danger">
+        <span role="alert" className="text-control text-danger [overflow-wrap:anywhere]">
           {error}
         </span>
       )}

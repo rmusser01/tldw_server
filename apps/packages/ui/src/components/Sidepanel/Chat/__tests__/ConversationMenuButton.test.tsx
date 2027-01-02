@@ -8,18 +8,24 @@ describe("ConversationMenuButton", () => {
   it("focuses and selects the first available conversation action by keyboard", async () => {
     const user = userEvent.setup()
     const onRename = vi.fn()
-    render(
-      <ConversationMenuContext.Provider
-        value={{
-          label: "Chat actions: Field notes",
-          items: [
-            { key: "export", label: "Export chat", disabled: true },
-            { key: "rename", label: "Rename chat", onClick: onRename }
-          ]
-        }}>
-        <ConversationMenuButton />
-      </ConversationMenuContext.Provider>
-    )
+    function TestMenu() {
+      const [open, onOpenChange] = React.useState(false)
+      return (
+        <ConversationMenuContext.Provider
+          value={{
+            open,
+            onOpenChange,
+            label: "Chat actions: Field notes",
+            items: [
+              { key: "export", label: "Export chat", disabled: true },
+              { key: "rename", label: "Rename chat", onClick: onRename }
+            ]
+          }}>
+          <ConversationMenuButton />
+        </ConversationMenuContext.Provider>
+      )
+    }
+    render(<TestMenu />)
 
     const trigger = screen.getByRole("button", { name: "Chat actions: Field notes" })
     trigger.focus()

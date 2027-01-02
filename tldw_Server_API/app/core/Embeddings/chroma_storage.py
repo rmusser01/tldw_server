@@ -252,6 +252,11 @@ class GuardedCollection:
         self._embedding_function = collection._embedding_function
         self._data_loader = collection._data_loader
 
+    @property
+    def session(self) -> StorageSession:
+        """Hold this to run several calls against one opening of the store."""
+        return self._guard.session
+
     def __getattr__(self, name):
         if name.startswith("_"):
             raise AttributeError(name)

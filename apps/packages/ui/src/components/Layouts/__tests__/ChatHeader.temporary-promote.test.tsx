@@ -1,27 +1,25 @@
 // @vitest-environment jsdom
 import React from "react"
+import { createInstance } from "i18next"
 import { MemoryRouter } from "react-router-dom"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ChatHeader } from "../ChatHeader"
 
+const i18n = createInstance()
+void i18n.init({ lng: "en", resources: { en: { translation: {} } } })
+
 const createProps = (
   overrides: Partial<React.ComponentProps<typeof ChatHeader>> = {}
 ): React.ComponentProps<typeof ChatHeader> => ({
-  t: (_key: string, defaultValueOrOptions?: unknown) =>
-    typeof defaultValueOrOptions === "string"
-      ? defaultValueOrOptions
-      : typeof defaultValueOrOptions === "object" &&
-          defaultValueOrOptions !== null &&
-          "defaultValue" in defaultValueOrOptions
-        ? String((defaultValueOrOptions as { defaultValue?: unknown }).defaultValue || _key)
-        : _key,
+  t: i18n.t,
   temporaryChat: false,
   historyId: null,
   chatTitle: "",
   isEditingTitle: false,
   onTitleChange: vi.fn(),
   onTitleEditStart: vi.fn(),
+  onTitleCancel: vi.fn(),
   onTitleCommit: vi.fn(),
   onToggleSidebar: vi.fn(),
   sidebarCollapsed: false,
@@ -61,6 +59,7 @@ describe("Horizon 1.3: ChatHeader Temporary -> Durable promotion CTA", () => {
     )
 
     const saveBtn = screen.getByTestId("chat-header-save-temporary-chat")
+    expect(saveBtn).toHaveClass("text-control", "min-h-7", "rounded-lg")
     expect(saveBtn).toBeInTheDocument()
     fireEvent.click(saveBtn)
     expect(onSaveTemporaryChat).toHaveBeenCalledTimes(1)

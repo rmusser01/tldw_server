@@ -168,6 +168,7 @@ async def run_rewrite_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                             min_score=state.retrieval_min_score,
                             use_fts=(state.retrieval_search_mode in ["fts", "hybrid"]),
                             use_vector=(state.retrieval_search_mode in ["vector", "hybrid"]),
+                            hybrid_alpha=state.hybrid_alpha,
                             include_metadata=True,
                             fts_level=state.fts_level,
                             enable_text_late_chunking=rcfg.processing.enable_text_late_chunking,

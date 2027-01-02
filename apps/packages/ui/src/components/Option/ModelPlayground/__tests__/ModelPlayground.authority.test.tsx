@@ -206,7 +206,7 @@ describe("Model Playground conversation authority", () => {
     const preparePath = vi.spyOn(fixture.controller!, "prepareExpansionPath").mockResolvedValue(prepared);
     fireEvent.click(screen.getByRole("button", { name: "Simple Chat" }));
     await waitFor(() => expect(preparePath).toHaveBeenCalledOnce());
-    expect(screen.getByLabelText("Prepared route").textContent).toBe(expected);
+    await waitFor(() => expect(screen.getByLabelText("Prepared route").textContent).toBe(expected));
   });
 
   it("keeps a retired handoff from navigating after preparation", async () => {

@@ -7,10 +7,12 @@
  * Key concepts:
  * - Nodes represent messages in conversations
  * - Edges represent parent-child relationships
- * - Messages with identical content at the same depth merge into single nodes
+ * - Corresponding turns shared across conversation branches merge into single nodes
  * - Swipes (multiple AI responses to same parent) shown as expandable node groups
  */
 
+import { isReasoningStarted, removeReasoning } from '@/libs/reasoning'
+import { resolveStoredReplyModel } from '@/utils/chat-model-label'
 import { Message, HistoryInfo } from '@/db/dexie/types'
 import { db } from '@/db/dexie/schema'
 
@@ -31,6 +33,7 @@ export type TimelineNode = {
   message_ids: string[]       // Original message IDs (can be multiple if merged)
   is_current: boolean         // Is this the currently viewed message
   sender_name?: string
+  model?: string
   has_swipes: boolean         // Does this node have alternative responses
   swipe_count: number         // Number of swipes/alternatives
   is_swipe: boolean           // Is this node itself a swipe (not primary path)
@@ -155,8 +158,10 @@ export class TimelineGraphBuilder {
     // Track message ID -> node ID mapping (for deduplication)
     const messageToNodeMap = new Map<string, string>()
 
-    // Track content+depth -> node ID (for merging identical messages)
-    const contentDepthToNodeMap = new Map<string, string>()
+    const sharedTurns = new Map<string, {
+      nodes: TimelineNode[]
+      occurrences: Map<string, number>
+    }>()
 
     // Pre-build a map for O(1) parent lookups when computing depth
     const messageById = new Map<string, Message>()
@@ -191,20 +196,25 @@ export class TimelineGraphBuilder {
       // Compute depth (distance from root)
       const depth = this.computeDepth(message, messageById) + 1
 
-      // Check if we should merge with existing node (same content at same depth)
-      const contentKey = `${message.content.trim()}:${depth}`
-      const existingNodeId = contentDepthToNodeMap.get(contentKey)
-
-      if (existingNodeId) {
-        // Merge: add this message to existing node
-        const existingNode = nodeById.get(existingNodeId)
-        if (existingNode) {
-          existingNode.message_ids.push(message.id)
-          if (!existingNode.history_ids.includes(message.history_id)) {
-            existingNode.history_ids.push(message.history_id)
-          }
-          messageToNodeMap.set(message.id, existingNodeId)
-        }
+      const model = message.role === 'assistant'
+        ? resolveStoredReplyModel(message)
+        : message.modelName || message.modelId
+      // Match the nth copy in each branch. Two turns from one history need
+      // separate keyboard stops and action targets even if their text matches.
+      const key = JSON.stringify([depth, message.role, message.name, model, message.content.trim()])
+      let group = sharedTurns.get(key)
+      if (!group) {
+        group = { nodes: [], occurrences: new Map() }
+        sharedTurns.set(key, group)
+      }
+      const occurrence = group.occurrences.get(message.history_id) ?? 0
+      group.occurrences.set(message.history_id, occurrence + 1)
+      const existingNode = group.nodes[occurrence]
+      if (existingNode) {
+        existingNode.message_ids.push(message.id)
+        existingNode.history_ids.push(message.history_id)
+        existingNode.is_current ||= message.history_id === currentHistoryId
+        messageToNodeMap.set(message.id, existingNode.id)
         continue
       }
 
@@ -217,13 +227,16 @@ export class TimelineGraphBuilder {
         id: nodeId,
         type: isSwipe ? 'swipe' : 'message',
         depth,
-        content: message.content,
+        content: message.role === 'assistant' && isReasoningStarted(message.content)
+          ? removeReasoning(message.content)
+          : message.content,
         role: message.role as 'user' | 'assistant' | 'system',
         timestamp: message.createdAt,
         history_ids: [message.history_id],
         message_ids: [message.id],
         is_current: message.history_id === currentHistoryId,
         sender_name: message.name,
+        model,
         has_swipes: this.hasSwipes(message.id, swipeGroups),
         swipe_count: this.getSwipeCount(message.id, swipeGroups),
         is_swipe: isSwipe,
@@ -233,7 +246,7 @@ export class TimelineGraphBuilder {
       nodes.push(node)
       nodeById.set(nodeId, node)
       messageToNodeMap.set(message.id, nodeId)
-      contentDepthToNodeMap.set(contentKey, nodeId)
+      group.nodes.push(node)
     }
 
     // Track edge ID -> edge for O(1) lookups

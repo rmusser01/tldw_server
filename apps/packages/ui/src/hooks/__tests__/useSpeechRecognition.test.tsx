@@ -113,7 +113,7 @@ describe("useSpeechRecognition", () => {
     })
 
     expect(result.current.isListening).toBe(false)
-    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(false)
     expect(onError).toHaveBeenCalledTimes(1)
     const stopFailureEvent = onError.mock.calls[0]?.[0] as any
     expect(stopFailureEvent?.error).toBe("stop-failed")
@@ -138,8 +138,99 @@ describe("useSpeechRecognition", () => {
 
     expect(result.current.isListening).toBe(false)
     expect(onError).toHaveBeenCalledTimes(1)
-    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(false)
     expect((recognitionInstance as any)?.onend).toBeNull()
+  })
+
+  it.each([true, false])("ends a failed session without restarting or submitting (autoStop %s)", (autoStop) => {
+    installSpeechRecognition()
+    const onEnd = vi.fn()
+    const onError = vi.fn()
+    const { result } = renderHook(() => useSpeechRecognition({ onEnd, onError, autoStop }))
+    act(() => result.current.start())
+    act(() => {
+      recognitionInstance?.onresult?.(makeResultEvent("partial"))
+      recognitionInstance?.onerror?.(Object.assign(new Event("error"), { error: "network" }))
+      recognitionInstance?.onend?.()
+      vi.runOnlyPendingTimers()
+    })
+    expect(result.current.isListening).toBe(false)
+    expect(recognitionInstance?.start).toHaveBeenCalledTimes(1)
+    expect(recognitionInstance?.onresult).toBeNull()
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(false)
+
+    act(() => result.current.start({ autoStop: true }))
+    act(() => recognitionInstance?.onend?.())
+    expect(onEnd).toHaveBeenLastCalledWith(false)
+    act(() => result.current.start({ autoStop: true }))
+    act(() => {
+      recognitionInstance?.onresult?.(makeResultEvent("hello"))
+      recognitionInstance?.onend?.()
+    })
+    expect(onEnd).toHaveBeenLastCalledWith(true)
+  })
+
+  const pause = () => {
+    recognitionInstance?.onerror?.(Object.assign(new Event("error"), { error: "no-speech" }))
+    recognitionInstance?.onend?.()
+  }
+
+  it("keeps listening through a pause in speech while auto-stop is off, without looping", () => {
+    installSpeechRecognition()
+    const onEnd = vi.fn()
+    const onError = vi.fn()
+    const { result } = renderHook(() => useSpeechRecognition({ onEnd, onError }))
+    act(() => result.current.start())
+    act(() => {
+      vi.advanceTimersByTime(5000)
+      pause()
+    })
+    expect(recognitionInstance?.start).toHaveBeenCalledTimes(2)
+    expect(result.current.isListening).toBe(true)
+    expect(onError).not.toHaveBeenCalled()
+    expect(onEnd).not.toHaveBeenCalled()
+
+    act(() => recognitionInstance?.onresult?.(makeResultEvent("next words")))
+    expect(result.current.transcript).toBe("next words")
+
+    // A browser that reports silence at once would otherwise restart without end.
+    act(pause)
+    expect(recognitionInstance?.start).toHaveBeenCalledTimes(2)
+    expect(result.current.isListening).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(false)
+  })
+
+  it("keeps the words from before a pause in the transcript until dictation starts again", () => {
+    installSpeechRecognition()
+    const { result } = renderHook(() => useSpeechRecognition())
+    act(() => result.current.start())
+    act(() => recognitionInstance?.onresult?.(makeResultEvent("first phrase")))
+    act(() => { vi.advanceTimersByTime(5000); pause() })
+    act(() => recognitionInstance?.onresult?.(makeResultEvent("second")))
+    expect(result.current.transcript).toBe("first phrase second")
+    act(() => recognitionInstance?.onresult?.(makeResultEvent("second phrase")))
+    expect(result.current.transcript).toBe("first phrase second phrase")
+    act(() => result.current.stop())
+    act(() => result.current.start())
+    act(() => recognitionInstance?.onresult?.(makeResultEvent("new")))
+    expect(result.current.transcript).toBe("new")
+  })
+
+  it("ends a session that hears nothing when auto-stop is on, without submitting", () => {
+    installSpeechRecognition()
+    const onEnd = vi.fn()
+    const onError = vi.fn()
+    const { result } = renderHook(() => useSpeechRecognition({ onEnd, onError, autoStop: true }))
+    act(() => result.current.start())
+    act(() => {
+      vi.advanceTimersByTime(5000)
+      pause()
+    })
+    expect(result.current.isListening).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(false)
   })
 
   it("cleans up recognition listeners and stops capture on unmount", () => {
@@ -191,6 +282,6 @@ describe("useSpeechRecognition", () => {
     act(() => {
       vi.advanceTimersByTime(1)
     })
-    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(true)
   })
 })

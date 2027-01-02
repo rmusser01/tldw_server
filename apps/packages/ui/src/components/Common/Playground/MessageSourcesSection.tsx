@@ -78,7 +78,7 @@ export const MessageSourcesSection = React.memo(function MessageSourcesSection(
                   <button
                     type="button"
                     onClick={() => onAskWithSources(sources)}
-                    className="rounded border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-subtle hover:bg-surface2 hover:text-text"
+                    className="rounded-lg border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     {t(
                       "playground:sources.askWithSources",
@@ -88,7 +88,7 @@ export const MessageSourcesSection = React.memo(function MessageSourcesSection(
                   <button
                     type="button"
                     onClick={onOpenKnowledgePanel}
-                    className="rounded border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-subtle hover:bg-surface2 hover:text-text"
+                    className="rounded-lg border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     {t(
                       "playground:sources.openKnowledgePanel",

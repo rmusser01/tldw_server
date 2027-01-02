@@ -508,7 +508,7 @@ export function QuickIngestButton({ className }: QuickIngestButtonProps) {
             ) as string
           }
           className={classNames(
-            "relative inline-flex min-w-[180px] items-center justify-center gap-2 rounded-full border border-transparent px-4 py-2 text-sm font-medium transition hover:border-border hover:bg-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
+            "relative inline-flex min-w-[180px] items-center justify-center gap-2 rounded-lg border border-transparent px-4 py-2 text-sm font-medium transition hover:border-border hover:bg-surface focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
             "text-text-muted"
           )}
           data-has-queued-ingest={hasQueuedQuickIngest ? "true" : "false"}
@@ -517,7 +517,7 @@ export function QuickIngestButton({ className }: QuickIngestButtonProps) {
           <UploadCloud className="h-3 w-3" aria-hidden="true" />
           <span>{t("option:header.quickIngest", "Quick Ingest")}</span>
           {hasQueuedQuickIngest && (
-            <span className="absolute -top-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold text-primary-foreground">
+            <span className="absolute -top-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-caption font-semibold text-primary-foreground">
               {visibleBadgeCount > 9 ? "9+" : visibleBadgeCount}
             </span>
           )}
@@ -533,7 +533,7 @@ export function QuickIngestButton({ className }: QuickIngestButtonProps) {
                 focusTrigger: false,
               })
             }
-            className="inline-flex items-center rounded-full border border-transparent px-2 py-1 text-xs text-primary hover:text-primaryStrong"
+            className="inline-flex items-center rounded-lg border border-transparent px-2 py-1 text-xs text-primary hover:text-primaryStrong"
             title={t(
               "quickIngest:processQueuedItemsShort",
               "Process queued items"

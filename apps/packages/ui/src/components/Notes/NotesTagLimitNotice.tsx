@@ -40,7 +40,7 @@ const NotesTagLimitNotice: React.FC<{ limit: NotesFilterTokenLimit }> = ({ limit
   return (
     <p
       role="status"
-      className="mb-0 mt-1 text-[11px] text-text-muted empty:mt-0"
+      className="mb-0 mt-1 break-words text-caption text-text-muted empty:mt-0"
       data-testid="notes-tag-limit-notice"
     >
       {text}

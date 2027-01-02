@@ -7,6 +7,7 @@ import { requestScopeFields } from '@/services/tldw/domains/service-prompts'
 import { createServicePromptScopeChangedError } from '@/services/tldw/service-prompt-scope-error'
 import { connectionAuthoritiesMatch, deriveConnectionAuthorityId, deriveSingleUserApiKeyCredentialScope } from '@/services/chat-surface-scope'
 import { createNotesGraphAuthorityScope } from './useNotesGraphAuthorityScope'
+import { handleSuggestionKey, isComposerComposing, useSuggestionSelection } from '@/hooks/useComposerCombobox'
 import { useDebounce } from '@/hooks/useDebounce'
 import type { NoteListItem } from '@/components/Notes/notes-manager-types'
 import type { ActiveWikilinkQuery, WikilinkCandidate, WikilinkResolutions } from '@/components/Notes/wikilinks'
@@ -14,7 +15,9 @@ import {
   buildWikilinkIndex,
   collectWikilinkTargets,
   getActiveWikilinkQuery,
+  getWikilinkSuggestions,
   insertWikilinkAtCursor,
+  lookupWikilinkTitles,
   parseWikilinkResolutions,
   renderContentWithResolvedWikilinks,
 } from '@/components/Notes/wikilinks'
@@ -26,7 +29,6 @@ import {
   LARGE_NOTE_PREVIEW_DELAY_MS,
 } from '../notes-manager-utils'
 
-const WIKILINK_SUGGESTION_LIMIT = 8
 const WIKILINK_SERVER_SUGGESTION_LIMIT = 20
 const WIKILINK_SUGGEST_DEBOUNCE_MS = 200
 const WIKILINK_RESOLVE_DEBOUNCE_MS = 250
@@ -109,7 +111,6 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
     noteRelations,
   } = deps
 
-  const [wikilinkSelectionIndex, setWikilinkSelectionIndex] = React.useState(0)
   const [dismissedWikilinkKey, setDismissedWikilinkKey] = React.useState<string | null>(null)
   // The Rich editor's [[query, so its suggestions search the whole library too (R2-LNK-01).
   const [richWikilinkQueryText, setRichWikilinkQueryText] = React.useState('')
@@ -247,69 +248,47 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
     queryFn: async ({ signal }) => {
       const user = await tldwAuth.getCurrentUser()
       assertOwnerCurrent(user, signal)
-      const params = new URLSearchParams({
-        query: debouncedWikilinkQueryText,
-        title_only: 'true',
-        limit: String(WIKILINK_SERVER_SUGGESTION_LIMIT)
-      })
-      const response = await bgRequest<unknown>({
-        path: `/api/v1/notes/search/?${params.toString()}`,
-        method: 'GET',
-        abortSignal: signal,
-        ...requestScopeFields({
-          config: {
-            serverUrl: capturedConfig!.serverUrl,
-            authMode: capturedConfig!.authMode,
-            authSource: capturedConfig!.authSource,
-            orgId: capturedConfig!.orgId,
-            expectedSingleUserApiKeyScope: capturedConfig!.authMode === 'single-user'
-              ? deriveSingleUserApiKeyCredentialScope('single-user', capturedConfig!.apiKey)
-              : undefined
-          },
-          userId: user.id
+      const matches = await lookupWikilinkTitles(debouncedWikilinkQueryText, async query => {
+        const params = new URLSearchParams({
+          query,
+          title_only: 'true',
+          limit: String(WIKILINK_SERVER_SUGGESTION_LIMIT)
         })
+        const response = await bgRequest<unknown>({
+          path: `/api/v1/notes/search/?${params.toString()}`,
+          method: 'GET',
+          abortSignal: signal,
+          ...requestScopeFields({
+            config: {
+              serverUrl: capturedConfig!.serverUrl,
+              authMode: capturedConfig!.authMode,
+              authSource: capturedConfig!.authSource,
+              orgId: capturedConfig!.orgId,
+              expectedSingleUserApiKeyScope: capturedConfig!.authMode === 'single-user'
+                ? deriveSingleUserApiKeyCredentialScope('single-user', capturedConfig!.apiKey)
+                : undefined
+            },
+            userId: user.id
+          })
+        })
+        return toWikilinkCandidates(response)
       })
       assertOwnerCurrent(await tldwAuth.getCurrentUser(), signal)
-      return toWikilinkCandidates(response)
+      return matches
     }
   })
 
   const wikilinkSuggestions = React.useMemo(() => {
     if (!activeWikilinkQuery) return [] as WikilinkCandidate[]
-    const queryLower = activeWikilinkQuery.query.trim().toLowerCase()
-    const selectedNormalized = normalizeGraphNoteId(selectedId)
-    const seenIds = new Set<string>()
-    const pool = queryLower
-      ? [...wikilinkCandidates, ...(serverLookupsEnabled ? serverWikilinkCandidates ?? [] : [])]
+    const pool = activeWikilinkQuery.query.trim() && serverLookupsEnabled
+      ? [...wikilinkCandidates, ...(serverWikilinkCandidates ?? [])]
       : wikilinkCandidates
-    const filtered = pool.filter((candidate) => {
-      if (!candidate.title) return false
-      if (selectedNormalized && candidate.id === selectedNormalized) return false
-      if (seenIds.has(candidate.id)) return false
-      if (queryLower && !candidate.title.toLowerCase().includes(queryLower)) return false
-      seenIds.add(candidate.id)
-      return true
-    })
-    return filtered
-      .sort((a, b) => {
-        const aTitle = a.title.toLowerCase()
-        const bTitle = b.title.toLowerCase()
-        const aStarts = queryLower.length > 0 && aTitle.startsWith(queryLower)
-        const bStarts = queryLower.length > 0 && bTitle.startsWith(queryLower)
-        if (aStarts !== bStarts) return aStarts ? -1 : 1
-        return a.title.localeCompare(b.title) || a.id.localeCompare(b.id)
-      })
-      .slice(0, WIKILINK_SUGGESTION_LIMIT)
+    return getWikilinkSuggestions(pool, activeWikilinkQuery.query, normalizeGraphNoteId(selectedId), 'title')
   }, [activeWikilinkQuery, selectedId, serverLookupsEnabled, serverWikilinkCandidates, wikilinkCandidates])
 
-  const wikilinkSuggestionDisplayCounts = React.useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const candidate of wikilinkSuggestions) {
-      const key = candidate.title.toLowerCase()
-      counts.set(key, (counts.get(key) || 0) + 1)
-    }
-    return counts
-  }, [wikilinkSuggestions])
+  const [wikilinkSelectionIndex, setWikilinkSelectionIndex] = useSuggestionSelection(
+    wikilinkSuggestions, activeWikilinkQuery ? JSON.stringify([selectedId, rawWikilinkKey]) : null
+  )
 
   // The server resolves each link the same way it builds backlinks, so a link
   // opens the note its backlink points to, even beyond the loaded list page.
@@ -384,18 +363,14 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
   const applyWikilinkSuggestion = React.useCallback(
     (candidate: WikilinkCandidate) => {
       if (!activeWikilinkQuery) return
-      // A title shared by several notes is ambiguous, so link the picked note by id.
-      const titleIsAmbiguous =
-        (wikilinkSuggestionDisplayCounts.get(candidate.title.toLowerCase()) || 0) > 1
       const next = insertWikilinkAtCursor(
         content,
         activeWikilinkQuery,
         candidate.title,
-        titleIsAmbiguous ? candidate.id : null
+        candidate.ambiguous ? candidate.id : null
       )
       setContentDirty(next.content)
       setEditorCursorIndex(next.cursor)
-      setWikilinkSelectionIndex(0)
       window.requestAnimationFrame(() => {
         const textarea = contentTextareaRef.current
         if (!textarea) return
@@ -404,71 +379,49 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
         resizeEditorTextarea()
       })
     },
-    [activeWikilinkQuery, content, contentTextareaRef, resizeEditorTextarea, setContentDirty, setEditorCursorIndex, wikilinkSuggestionDisplayCounts]
+    [activeWikilinkQuery, content, contentTextareaRef, resizeEditorTextarea, setContentDirty, setEditorCursorIndex]
   )
+
+  const dismissWikilink = React.useCallback(() => {
+    if (rawWikilinkKey) setDismissedWikilinkKey(rawWikilinkKey)
+  }, [rawWikilinkKey])
 
   const handleEditorKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (editorDisabled || event.currentTarget.readOnly || event.nativeEvent.isComposing) return
-      if (!activeWikilinkQuery || wikilinkSuggestions.length === 0) {
-        if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
-        const next = continueMarkdownList(content, event.currentTarget.selectionStart, event.currentTarget.selectionEnd)
-        if (!next) return
-        event.preventDefault()
-        setContentDirty(next.content)
-        setEditorCursorIndex(next.cursor)
-        window.requestAnimationFrame(() => {
-          const textarea = contentTextareaRef.current
-          if (!textarea) return
-          textarea.focus({ preventScroll: true })
-          textarea.setSelectionRange(next.cursor, next.cursor)
-          resizeEditorTextarea()
+      if (editorDisabled || event.currentTarget.readOnly || event.defaultPrevented || isComposerComposing(event)) return
+      if (
+        activeWikilinkQuery &&
+        (wikilinkSuggestions.length > 0 || activeWikilinkQuery.query.trim()) &&
+        handleSuggestionKey(event, {
+          items: wikilinkSuggestions,
+          activeIndex: wikilinkSelectionIndex,
+          setActiveIndex: setWikilinkSelectionIndex,
+          select: applyWikilinkSuggestion,
+          dismiss: dismissWikilink
         })
-        return
-      }
-      if (event.key === 'ArrowDown') {
-        event.preventDefault()
-        setWikilinkSelectionIndex((current) => (current + 1) % wikilinkSuggestions.length)
-        return
-      }
-      if (event.key === 'ArrowUp') {
-        event.preventDefault()
-        setWikilinkSelectionIndex((current) =>
-          current === 0 ? wikilinkSuggestions.length - 1 : current - 1
-        )
-        return
-      }
-      if (event.key === 'Enter' || event.key === 'Tab') {
-        event.preventDefault()
-        const candidate =
-          wikilinkSuggestions[Math.max(0, Math.min(wikilinkSelectionIndex, wikilinkSuggestions.length - 1))]
-        if (!candidate) return
-        applyWikilinkSuggestion(candidate)
-        return
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        // Dismiss the suggestion popover in place without jumping the caret backwards.
-        if (rawWikilinkKey) {
-          setDismissedWikilinkKey(rawWikilinkKey)
-        }
-        return
-      }
+      ) return
+
+      if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
+      const next = continueMarkdownList(content, event.currentTarget.selectionStart, event.currentTarget.selectionEnd)
+      if (!next) return
+      event.preventDefault()
+      setContentDirty(next.content)
+      setEditorCursorIndex(next.cursor)
+      window.requestAnimationFrame(() => {
+        const textarea = contentTextareaRef.current
+        if (!textarea) return
+        textarea.focus({ preventScroll: true })
+        textarea.setSelectionRange(next.cursor, next.cursor)
+        resizeEditorTextarea()
+      })
     },
-    [activeWikilinkQuery, applyWikilinkSuggestion, content, contentTextareaRef, editorDisabled, rawWikilinkKey, resizeEditorTextarea, setContentDirty, setEditorCursorIndex, wikilinkSelectionIndex, wikilinkSuggestions]
+    [activeWikilinkQuery, applyWikilinkSuggestion, content, contentTextareaRef, dismissWikilink, editorDisabled, resizeEditorTextarea, setContentDirty, setEditorCursorIndex, setWikilinkSelectionIndex, wikilinkSelectionIndex, wikilinkSuggestions]
   )
 
   // Effects
   React.useEffect(() => {
-    setWikilinkSelectionIndex(0)
     setDismissedWikilinkKey((current) => (current && current === rawWikilinkKey ? current : null))
   }, [rawWikilinkKey])
-
-  React.useEffect(() => {
-    if (wikilinkSuggestions.length === 0) return
-    if (wikilinkSelectionIndex < wikilinkSuggestions.length) return
-    setWikilinkSelectionIndex(0)
-  }, [wikilinkSelectionIndex, wikilinkSuggestions.length])
 
   React.useEffect(() => {
     if (!usesLargePreviewGuardrails) {
@@ -489,12 +442,11 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
   }, [previewContent, usesLargePreviewGuardrails])
 
   return {
-    wikilinkSelectionIndex, setWikilinkSelectionIndex,
+    dismissWikilink, wikilinkSelectionIndex, setWikilinkSelectionIndex,
     wikilinkCandidates,
     wikilinkIndex,
     activeWikilinkQuery,
     wikilinkSuggestions,
-    wikilinkSuggestionDisplayCounts,
     previewContent,
     tocEntries,
     shouldShowToc,

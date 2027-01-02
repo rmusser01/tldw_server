@@ -1,3 +1,5 @@
+import { validReplyModelId } from "@/utils/chat-model-label"
+
 const toFiniteNumber = (value: unknown): number | null => {
   if (typeof value !== "number" || !Number.isFinite(value)) return null
   return value
@@ -94,14 +96,8 @@ export const resolveSavedGenerationMetadata = (
     saved.status =
       metadata.generation_status as SavedGenerationMetadata["status"]
 
-  const model =
-    typeof metadata.model_id === "string" ? metadata.model_id.trim() : ""
-  if (
-    model &&
-    [...model].length <= 256 &&
-    !/[\p{C}\p{Z}]/u.test(model.replaceAll(" ", ""))
-  )
-    saved.model = model
+  const model = validReplyModelId(metadata.model_id)
+  if (model) saved.model = model
   for (const [source, target] of [
     ["provider", "provider"],
     ["finish_reason", "finishReason"]

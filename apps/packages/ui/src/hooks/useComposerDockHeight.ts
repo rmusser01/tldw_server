@@ -20,7 +20,8 @@ export function useComposerDockHeight() {
     }
     const measure = () => {
       if (nodeRef.current !== node) return
-      setHeight(Math.max(0, Math.ceil(node.getBoundingClientRect().height)))
+      const dock = node.getBoundingClientRect()
+      setHeight(Math.max(0, Math.ceil(dock.height)))
       const content = node.firstElementChild as HTMLElement | null
       const optional = node.querySelector<HTMLElement>("[data-sidepanel-dock-optional]")
       if (content && optional) {
@@ -28,7 +29,13 @@ export function useComposerDockHeight() {
         // region scrolls, so only its visible box is in it), and a
         // little of the optional region kept in view so a hint stays reachable.
         const optionalFloor = Math.min(optional.scrollHeight, OPTIONAL_REGION_FLOOR_PX)
-        const fixed = Math.max(0, Math.ceil(content.scrollHeight - optional.clientHeight + optionalFloor))
+        // scrollHeight rounds to whole pixels and can clip the last row at the dock edge.
+        const essential = node.querySelector("[data-sidepanel-dock-essential]")
+        const rows = essential
+          ? essential.getBoundingClientRect().bottom - dock.top - optional.getBoundingClientRect().height
+          : 0
+        const padding = parseFloat(getComputedStyle(node).paddingBottom) || 0
+        const fixed = Math.ceil(Math.max(0, content.scrollHeight - optional.clientHeight, rows) + optionalFloor + padding)
         node.style.setProperty("--sp-dock-fixed-h", `${fixed}px`)
       }
     }

@@ -246,9 +246,9 @@ def test_recovery_and_turn_schemas_keep_strict_metadata_locator_and_member_types
 def test_result_schema_publishes_approved_hidden_source_bounds_on_payload_metadata_and_receipt(mode):
     bounds = {
         "sources": 20,
-        "excerpt_scalars": 1000,
-        "excerpt_utf8_bytes": 4000,
-        "aggregate_excerpt_scalars": 16000,
+        "excerpt_scalars": 8000,
+        "excerpt_utf8_bytes": 32000,
+        "aggregate_excerpt_scalars": 64000,
         "name_utf8_bytes": 1000,
         "metadata_text_utf8_bytes": 1000,
         "chunk_id_utf8_bytes": 512,
@@ -257,7 +257,7 @@ def test_result_schema_publishes_approved_hidden_source_bounds_on_payload_metada
         "chunk_index_within_total": True,
         "compact_label_utf8_bytes": 128,
         "url_utf8_bytes": 2048,
-        "result_canonical_utf8_bytes": 65536,
+        "result_canonical_utf8_bytes": 262144,
         "distinct_excerpts": True,
     }
     for model in (wire.HistoryResultPayloadV1, wire.HistoryResultMetadataV1, wire.HistoryResultV1):
@@ -328,7 +328,7 @@ def test_source_requires_every_top_level_member(field):
         source(mode="web"),
         source(name="\ud800"),
         source(url="\udfff"),
-        source(pageContent="a" * 1001),
+        source(pageContent="a" * 8001),
         source(name="\u00e9" * 501),
         source(type="\u00e9" * 65),
         source(url="x" * 2049),
@@ -383,13 +383,10 @@ def test_source_preserves_inert_url_finite_score_and_scalar_boundaries():
     "sources",
     [
         [source(pageContent=str(i)) for i in range(21)],
-        [source(pageContent=str(i) + "x" * 997) for i in range(17)],
+        [source(pageContent=str(i) + "x" * 7999) for i in range(9)],
         [source(), source()],
-        [
-            source(pageContent=str(i), name="x" * 1000, url="x" * 2048, metadata={"title": "x" * 1000})
-            for i in range(20)
-        ],
-        [source(pageContent=str(i), name="\u0000" * 999 + "x", url="") for i in range(12)],
+        [source(pageContent=str(i) + "\U0001f600" * 7999, name="x" * 1000) for i in range(8)],
+        [source(pageContent=str(i) + "\u0000" * 7999) for i in range(8)],
     ],
 )
 def test_result_payload_rejects_count_total_excerpt_duplicate_and_canonical_byte_overflow(sources):
@@ -403,14 +400,14 @@ def test_result_payload_allows_twenty_ordered_distinct_excerpts():
     assert payload.model_dump(mode="json") == {"version": 1, "sources": values}
 
 
-def test_result_payload_accepts_exact_64k_and_total_scalar_boundaries_but_not_one_extra_byte():
+def test_result_payload_accepts_exact_256k_and_total_scalar_boundaries_but_not_one_extra_byte():
     values = [
-        source(name="x" * 1000, pageContent=str(i) + "x" * (1000 - len(str(i))), metadata={"title": "x" * 1000})
-        for i in range(16)
+        source(pageContent=str(i) + "\U0001f600" * 7999)
+        for i in range(8)
     ]
     payload = {"version": 1, "sources": values}
-    # ASCII-only fixed keys give an independent equivalent compact byte count.
-    remaining = 65536 - len(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode())
+    # Plain characters give an independent equivalent compact byte count.
+    remaining = 262144 - len(json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
     for value in values:
         amount = min(remaining, 2048)
         value["url"] = "x" * amount

@@ -120,7 +120,8 @@ export const FontSizeProvider = ({
       .prose figcaption {
         font-size: 0.875em;
       }
-      .prose code {
+      /* Fenced code inherits its scaled size from the pre element. */
+      .prose code:not(:where(pre code)) {
         font-size: 0.875em;
       }
     `;

@@ -1,3 +1,4 @@
+import { temporaryChatCopy } from "@/utils/chat-persistence-status"
 import { excludeLocalRagDiagnostics } from "@/utils/local-rag-diagnostic"
 import React from "react"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
@@ -203,11 +204,11 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
         notificationApi.warning({
           message: t(
             "playground:composer.privateChatLockedTitle",
-            "Private chat is locked"
+            temporaryChatCopy.lockedTitle
           ),
           description: t(
             "playground:composer.privateChatLockedBody",
-            "Start a new chat to switch back to saved conversations."
+            temporaryChatCopy.lockedBody
           )
         })
         return
@@ -217,11 +218,11 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
         Modal.confirm({
           title: t(
             "playground:composer.tempChatConfirmTitle",
-            "Enable temporary mode?"
+            temporaryChatCopy.startTitle
           ),
           content: t(
             "playground:composer.tempChatConfirmContent",
-            "This will clear your current conversation. Messages won't be saved."
+            temporaryChatCopy.startBody
           ),
           okText: t("common:confirm", "Confirm"),
           cancelText: t("common:cancel", "Cancel"),

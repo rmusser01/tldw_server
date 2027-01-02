@@ -1,0 +1,254 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "honey",
+      "url": "https://release.nass.usda.gov/reports/hony0325.pdf",
+      "source_sha256": "856fbdf31325f72e062403baa547f323ca56c696e87186609e2cc0c59cb11aef",
+      "pdf_pages": 6,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In the Honey Price by Color Class table, what were the All honey retail and co-op and private prices in 2023 and 2024? Keep the channels separate and cite dollars per pound.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "d32e28f743c5f749dc484c56faab142c7470de65254a5de38cffdb705be5aa60"
+            }
+          ],
+          "expected_source_facts": [
+            "Co-op and private $2.24 in 2023 and $2.27 in 2024 per pound",
+            "Retail $6.24 then $5.74 per pound"
+          ],
+          "evidence_anchors": [
+            "All honey",
+            "2.24",
+            "2.27",
+            "6.24",
+            "5.74"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize 2024 U.S. honey production in 110–160 words for a general reader. Give output, producing colonies and yield per colony with their changes from 2023. Explain the treatment of multi-state colonies and how that affects yield versus total production. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "45fd6d1353a843c5bf665c0320f405114e9d2f9c7e3c9f6d580387a0c0ad4bb8"
+            }
+          ],
+          "expected_source_facts": [
+            "134 million pounds down 4%, 2.60 million colonies up 3%, 51.7 pounds per colony down 6%",
+            "Count in each state of production, potentially understating US yield without changing total production"
+          ],
+          "evidence_anchors": [
+            "134 million pounds",
+            "2.60 million",
+            "51.7 pounds",
+            "may be understated"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "health",
+      "url": "https://www.cdc.gov/nchs/data/databriefs/db503.pdf",
+      "source_sha256": "15b63ca3df74081c32d02593fb257b56a369c539d202176a481a9927b461a560",
+      "pdf_pages": 9,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the 2022 emergency department visit rates by primary expected source of payment for Medicare, no insurance and other payment sources. Give units, compare Medicare with each of the others and preserve the statistical significance caveat. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "0b771b6da15a47f8b26e1dc70831ab99f7805c10c4513259af319fea958f4f1d"
+            }
+          ],
+          "expected_source_facts": [
+            "56, 35, 42 visits per 100 people respectively",
+            "Medicare higher than no insurance, difference from other payment not statistically significant"
+          ],
+          "evidence_anchors": [
+            "Medicare",
+            "56",
+            "35",
+            "42",
+            "not significant"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the 2022 U.S. emergency department results in 110–160 words for a general reader. Include estimated total visits and the overall rate, the shares with any mention of COVID-19, a confirmed case, testing or screening and other mentions. Explain whether the categories overlap. Cite the findings.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "68698a75ccc11aa426258a4236381bc297d77b9ecd9d529c6ccef55e1f8414c7"
+            }
+          ],
+          "expected_source_facts": [
+            "155 million visits, 47 per 100 people",
+            "25.2% any, 4.8% confirmed, 22.8% testing or screening, 2.8% other mentions",
+            "A visit could include multiple measures"
+          ],
+          "evidence_anchors": [
+            "155 million",
+            "25.2%",
+            "4.8%",
+            "22.8%",
+            "2.8%",
+            "not mutually exclusive"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wind",
+      "url": "https://www.energy.gov/sites/default/files/2023-08/land-based-wind-market-report-2023-edition-executive-summary.pdf",
+      "source_sha256": "5570722066e21f3f2fbe1830cdf2fab822f831f7e3b7217b6d30a6f7ed6028d2",
+      "pdf_pages": 10,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "How much U.S. wind capacity was newly added in 2022, how much existing capacity was partially repowered, and what was the final capacity of those repowered plants? Give gigawatts and cite the installation trends.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "5be2c732b994391d6208fa141de2e983b73fb08f1a031bd73a87e4a202c44701"
+            }
+          ],
+          "expected_source_facts": [
+            "8.5 GW additions, 1.7 GW existing plants partially repowered to 1.8 GW"
+          ],
+          "evidence_anchors": [
+            "8.5 GW",
+            "1.7 GW",
+            "1.8 GW"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize U.S. wind deployment in 2022 in 110–160 words for a general reader. Give the capacity added and two reasons for the slow year. Explain the Inflation Reduction Act’s full production tax credit condition and the two bonus credit opportunities, including their sizes. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "5be2c732b994391d6208fa141de2e983b73fb08f1a031bd73a87e4a202c44701"
+            }
+          ],
+          "expected_source_facts": [
+            "8.5 GW added with supply chain, interest rate, interconnection, siting or reduced incentive among reasons",
+            "Full credit assumes wage and apprenticeship standards met",
+            "Two 10% bonuses for domestic content and location in energy communities"
+          ],
+          "evidence_anchors": [
+            "8.5 gigawatts",
+            "interest rates",
+            "wage and apprenticeship",
+            "domestic content",
+            "energy communities"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "water",
+      "url": "https://pubs.usgs.gov/fs/2018/3035/fs20183035.pdf",
+      "source_sha256": "cfe9df1d257365210a4e54b07b3044f56edc7493af2d173e4b2e389d33a0927c",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Using the Water Use Trends section, compare domestic per-capita use in 2010 and 2015 and the two public-supply withdrawal totals in those years. Distinguish the units and cite the sheet.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "5bababa7b352ff1cf081c206c288901aab9bd93851cb1e49f9fcf9f1335c3ebd"
+            }
+          ],
+          "expected_source_facts": [
+            "Domestic use 88 then 82 gallons per person per day",
+            "Public supply 42.0 then 39.0 billion gallons a day"
+          ],
+          "evidence_anchors": [
+            "42.0",
+            "39.0",
+            "88 gallons",
+            "82 GPCD"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the 2010 to 2015 change in total U.S. water withdrawals in 110–160 words for a general reader. Give both totals and the percentage decline, quantify the contribution of thermoelectric power to that decline and identify all three categories that did not decrease, with their changes. Cite the sheet.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "fa9e729692890236bf39a17a2baf5d4804d3550ad4f631bfb05b170720a66753"
+            }
+          ],
+          "expected_source_facts": [
+            "354 to 322 billion gallons per day down 9 percent",
+            "Thermoelectric down 28.8 billion gallons per day, 89 percent of total decrease",
+            "Irrigation up 2%, mining up 1%, livestock unchanged"
+          ],
+          "evidence_anchors": [
+            "354",
+            "322",
+            "28.8",
+            "89 percent",
+            "livestock"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "schools",
+      "url": "https://nces.ed.gov/pubs2023/2023092.pdf",
+      "source_sha256": "cc31d09e7eb4b5488bfe306d6f79d71d997b9b6a08f53f64374769f0dfd8d2a8",
+      "pdf_pages": 38,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "What share of students ages 12–18 reported being bullied at school in 2009 and 2019? In 2019 how did female and male students compare, and how were multiple types counted in the total? Cite the indicator.",
+          "source_pages": [
+            {
+              "pdf_page": 14,
+              "extracted_page_sha256": "a25824d072e98632157eee24630245ca1bf0ee06d6c49e3bf8403d51b619b761"
+            }
+          ],
+          "expected_source_facts": [
+            "28% in 2009, 22% in 2019, female 25% vs male 19% in 2019",
+            "Students reporting multiple types counted only once"
+          ],
+          "evidence_anchors": [
+            "28 percent",
+            "22 percent",
+            "25 vs. 19 percent",
+            "only once"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize public school teacher victimization in 110–160 words for a general reader. Compare threats of injury and physical attacks by students from the same school in 2011–12 and 2020–21. Explain the teacher population, who was excluded, and the report’s caution about opportunities for in-person contact. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 16,
+              "extracted_page_sha256": "674a1a76a8cdb63be35cb5a77021abef21e949bd646c8bc7f5b05bef649efee9"
+            }
+          ],
+          "expected_source_facts": [
+            "Threats 10 to 6 percent, attacks 6 to 4 percent, by students from their own school",
+            "Traditional and charter public school teachers, excluding prekindergarten-only teachers",
+            "Pandemic shifts to remote or hybrid instruction may have limited in-person contact"
+          ],
+          "evidence_anchors": [
+            "10 percent",
+            "4 percent",
+            "public charter",
+            "prekindergarten",
+            "online-only"
+          ]
+        }
+      ]
+    }
+  ]
+}

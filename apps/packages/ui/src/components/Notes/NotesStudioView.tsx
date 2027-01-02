@@ -166,14 +166,13 @@ const NotesStudioView: React.FC<NotesStudioViewProps> = ({
             backgroundSize: "100% 30px"
           }
 
-  const sectionsStyle: React.CSSProperties =
-    templateType === "cornell"
-      ? {
-          display: "grid",
-          gridTemplateColumns: "minmax(160px, 0.9fr) minmax(0, 2fr)",
-          gap: "12px"
-        }
-      : {}
+  const editAction = onContinueEditingPlainNote && (
+    <Button size="small" onClick={onContinueEditingPlainNote}>
+      {t("option:notesSearch.notesStudioContinuePlainAction", {
+        defaultValue: "Continue editing plain note"
+      })}
+    </Button>
+  )
 
   const lightPaperTextClass = printPreviewLight ? "text-[#1f2328]" : "text-text"
   const lightPaperMutedClass = printPreviewLight ? "text-[#5b6472]" : "text-text-muted"
@@ -190,7 +189,8 @@ const NotesStudioView: React.FC<NotesStudioViewProps> = ({
     <section
       className={`notes-studio-view studio-sheet studio-template-${templateType} ${
         printPreviewLight ? "studio-paper-light" : "studio-paper-themed"
-      } rounded-lg border border-border bg-surface p-4`}
+      } min-w-0 rounded-lg border border-border bg-surface p-4 [container-type:inline-size] [overflow-wrap:anywhere] [&_.ant-btn]:!h-auto [&_.ant-btn]:min-h-7 [&_.ant-btn]:max-w-full [&_.ant-btn]:!whitespace-normal`}
+      aria-label={t("option:notesSearch.notesStudioPreview", { defaultValue: "Studio preview" })}
       data-testid="notes-studio-view"
       data-paper-theme={printPreviewLight ? "light-print-preview" : "theme-adaptive"}
       style={sheetStyle}
@@ -231,39 +231,23 @@ const NotesStudioView: React.FC<NotesStudioViewProps> = ({
                 defaultValue: "Regenerate Studio view from current Markdown"
               })}
             </Button>
-            <Button
-              size="small"
-              type="default"
-              onClick={onContinueEditingPlainNote}
-            >
-              {t("option:notesSearch.notesStudioContinuePlainAction", {
-                defaultValue: "Continue editing plain note"
-              })}
-            </Button>
+            {editAction}
           </div>
         </div>
       ) : null}
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <h2
-          className={`studio-heading text-lg font-semibold ${lightPaperTextClass} ${
+        <p
+          className={`studio-heading min-w-0 max-w-full text-xl [overflow-wrap:anywhere] font-semibold ${lightPaperTextClass} ${
             hasAccent ? "studio-handwriting-accent" : ""
           }`}
           data-testid="notes-studio-heading"
           style={handwritingAccentStyle}
         >
           {note.title || t("option:notesSearch.untitledNote", { defaultValue: "Untitled note" })}
-        </h2>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="small"
-            type="default"
-            onClick={onContinueEditingPlainNote}
-          >
-            {t("option:notesSearch.notesStudioContinuePlainAction", {
-              defaultValue: "Continue editing plain note"
-            })}
-          </Button>
+        </p>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {!isStale && editAction}
           <Button
             size="small"
             type={printPreviewLight ? "primary" : "default"}
@@ -290,7 +274,7 @@ const NotesStudioView: React.FC<NotesStudioViewProps> = ({
           </label>
           <select
             id="notes-studio-paper-size-select"
-            className={`min-w-[110px] rounded border px-2 py-1 text-sm ${lightPaperSelectClass}`}
+            className={`min-w-[110px] rounded-lg border px-2 py-1 text-sm ${lightPaperSelectClass}`}
             value={paperSize}
             onChange={(event) => onPaperSizeChange(event.target.value as NotesStudioPaperSize)}
             data-testid="notes-studio-paper-size-select"
@@ -317,9 +301,12 @@ const NotesStudioView: React.FC<NotesStudioViewProps> = ({
       </div>
 
       <div
-        className={`studio-sections ${templateType === "cornell" ? "studio-cornell-layout" : ""} space-y-3`}
+        className={`studio-sections flex flex-col gap-3 ${
+          templateType === "cornell"
+            ? "studio-cornell-layout [@container(min-width:28rem)]:grid [@container(min-width:28rem)]:grid-cols-[minmax(10rem,0.9fr)_minmax(0,2fr)]"
+            : ""
+        }`}
         data-testid="notes-studio-sections"
-        style={sectionsStyle}
       >
         {sections.map((section) => {
           const sectionTitle = String(section.title || "")
@@ -343,7 +330,7 @@ const NotesStudioView: React.FC<NotesStudioViewProps> = ({
           return (
             <article
               key={section.id}
-              className={`studio-section ${sectionBodyClassName(section.kind)} rounded border p-3 ${lightPaperCardClass}`}
+              className={`studio-section ${sectionBodyClassName(section.kind)} min-w-0 rounded border p-3 ${lightPaperCardClass}`}
               data-testid={`notes-studio-section-${section.id}`}
               style={sectionStyle}
             >

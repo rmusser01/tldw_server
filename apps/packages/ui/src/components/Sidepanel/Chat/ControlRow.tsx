@@ -1,3 +1,4 @@
+import { usePopoverDialog } from "@/hooks/usePopoverDialog"
 import { useChatModelCatalog } from "@/hooks/useChatModelCatalog"
 import { Input, InputNumber, Popover, Radio, Select, Switch, Tooltip, Upload } from "antd"
 import {
@@ -129,7 +130,8 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
     (state) => state.setActiveSettingsScope
   )
   const previousSelectedSystemPromptRef = React.useRef(selectedSystemPrompt)
-  const moreBtnRef = React.useRef<HTMLButtonElement>(null)
+  const { triggerRef: moreBtnRef, triggerProps, dialogProps } = usePopoverDialog(moreOpen, setMoreOpen)
+  const toolsLabel = t("playground:composer.toolsLabel", "Tools")
   const knowledgeBtnRef = React.useRef<HTMLButtonElement>(null)
   const modelSelectRef = React.useRef<ModelSelectHandle | null>(null)
   const fullAppHandoffDescriptionId = React.useId()
@@ -436,25 +438,29 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
       playlistImportEnabled
         ? (await resolveActivePlaylistDetail()) ?? activePlaylistDetail
         : null
-    requestQuickIngestOpen(detail ?? undefined)
     setMoreOpen(false)
-    requestAnimationFrame(() => moreBtnRef.current?.focus())
+    moreBtnRef.current?.focus({ preventScroll: true })
+    requestQuickIngestOpen(detail ?? undefined)
   }
 
+  const catalogPickerId = React.useId()
+  const catalogNumberInputId = React.useId()
+  const modulePickerId = React.useId()
   const toolChoiceLabel = t(
     "sidepanel:controlRow.toolChoiceLabel",
     "When to use tools"
   )
+  const webSearchLabel = t("playground:tools.webSearch", "Web search")
+  const mcpCatalogStrictLabel = t("sidepanel:controlRow.mcpCatalogStrictLabel", "Strict catalog filter")
+  const visionLabel = t("sidepanel:controlRow.vision", "Vision")
+  const allowExternalImagesLabel = t("sidepanel:controlRow.allowExternalImages", "Load external images in chat")
+  const showMoodBadgeLabel = t("sidepanel:controlRow.showMoodBadge", "Show mood badge in chat")
+  const showMoodConfidenceLabel = t("sidepanel:controlRow.showMoodConfidence", "Show mood confidence (%)")
   const moreMenuContent = (
     <div
+      {...dialogProps}
+      aria-label={toolsLabel}
       className="flex flex-col gap-2 p-2 min-w-[200px]"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.preventDefault()
-          setMoreOpen(false)
-          requestAnimationFrame(() => moreBtnRef.current?.focus())
-        }
-      }}
     >
       {/* XP-12: the full page's groups and names, in its order */}
       <div className="text-caption text-text-muted font-medium">
@@ -466,9 +472,10 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         <div className="flex items-center justify-between gap-2">
           <span className="text-sm flex items-center gap-2">
             <Globe className="size-3.5" />
-            {t("playground:tools.webSearch", "Web search")}
+            {webSearchLabel}
           </span>
           <Switch
+            aria-label={webSearchLabel}
             size="small"
             checked={webSearch}
             onChange={(checked) => setWebSearch(checked)}
@@ -487,13 +494,13 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
       <Tooltip
         title={
           !hasMcp
-            ? t("sidepanel:controlRow.mcpToolsUnavailable", "MCP tools unavailable")
+            ? t("sidepanel:controlRow.mcpToolsUnavailable", "Model tools unavailable")
             : mcpHealthState === "unhealthy"
-              ? t("sidepanel:controlRow.mcpToolsUnhealthy", "MCP tools are offline")
+              ? t("sidepanel:controlRow.mcpToolsUnhealthy", "Model tools are offline")
               : mcpToolsLoading
                 ? t("sidepanel:controlRow.mcpToolsLoading", "Loading tools...")
                 : chatMcpToolCount === 0
-                  ? t("sidepanel:controlRow.mcpToolsEmpty", "No MCP tools available")
+                  ? t("sidepanel:controlRow.mcpToolsEmpty", "No model tools available")
                   : t(
                       "playground:composer.mcpToolsHelp",
                       "Uses MCP tools configured on your server"
@@ -556,10 +563,11 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
       )}
       <div className="flex flex-col gap-2">
         <div className="flex flex-col gap-1">
-          <label className="text-xs text-text-muted">
+          <label htmlFor={catalogPickerId} className="text-xs text-text-muted">
             {t("sidepanel:controlRow.mcpCatalogLabel", "Catalog")}
           </label>
           <Select
+            id={catalogPickerId}
             size="small"
             allowClear
             showSearch
@@ -620,6 +628,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
             )}
           </Select>
           <Input
+            aria-label={t("sidepanel:controlRow.mcpCatalogPlaceholder", "catalog name")}
             size="small"
             placeholder={t("sidepanel:controlRow.mcpCatalogPlaceholder", "catalog name")}
             value={catalogDraft}
@@ -629,10 +638,11 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
           />
         </div>
         <div className="flex flex-col gap-1">
-          <label className="text-xs text-text-muted">
+          <label htmlFor={catalogNumberInputId} className="text-xs text-text-muted">
             {t("sidepanel:controlRow.mcpCatalogIdLabel", "Catalog ID")}
           </label>
           <InputNumber
+            id={catalogNumberInputId}
             size="small"
             min={0}
             value={toolCatalogId ?? undefined}
@@ -645,19 +655,21 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         </div>
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-text-muted">
-            {t("sidepanel:controlRow.mcpCatalogStrictLabel", "Strict catalog filter")}
+            {mcpCatalogStrictLabel}
           </span>
           <Switch
+            aria-label={mcpCatalogStrictLabel}
             size="small"
             checked={toolCatalogStrict}
             onChange={(checked) => setToolCatalogStrict(checked)}
           />
         </div>
         <div className="flex flex-col gap-1">
-          <label className="text-xs text-text-muted">
+          <label htmlFor={modulePickerId} className="text-xs text-text-muted">
             {t("sidepanel:controlRow.mcpModuleLabel", "Module")}
           </label>
           <Select
+            id={modulePickerId}
             size="small"
             allowClear
             showSearch
@@ -692,7 +704,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm flex items-center gap-2">
           <Eye className="size-3.5" />
-          {t("sidepanel:controlRow.vision", "Vision")}
+          {visionLabel}
         </span>
         {/* L12: Always show tooltip for disabled controls for better accessibility */}
         <Tooltip
@@ -704,6 +716,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
           open={chatMode === "rag" ? undefined : false}
         >
           <Switch
+            aria-label={visionLabel}
             size="small"
             checked={chatMode === "vision"}
             disabled={chatMode === "rag"}
@@ -723,8 +736,9 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         }}
       >
         <button
+          type="button"
           data-testid="chat-upload-image"
-          className="w-full text-left text-sm px-3 py-2 rounded flex items-center gap-2 hover:bg-surface2"
+          className="w-full text-left text-sm px-3 py-2 rounded-lg flex items-center gap-2 hover:bg-surface2"
           title={t("playground:actions.attachImage", "Attach image")}
         >
           <ImageIcon className="size-4 text-text-subtle" />
@@ -733,6 +747,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
       </Upload>
       <button
         type="button"
+        aria-expanded={advancedToolsExpanded}
         onClick={() => setAdvancedToolsExpanded((open) => !open)}
         className="flex items-center justify-between px-2 py-1 text-label font-semibold uppercase text-text-muted hover:text-text transition"
       >
@@ -747,12 +762,10 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         <div className="flex flex-col gap-1.5 px-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm text-text">
-              {t(
-                "sidepanel:controlRow.allowExternalImages",
-                "Load external images in chat"
-              )}
+              {allowExternalImagesLabel}
             </span>
             <Switch
+              aria-label={allowExternalImagesLabel}
               size="small"
               checked={allowExternalImages}
               onChange={(checked) => setAllowExternalImages(checked)}
@@ -769,12 +782,10 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm text-text">
-              {t(
-                "sidepanel:controlRow.showMoodBadge",
-                "Show mood badge in chat"
-              )}
+              {showMoodBadgeLabel}
             </span>
             <Switch
+              aria-label={showMoodBadgeLabel}
               size="small"
               checked={showMoodBadge}
               onChange={(checked) => setShowMoodBadge(checked)}
@@ -789,12 +800,10 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm text-text">
-              {t(
-                "sidepanel:controlRow.showMoodConfidence",
-                "Show mood confidence (%)"
-              )}
+              {showMoodConfidenceLabel}
             </span>
             <Switch
+              aria-label={showMoodConfidenceLabel}
               size="small"
               checked={showMoodConfidence}
               disabled={!showMoodBadge}
@@ -816,7 +825,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
           void openQuickIngest()
         }}
         data-testid="chat-quick-ingest"
-        className="w-full text-left text-sm px-3 py-2 rounded flex items-center gap-2 hover:bg-surface2"
+        className="w-full text-left text-sm px-3 py-2 rounded-lg flex items-center gap-2 hover:bg-surface2"
         title={quickIngestLabel}
       >
         <UploadCloud className="size-4 text-text-subtle" />
@@ -835,7 +844,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
             aria-busy={fullPage.pending || undefined}
             aria-describedby={fullAppHandoffDescriptionId}
             data-testid="chat-open-full-app"
-            className={`w-full text-left text-sm px-3 py-2 rounded flex items-center gap-2 ${
+            className={`w-full text-left text-sm px-3 py-2 rounded-lg flex items-center gap-2 ${
               fullPage.disabled || fullPage.pending
                 ? "cursor-not-allowed opacity-50"
                 : "hover:bg-surface2"
@@ -860,7 +869,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
                 disabled={fullPage.disabled || fullPage.pending}
                 aria-describedby={webUiHandoffDescriptionId}
                 data-testid="chat-open-webui"
-                className={`w-full text-left text-sm px-3 py-2 rounded flex items-center gap-2 ${
+                className={`w-full text-left text-sm px-3 py-2 rounded-lg flex items-center gap-2 ${
                   fullPage.disabled || fullPage.pending ? "cursor-not-allowed opacity-50" : "hover:bg-surface2"
                 }`}
               >
@@ -999,7 +1008,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
             type="button"
             data-testid="control-rag-toggle"
             onClick={onToggleRag}
-            className="flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 text-text-muted hover:bg-surface2 hover:text-text"
+            className="flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded-lg text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 text-text-muted hover:bg-surface2 hover:text-text"
             aria-label={t("playground:composer.contextKnowledge", "Search & Context")}
             title={t("playground:composer.contextKnowledge", "Search & Context")}
           >
@@ -1014,7 +1023,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
             type="button"
             data-testid="control-web-toggle"
             onClick={() => setWebSearch(!webSearch)}
-            className={`flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 ${
+            className={`flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded-lg text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 ${
               webSearch
                 ? "bg-primary/10 text-primary hover:bg-primary/20"
                 : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -1039,7 +1048,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
           <button
             type="button"
             data-testid="chat-attach-image"
-            className="flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 text-text-muted hover:bg-surface2 hover:text-text"
+            className="flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded-lg text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 text-text-muted hover:bg-surface2 hover:text-text"
             aria-label={t("playground:actions.attachImage", "Attach image")}
             title={t("playground:actions.attachImage", "Attach image")}
           >
@@ -1055,24 +1064,19 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
           <Popover
             trigger="click"
             open={moreOpen}
-            onOpenChange={(visible) => {
-              setMoreOpen(visible)
-              if (!visible) {
-                requestAnimationFrame(() => moreBtnRef.current?.focus())
-              }
-            }}
+            onOpenChange={setMoreOpen}
             content={moreMenuContent}
             placement="topRight"
           >
             <button
               ref={moreBtnRef}
+              {...triggerProps}
               type="button"
               data-testid="control-more-menu"
-              className="p-2 min-h-8 [@media(pointer:coarse)]:min-h-11 rounded hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-              aria-label={t("playground:composer.toolsLabel", "Tools")}
-              aria-haspopup="menu"
+              className="p-2 min-h-8 [@media(pointer:coarse)]:min-h-11 rounded-lg hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              aria-label={toolsLabel}
               aria-expanded={moreOpen}
-              title={t("playground:composer.toolsLabel", "Tools")}
+              title={toolsLabel}
             >
               <MoreHorizontal className="size-4 text-text-subtle" />
             </button>

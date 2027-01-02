@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import (
     DaemonCapacityError,
 )
 from tldw_Server_API.app.core.Embeddings import provider_resolution
+from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.RAG.rag_service import hyde
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import (
@@ -1230,6 +1231,75 @@ async def test_standard_numeric_retry_provider_failure_degrades_and_stops(monkey
     assert result.metadata["numeric_fidelity"]["failure_code"] == "provider_configuration_invalid"
     assert "secret endpoint configuration detail" not in repr(result.metadata)
     assert "secret endpoint configuration detail" not in repr(result.errors)
+
+
+_LIMIT_REACHED = LLMQuotaExceededError(category="tokens", current=10, limit=10, message="limit reached", retry_after=60)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "second", "answer", "provider", "documents"),
+    [
+        # A canned text or an error must not replace the model's answer, whose [1] counts the first documents.
+        ("openai", "fallback", "first 99 [1]", "openai", ["base"]),
+        ("openai", RuntimeError("down"), "first 99 [1]", "openai", ["base"]),
+        ("openai", _LIMIT_REACHED, "first 99 [1]", "openai", ["base"]),
+        # A real second answer comes with its own provider and documents.
+        ("fallback", "openai", "second 99 [1]", "openai", ["better", "base"]),
+    ],
+)
+async def test_numeric_retry_keeps_answer_provider_and_documents_together(
+    monkeypatch, first, second, answer, provider, documents
+):
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+
+    def _doc(doc_id, score):
+        return Document(
+            id=doc_id, content=f"{doc_id} says 42.", metadata={}, source=DataSource.MEDIA_DB, score=score
+        )
+
+    retrieved = [[_doc("base", 0.6)], [_doc("better", 0.8)]]
+    outputs = [("first 99 [1]", first), ("second 99 [1]", second)]
+
+    class _Retriever:
+        def __init__(self, *args, **kwargs):
+            self.retrievers = {}
+
+        async def retrieve(self, *args, **kwargs):
+            return retrieved.pop(0)
+
+    class _Generator:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def generate(self, **kwargs):
+            text, outcome = outputs.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return {"answer": text, "provider": outcome}
+
+    numeric = SimpleNamespace(present=set(), missing=("99",), union_source_numbers={"42"})
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", _Retriever)
+    monkeypatch.setattr(unified_pipeline, "AnswerGenerator", _Generator)
+    monkeypatch.setattr(unified_pipeline, "check_numeric_fidelity", lambda *args, **kwargs: numeric)
+
+    result = await unified_pipeline.unified_rag_pipeline(
+        query="numeric retry",
+        sources=["media_db"],
+        media_db_path="media.db",
+        adaptive_hybrid_weights=False,
+        enable_cache=False,
+        enable_reranking=False,
+        enable_generation=True,
+        enable_numeric_fidelity=True,
+        numeric_fidelity_behavior="retry",
+    )
+
+    assert (retrieved, outputs) == ([], [])
+    assert result.generated_answer == answer
+    assert result.metadata["provider"] == provider
+    assert [doc["id"] if isinstance(doc, dict) else doc.id for doc in result.documents] == documents
 
 
 @pytest.mark.unit

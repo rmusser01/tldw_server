@@ -1,3 +1,4 @@
+import { toolbar } from "@/styles/tokens/toolbar"
 import type {
   NotesGraphEdge,
   NotesGraphEdgeType,
@@ -12,6 +13,13 @@ import {
   getNotesGraphEdgeLabel,
   groupNotesGraphEdgesByPair
 } from "./notes-manager-utils"
+
+const actionBase = `${toolbar.textControl} max-w-full justify-center border [overflow-wrap:anywhere] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50`
+export const graphAction = {
+  primary: `${actionBase} border-border bg-primary text-primary-foreground`,
+  secondary: `${actionBase} border-border bg-surface text-text`,
+  danger: `${actionBase} border-danger bg-surface text-danger`
+}
 
 const PAGE_SIZE = 100
 const GROUP_ORDER = ["outgoing", "incoming", "connected", "suggested"] as const
@@ -286,10 +294,12 @@ export const NotesSemanticRelationshipDetails: React.FC<
       onCreateManualLink ? (
         <button
           type="button"
-          className="mt-3 min-h-11 border border-border bg-primary px-3 text-sm text-primary-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50"
+          className={`mt-3 ${graphAction.primary}`}
           disabled={!isOnline || manualLinkPending}
           onClick={(event) => {
             const origin = event.currentTarget
+            // Capture the owner before conversion can unmount the source row.
+            const owner = origin.closest("[data-notes-graph-inspector], [data-notes-graph-workspace]")
             void onCreateManualLink(edge, origin).then((succeeded) => {
               requestAnimationFrame(() => {
                 const row = origin.closest<HTMLElement>(
@@ -298,7 +308,7 @@ export const NotesSemanticRelationshipDetails: React.FC<
                 const nextFocus = succeeded
                   ? row?.querySelector<HTMLButtonElement>(
                       '[data-testid="notes-graph-relationship-row"]'
-                    ) ?? document.getElementById("notes-graph-details-tab")
+                    ) ?? owner?.querySelector<HTMLButtonElement>("[data-notes-graph-details-tab]")
                   : origin
                 nextFocus?.focus()
               })
@@ -347,7 +357,7 @@ export const NotesGraphSuggestionReviewRow: React.FC<ReviewRowProps> = ({
         <button
           type="button"
           data-testid="notes-graph-relationship-row"
-          className="min-h-11 w-full break-words text-left font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          className={`${toolbar.targetHeight} max-w-full text-control [overflow-wrap:anywhere] w-full break-words text-left font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
           onClick={onSelect}>
           {title}
         </button>
@@ -395,7 +405,7 @@ export const NotesGraphSuggestionReviewRow: React.FC<ReviewRowProps> = ({
           {onAccept ? (
             <button
               type="button"
-              className="min-h-11 border border-border bg-primary px-3 text-sm text-primary-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50"
+              className={graphAction.primary}
               disabled={!isOnline || !canAccept}
               onClick={() => onAccept(item.id)}>
               {t("notesSearch.graphAcceptSuggestion", { title })}
@@ -404,7 +414,7 @@ export const NotesGraphSuggestionReviewRow: React.FC<ReviewRowProps> = ({
           {onReject ? (
             <button
               type="button"
-              className="min-h-11 border border-border bg-surface px-3 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50"
+              className={graphAction.secondary}
               disabled={!isOnline || !canReject}
               onClick={() => onReject(item.id)}>
               {t("notesSearch.graphRejectSuggestion", { title })}
@@ -433,6 +443,47 @@ type NotesGraphRelationshipsViewProps = BuildGroupsInput & {
   onDecideSuggestion?: NotesGraphSuggestionDecisionHandler
   manualLinkPendingEdgeIds?: ReadonlySet<string>
   queryIdentity?: string
+}
+
+type RelationshipControlsProps = Pick<NotesGraphRelationshipsViewProps, "onSelectNode" | "onSelectEdge"> & {
+  row: NotesGraphRelationshipRow
+  inList?: boolean
+}
+
+export function NotesGraphRelationshipControls({
+  row, onSelectNode, onSelectEdge, inList
+}: RelationshipControlsProps) {
+  const { t } = useTranslation("option")
+  // A relationship can appear in the list and the inspector at the same time.
+  const id = React.useId()
+  const edgeLabel = (type: NotesGraphEdgeType) =>
+    t(`notesSearch.graphEdgeType.${type}`, { defaultValue: getNotesGraphEdgeLabel(type) })
+
+  return (
+    <>
+      <button
+        type="button"
+        data-testid={inList ? "notes-graph-relationship-row" : undefined}
+        aria-describedby={`${id}-types`}
+        className={`${toolbar.targetHeight} block w-full text-left text-control text-text [overflow-wrap:anywhere] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
+        onClick={() => onSelectNode(row.counterpart.id)}>
+        <span id={`${id}-title`}>{row.counterpart.label}</span>
+      </button>
+      <p id={`${id}-types`} className="sr-only">{row.edgeTypes.map(edgeLabel).join(", ")}</p>
+      <div className="flex min-w-0 flex-wrap gap-1 pb-2">
+        {row.edges.map(edge => (
+          <button
+            key={edge.id}
+            type="button"
+            aria-describedby={`${id}-title`}
+            className={graphAction.secondary}
+            onClick={() => onSelectEdge?.(edge.id)}>
+            {edgeLabel(edge.type)}
+          </button>
+        ))}
+      </div>
+    </>
+  )
 }
 
 const NotesGraphRelationshipsView: React.FC<
@@ -636,36 +687,12 @@ const NotesGraphRelationshipsView: React.FC<
                         aria-posinset={setMetadata.position}
                         aria-setsize={setMetadata.setSize}
                         className="border-b border-border px-3 py-1">
-                        <button
-                          type="button"
-                          data-testid="notes-graph-relationship-row"
-                          aria-describedby={`${row.id}-types`}
-                          className="min-h-11 w-full break-words text-left text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-                          onClick={() => onSelectNode(row.counterpart.id)}>
-                          {row.counterpart.label}
-                        </button>
-                        <p id={`${row.id}-types`} className="sr-only">
-                          {row.edgeTypes
-                            .map((edgeType) =>
-                              t(`notesSearch.graphEdgeType.${edgeType}`, {
-                                defaultValue: getNotesGraphEdgeLabel(edgeType)
-                              })
-                            )
-                            .join(", ")}
-                        </p>
-                        <div className="flex min-w-0 flex-wrap gap-1 pb-2">
-                          {row.edges.map((edge) => (
-                            <button
-                              key={edge.id}
-                              type="button"
-                              className="min-h-9 border border-border bg-surface px-2 text-xs text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-                              onClick={() => onSelectEdge?.(edge.id)}>
-                              {t(`notesSearch.graphEdgeType.${edge.type}`, {
-                                defaultValue: getNotesGraphEdgeLabel(edge.type)
-                              })}
-                            </button>
-                          ))}
-                        </div>
+                        <NotesGraphRelationshipControls
+                          row={row}
+                          onSelectNode={onSelectNode}
+                          onSelectEdge={onSelectEdge}
+                          inList
+                        />
                         {row.edges
                           .filter((edge) => edge.type === "semantic")
                           .map((edge) => {
@@ -678,7 +705,7 @@ const NotesGraphRelationshipsView: React.FC<
                                 className="border-t border-border text-xs text-text">
                                 <summary
                                   data-testid="notes-graph-semantic-evidence-toggle"
-                                  className="min-h-11 cursor-pointer py-2 pl-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus">
+                                  className={`${toolbar.targetHeight} cursor-pointer py-1.5 text-control [overflow-wrap:anywhere] pl-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}>
                                   <span
                                     data-testid="notes-graph-semantic-treatment-label"
                                     className="font-semibold">
@@ -743,11 +770,11 @@ const NotesGraphRelationshipsView: React.FC<
       ) : null}
       {pageCount > 1 ? (
         <nav
-          className="flex items-center justify-between border-t border-border px-3 py-2"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-2"
           aria-label={t("notesSearch.graphRelationshipPages")}>
           <button
             type="button"
-            className="min-h-11 px-3 text-sm disabled:opacity-50"
+            className={graphAction.secondary}
             disabled={safePage === 0}
             onClick={() => setPage((current) => Math.max(0, current - 1))}>
             {t("notesSearch.graphPreviousPage")}
@@ -757,7 +784,7 @@ const NotesGraphRelationshipsView: React.FC<
           </span>
           <button
             type="button"
-            className="min-h-11 px-3 text-sm disabled:opacity-50"
+            className={graphAction.secondary}
             disabled={safePage >= pageCount - 1}
             onClick={() =>
               setPage((current) => Math.min(pageCount - 1, current + 1))

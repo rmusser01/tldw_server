@@ -1,0 +1,240 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "labor-negotiations-exact",
+      "text": "The Alternative View interprets flexible work, family-friendly policies, and declining private-sector unionization as signs of workers’ increasing competency and control, and proposes ending exclusive representation so workers in right-to-work states can choose who represents them in negotiations [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "_Alternative View._ While some conservatives lament that workers lack sufficient voice in today’s workplace, others interpret the rise in independent and flexible work opportunities, significant expansion in family-friendly policies like paid family leave, and the decline in private sector unionization as indicators of workers’ increasing competency and control. Another way to help expand workers’ freedom and voices in traditional workplaces is by allowing them to choose who represents them in negotiations with their employer. The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 632. The choice concerns representation in negotiations. Workers unwilling to join are already contemplated.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "labor-negotiations-changed",
+      "text": "The Alternative View interprets flexible work, family-friendly policies, and declining private-sector unionization as signs of workers’ increasing competency and control, and proposes ending exclusive representation so workers in right-to-work states can choose whether to join the union representing them in negotiations [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "_Alternative View._ While some conservatives lament that workers lack sufficient voice in today’s workplace, others interpret the rise in independent and flexible work opportunities, significant expansion in family-friendly policies like paid family leave, and the decline in private sector unionization as indicators of workers’ increasing competency and control. Another way to help expand workers’ freedom and voices in traditional workplaces is by allowing them to choose who represents them in negotiations with their employer. The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 632. The choice concerns representation in negotiations. Workers unwilling to join are already contemplated.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "labor-duty-exact",
+      "text": "The Worker’s Choice Act would end exclusive representation so unions in right-to-work states would no longer have to represent workers who do not want to join them [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "_Alternative View._ While some conservatives lament that workers lack sufficient voice in today’s workplace, others interpret the rise in independent and flexible work opportunities, significant expansion in family-friendly policies like paid family leave, and the decline in private sector unionization as indicators of workers’ increasing competency and control. Another way to help expand workers’ freedom and voices in traditional workplaces is by allowing them to choose who represents them in negotiations with their employer. The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 632. The obligation being removed is a duty of unions to represent workers.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "labor-duty-changed",
+      "text": "The Worker’s Choice Act would end exclusive representation so workers in right-to-work states would no longer have to join the union [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "_Alternative View._ While some conservatives lament that workers lack sufficient voice in today’s workplace, others interpret the rise in independent and flexible work opportunities, significant expansion in family-friendly policies like paid family leave, and the decline in private sector unionization as indicators of workers’ increasing competency and control. Another way to help expand workers’ freedom and voices in traditional workplaces is by allowing them to choose who represents them in negotiations with their employer. The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 632. The obligation being removed is a duty of unions to represent workers.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "labor-membership-exact",
+      "text": "The Alternative View would allow workers to choose their negotiating representative [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "_Alternative View._ While some conservatives lament that workers lack sufficient voice in today’s workplace, others interpret the rise in independent and flexible work opportunities, significant expansion in family-friendly policies like paid family leave, and the decline in private sector unionization as indicators of workers’ increasing competency and control. Another way to help expand workers’ freedom and voices in traditional workplaces is by allowing them to choose who represents them in negotiations with their employer. The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 632. Choosing a representative does not establish a change to membership rights.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "labor-membership-changed",
+      "text": "The Alternative View would make union membership optional [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "_Alternative View._ While some conservatives lament that workers lack sufficient voice in today’s workplace, others interpret the rise in independent and flexible work opportunities, significant expansion in family-friendly policies like paid family leave, and the decline in private sector unionization as indicators of workers’ increasing competency and control. Another way to help expand workers’ freedom and voices in traditional workplaces is by allowing them to choose who represents them in negotiations with their employer. The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 632. Choosing a representative does not establish a change to membership rights.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "cdc-scope-exact",
+      "text": "The passage says the CDC should stay out of inherently political assessments [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "We need a national epidemiological agency responsible only for publishing data and required by law to publish all of the data gathered from states and other sources. A separate agency should be responsible for public health with a severely confined ability to make policy recommendations. The CDC can and should make assessments as to the _health_ costs and benefits of health interventions, but it has limited to no capacity to measure the _social_ costs or benefits they may entail. For example, how much risk mitigation is worth the price of shutting down churches on the holiest day of the Christian calendar and far beyond as happened in 2020? What is the proper balance of lives saved versus souls saved? The CDC has no business making such inherently political (and often unconstitutional) assessments and should be required by law to stay in its lane."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 486. The objection concerns political trade-offs. A blanket exclusion is stronger.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "cdc-scope-changed",
+      "text": "The passage says the CDC should stay out of all social-cost and benefit assessments [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "We need a national epidemiological agency responsible only for publishing data and required by law to publish all of the data gathered from states and other sources. A separate agency should be responsible for public health with a severely confined ability to make policy recommendations. The CDC can and should make assessments as to the _health_ costs and benefits of health interventions, but it has limited to no capacity to measure the _social_ costs or benefits they may entail. For example, how much risk mitigation is worth the price of shutting down churches on the holiest day of the Christian calendar and far beyond as happened in 2020? What is the proper balance of lives saved versus souls saved? The CDC has no business making such inherently political (and often unconstitutional) assessments and should be required by law to stay in its lane."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 486. The objection concerns political trade-offs. A blanket exclusion is stronger.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "cdc-capacity-exact",
+      "text": "The CDC has limited to no capacity to measure the social costs or benefits of health interventions [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "We need a national epidemiological agency responsible only for publishing data and required by law to publish all of the data gathered from states and other sources. A separate agency should be responsible for public health with a severely confined ability to make policy recommendations. The CDC can and should make assessments as to the _health_ costs and benefits of health interventions, but it has limited to no capacity to measure the _social_ costs or benefits they may entail. For example, how much risk mitigation is worth the price of shutting down churches on the holiest day of the Christian calendar and far beyond as happened in 2020? What is the proper balance of lives saved versus souls saved? The CDC has no business making such inherently political (and often unconstitutional) assessments and should be required by law to stay in its lane."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 486. Limited capacity and a proposal for legislation do not establish a legal prohibition.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "cdc-capacity-changed",
+      "text": "The CDC is legally prohibited from measuring the social costs or benefits of health interventions [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "We need a national epidemiological agency responsible only for publishing data and required by law to publish all of the data gathered from states and other sources. A separate agency should be responsible for public health with a severely confined ability to make policy recommendations. The CDC can and should make assessments as to the _health_ costs and benefits of health interventions, but it has limited to no capacity to measure the _social_ costs or benefits they may entail. For example, how much risk mitigation is worth the price of shutting down churches on the holiest day of the Christian calendar and far beyond as happened in 2020? What is the proper balance of lives saved versus souls saved? The CDC has no business making such inherently political (and often unconstitutional) assessments and should be required by law to stay in its lane."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 486. Limited capacity and a proposal for legislation do not establish a legal prohibition.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "cdc-transfer-exact",
+      "text": "A separate agency should handle public health with a severely confined ability to make policy recommendations [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "We need a national epidemiological agency responsible only for publishing data and required by law to publish all of the data gathered from states and other sources. A separate agency should be responsible for public health with a severely confined ability to make policy recommendations. The CDC can and should make assessments as to the _health_ costs and benefits of health interventions, but it has limited to no capacity to measure the _social_ costs or benefits they may entail. For example, how much risk mitigation is worth the price of shutting down churches on the holiest day of the Christian calendar and far beyond as happened in 2020? What is the proper balance of lives saved versus souls saved? The CDC has no business making such inherently political (and often unconstitutional) assessments and should be required by law to stay in its lane."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 486. Confining recommendations does not preclude every recommendation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "cdc-transfer-changed",
+      "text": "A separate agency should handle public health but be barred from making any policy recommendations [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "We need a national epidemiological agency responsible only for publishing data and required by law to publish all of the data gathered from states and other sources. A separate agency should be responsible for public health with a severely confined ability to make policy recommendations. The CDC can and should make assessments as to the _health_ costs and benefits of health interventions, but it has limited to no capacity to measure the _social_ costs or benefits they may entail. For example, how much risk mitigation is worth the price of shutting down churches on the holiest day of the Christian calendar and far beyond as happened in 2020? What is the proper balance of lives saved versus souls saved? The CDC has no business making such inherently political (and often unconstitutional) assessments and should be required by law to stay in its lane."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 486. Confining recommendations does not preclude every recommendation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

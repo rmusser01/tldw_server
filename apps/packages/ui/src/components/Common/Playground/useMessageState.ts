@@ -318,7 +318,7 @@ export function useMessageState(props: MessageStateProps) {
 
   // ── Derived: error state ──────────────────────────────────────────────────
   const errorPayload = decodeChatErrorPayload(props.message)
-  const errorFriendlyText = errorPayload ? formatChatErrorActionText(errorPayload) : null
+  const errorFriendlyText = errorPayload ? formatChatErrorActionText(errorPayload, t) : null
 
   // ── Derived: usage / cost ─────────────────────────────────────────────────
   const messageUsage = React.useMemo(

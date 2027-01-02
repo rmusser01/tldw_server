@@ -56,6 +56,7 @@ async def test_storage_failure_after_successful_primary_generation_returns_stora
     logger_stub.error.assert_called_once_with("Error storing primary embeddings")
 
 
+@pytest.mark.usefixtures("local_hf_tokenizer_lookups")
 @pytest.mark.asyncio
 async def test_generation_failure_can_fall_back_and_succeed(monkeypatch, tmp_path):
     calls: list[tuple[str, str]] = []
@@ -113,6 +114,7 @@ async def test_generation_failure_can_fall_back_and_succeed(monkeypatch, tmp_pat
     logger_stub.warning.assert_called_once_with("Primary embedding generation failed; trying fallback model")
 
 
+@pytest.mark.usefixtures("local_hf_tokenizer_lookups")
 @pytest.mark.asyncio
 async def test_generation_failure_sanitizes_fallback_failure(monkeypatch, tmp_path):
     logger_stub = MagicMock()
@@ -154,6 +156,7 @@ async def test_generation_failure_sanitizes_fallback_failure(monkeypatch, tmp_pa
     logger_stub.error.assert_called_once_with("Fallback embedding generation failed")
 
 
+@pytest.mark.usefixtures("local_hf_tokenizer_lookups")
 @pytest.mark.asyncio
 async def test_generation_failure_sanitizes_fallback_storage_log(monkeypatch, tmp_path):
     logger_stub = MagicMock()

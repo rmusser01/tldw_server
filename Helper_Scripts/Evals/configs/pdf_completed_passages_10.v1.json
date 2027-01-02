@@ -1,0 +1,347 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "sinkholes",
+      "url": "https://pubs.usgs.gov/fs/2007/3060/pdf/FS2007-3060.pdf",
+      "source_sha256": "ed5f7106437d88b8235043dbce42dab4bc6f5af12e5e39a0cfcae7ea8327639b",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the common bowl-shaped sinkhole with a catastrophic collapse sinkhole. Explain how the ground above behaves as each one forms and which kind is rarer. Then say how many collapses the Missouri Department of Natural Resources examined and in which years, and how big most of them were. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "efa430be5dcc3508543a021814af7c4832d55e02d073a2d83462f0484503be20"
+            },
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "46bb21d2c71a0cc30dce0de3b88d553b9d363520677391590c9d7ca26bbaf0fc"
+            }
+          ],
+          "expected_source_facts": [
+            "Bowl-shaped: water carries soil particles into the conduit and the ground surface slumps down gradually into a small depression.",
+            "Collapse: the soil near the surface does not slump but forms a bridge over a growing void, which suddenly collapses when it can no longer span the hole.",
+            "Collapse sinkholes are rarer than bowl-shaped ones.",
+            "More than 160 reported collapses were examined between 1970 and 2007. Most were less than 10 feet in diameter and 10 feet deep."
+          ],
+          "evidence_anchors": [
+            "slumping down gradually",
+            "forming a bridge",
+            "more than 160 collapses",
+            "less than 10 feet"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about why sinkholes form. Include what makes an area of ground a sinkhole, the kinds of bedrock involved, why water can dissolve that rock, two human changes that can speed up the process, one weather condition linked to collapses, and whether collapses happen only in karst areas. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "efa430be5dcc3508543a021814af7c4832d55e02d073a2d83462f0484503be20"
+            },
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "46bb21d2c71a0cc30dce0de3b88d553b9d363520677391590c9d7ca26bbaf0fc"
+            }
+          ],
+          "expected_source_facts": [
+            "A sinkhole has no natural external surface drainage, so rain stays inside it and typically drains underground.",
+            "The bedrock is typically limestone, dolomite or gypsum.",
+            "Water becomes slightly acidic by absorbing carbon dioxide from the air and soil, so it dissolves the rock.",
+            "Two of: parking lots, streets, altered drainage from construction, roof guttering. They increase runoff into the ground.",
+            "Collapses are more frequent after intense rainstorms, with some evidence that droughts play a role.",
+            "Collapses are not limited to karst areas. They can form above old mines and from leaky pipes."
+          ],
+          "evidence_anchors": [
+            "no natural external surface drainage",
+            "slightly acidic",
+            "roof guttering",
+            "intense rainstorms",
+            "old mines"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "leave",
+      "url": "https://www.dol.gov/sites/dolgov/files/WHD/legacy/files/employeeguide.pdf",
+      "source_sha256": "911c8c2635a739e2255daf91fda3f703272b6e20352e39d4153be1a360f1463e",
+      "pdf_pages": 20,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the notice an employee must give for FMLA leave that is known in advance with the notice required when leave is needed unexpectedly. Then give the employer's deadline for telling the employee whether they are eligible, the employee's usual deadline for providing a requested medical certification, and the deadline for supplying information missing from it. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "48426a3b035e1ea65fe6c20082452ba563416295ae5806159e29c73c3992ac27"
+            },
+            {
+              "pdf_page": 10,
+              "extracted_page_sha256": "650b1683a7335341f874d4f2d234dcb3e2225e8f6523e9dc8a493b9498ef541c"
+            },
+            {
+              "pdf_page": 14,
+              "extracted_page_sha256": "e7b5dab12717a0a80598f09d6badbb7de1f705772487a5ae9e35712e43037579"
+            }
+          ],
+          "expected_source_facts": [
+            "Known in advance: at least 30 days' notice. If the need is learned of less than 30 days ahead, notice as soon as possible, generally the same or next work day.",
+            "Unexpected: inform the employer as soon as possible, following the usual notice or call-in procedures unless unable to.",
+            "The employer must give notice of eligibility within five business days of the first leave request.",
+            "Certification is due within 15 calendar days in most circumstances. Missing information is due within seven calendar days."
+          ],
+          "evidence_anchors": [
+            "30 days advance notice",
+            "need FMLA leave unexpectedly",
+            "five business days",
+            "15 calendar days",
+            "seven calendar days"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about who can take FMLA leave and what it protects. Include how long and how many hours an employee must have worked, the rule about the number of employees near the worksite, how much leave is available in a 12-month period, whether the leave is paid and whether an employer can require the use of saved paid leave, and what happens to health insurance and the job. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "984d37d2d26b7ec8767b2accdb9cf015bb07921d39078485fed7765ea932fd80"
+            },
+            {
+              "pdf_page": 6,
+              "extracted_page_sha256": "b685e5a7a05ba98c5f43d255fd23d798a4e46a978c7776451c5fe78e00cde92a"
+            },
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "fcb7805ba639b72a5c7d8ac7ae6e9ec470dda72914433bf8937dbc79d8a34446"
+            },
+            {
+              "pdf_page": 16,
+              "extracted_page_sha256": "4afedd261d373e912ef13061c48464c7186dbb2b9d241f35ef9b7d8032f166e8"
+            }
+          ],
+          "expected_source_facts": [
+            "The employee must have worked for the employer for at least 12 months, and at least 1,250 hours in the 12 months before the leave.",
+            "The employer must have at least 50 employees within 75 miles of the worksite.",
+            "Up to 12 weeks in any 12-month period, or up to 26 weeks to care for a covered servicemember.",
+            "The leave is unpaid, but the employee may use saved paid leave and the employer can require it.",
+            "The employer must continue health insurance and return the employee to the same or a nearly identical job."
+          ],
+          "evidence_anchors": [
+            "1250 hours",
+            "within 75 miles",
+            "up to 12 weeks",
+            "FMLA leave is unpaid leave",
+            "continue your health insurance"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "loan",
+      "url": "https://files.consumerfinance.gov/f/201503_cfpb_your-home-loan-toolkit-web.pdf",
+      "source_sha256": "eae4ec62ec46a96d1ac9157912f3fbaffa8f0c723da1407038257b2234c122e9",
+      "pdf_pages": 28,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Using the home loan toolkit's $180,000 example, compare paying points with receiving points as lender credits. For each choice, give the interest rate, the change in closing costs, the change in the monthly payment, and the kind of buyer it suits. Also say what one point equals on a $100,000 loan. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 11,
+              "extracted_page_sha256": "8e0a1052fd5a30197787e1ded7e61c0f134098c9677358e882cd305c25fb553a"
+            }
+          ],
+          "expected_source_facts": [
+            "One point is one percent of the loan, which is $1,000 on a $100,000 loan.",
+            "Paying points: $675 more in closing costs, a 4.875% rate and $14 less each month. It suits someone who plans to keep the mortgage for a long time and can pay more cash at closing.",
+            "Receiving points: $675 toward closing costs, a 5.125% rate and $14 more each month. It suits someone who does not want to pay a lot of cash upfront and can afford a larger payment."
+          ],
+          "evidence_anchors": [
+            "one percent of the loan",
+            "$14 less each month",
+            "$14 more each month",
+            "keep your mortgage for a long time"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a first-time home buyer about choosing a mortgage. Include how payments behave with a fixed-rate loan and with an adjustable-rate loan, what a down payment of 20% or more offers and what lenders usually require below that, what a balloon payment is, how a credit score below 700 matters, and whether receiving a Loan Estimate commits the buyer to the lender. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "de9938a26fd5c7d7b4e455e0a4138210db9dbc3f9ddc50b396328757ce35efd9"
+            },
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "e2526fd8548dcd312c5b16556edcbe0602f5093204d74fb69f92bed44cc4a14c"
+            },
+            {
+              "pdf_page": 10,
+              "extracted_page_sha256": "074becdba5fb6656e786ab7b5811ff5eb74515b685a9f799a7b10a818a6b5b75"
+            },
+            {
+              "pdf_page": 14,
+              "extracted_page_sha256": "5d8a86c1ad5f9f5b1b2cfe781192495c08f8fb289ca6bf20cf18ee8f50ff42b0"
+            }
+          ],
+          "expected_source_facts": [
+            "With a fixed rate the principal and interest payment stays the same. With an adjustable rate the payment often starts lower but could increase quickly.",
+            "A down payment of 20% or more likely provides the best rates and most options. Below that, lenders most likely require private mortgage insurance.",
+            "A balloon payment is a large payment, usually at the end of the repayment period, that could be as large as the entire balance.",
+            "A credit score below 700 will likely mean paying more for the mortgage.",
+            "Receiving a Loan Estimate does not commit the buyer to the lender."
+          ],
+          "evidence_anchors": [
+            "payment stays the same",
+            "private mortgage insurance",
+            "balloon payment could be as large",
+            "score is below 700",
+            "have not committed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sleep",
+      "url": "https://www.nhlbi.nih.gov/files/docs/public/sleep/healthy_sleep.pdf",
+      "source_sha256": "11747c5fed332670821a8a60bfd39880ad2f8df2ea576a2d9f49d8ebe2cc6751",
+      "pdf_pages": 72,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare stage 3 non-REM sleep with REM sleep. For each, say when in the night it mostly occurs, what happens to the muscles, and what happens to breathing and heart rate. Then give the share of an adult's total sleep time spent in each, and how the length of each changes as the night goes on. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 11,
+              "extracted_page_sha256": "6b9bf04a2a03b06f7930777398d979d704fe925c50d8e224c0f860c616317a5b"
+            },
+            {
+              "pdf_page": 12,
+              "extracted_page_sha256": "b973b9ba5bc26609816d817a9ad2de5fccdc2e9a414adb07d893040872e00be1"
+            }
+          ],
+          "expected_source_facts": [
+            "Stage 3 occurs soon after falling asleep and mostly in the first half of the night. REM first occurs about 60 to 90 minutes after falling asleep, with longer periods in the second half.",
+            "In stage 3 the muscles are relaxed and heart and breathing rates are slow.",
+            "In REM the arm and leg muscles are temporarily paralyzed, and breathing and heart rate are irregular or raised.",
+            "Each makes up about one-fifth of total sleep time.",
+            "As the night goes on, REM periods become longer and stage 3 becomes shorter."
+          ],
+          "evidence_anchors": [
+            "first half of the night",
+            "temporarily paralyzed",
+            "about one-fifth each",
+            "REM sleep time becomes longer"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about sleep apnea. Include what happens to breathing and why, how long and how often the pauses typically occur, how the diagnosis is confirmed, two changes in habits that may help, the most effective treatment for adults, and what happens if that treatment is stopped. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 44,
+              "extracted_page_sha256": "c6b1ea35df57063aa606f301100478d94b650e059c64118ec3b2261d66ddff72"
+            },
+            {
+              "pdf_page": 46,
+              "extracted_page_sha256": "ab647640d9c4ac4ea7970237762cfefc4a83e4b8f5cbf5d6ae0ee34ea1a7afce"
+            },
+            {
+              "pdf_page": 47,
+              "extracted_page_sha256": "10ee3140a286226ff38d304bf44b79597b8dd201474fdf75c2b5a1dc00c23185"
+            },
+            {
+              "pdf_page": 48,
+              "extracted_page_sha256": "82abb444a78295017ef950b1f522593f2c52ed6476d46a13468cd384e0aacf9d"
+            }
+          ],
+          "expected_source_facts": [
+            "Breathing briefly stops or becomes very shallow because the upper airway is partly or completely blocked.",
+            "Each pause typically lasts 10 to 120 seconds, and there may be 20 to 30 or more each hour of sleep.",
+            "The diagnosis must be confirmed with overnight sleep monitoring.",
+            "Two of: sleeping on the side; avoiding alcohol, smoking, sleeping pills or other sedating medicines; losing weight if overweight.",
+            "Continuous positive airway pressure (CPAP) is the most effective treatment for adults, and sleep apnea returns if it is stopped or used incorrectly."
+          ],
+          "evidence_anchors": [
+            "becomes very shallow",
+            "seconds and may occur",
+            "overnight sleep monitoring",
+            "on your side instead",
+            "most effective treatment for sleep apnea",
+            "will return if CPAP"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vehicles",
+      "url": "https://afdc.energy.gov/files/u/publication/electric-drive_vehicles.pdf",
+      "source_sha256": "46ed6d7f2c29d021c658ec8f2ef8e3defabd42124ec73bbb543617c7333379f0",
+      "pdf_pages": 4,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare all-electric vehicles with plug-in hybrid electric vehicles. For each, say what powers it, how its battery can be charged, how far it can go on battery power alone, and how much maintenance it needs. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "3da12a48da456a10a5ab0109d6e90a2333b3aabb1d04fcefe8ecd99a867000cb"
+            },
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "cc8d3b0bc4c9bff6b51bbc33c55f2cae1d12a521bda36497b96521b90b242c22"
+            },
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "4cfa5a9d3be5c06d5c2e088ff04d90b5cc6d45aeb4593288044df424a572fa94"
+            }
+          ],
+          "expected_source_facts": [
+            "All-electric vehicles run on one or more electric motors powered by a battery. Plug-in hybrids use a battery and electric motor plus an engine that burns another fuel, such as gasoline.",
+            "All-electric batteries are charged by plugging in and through regenerative braking. Plug-in hybrid batteries can also be charged by the engine.",
+            "All-electric range is about 110 to over 300 miles (the guide also says about 100 to 400). Plug-in hybrids go about 15 to 60 miles on battery power.",
+            "Plug-in hybrids need maintenance similar to conventional vehicles. All-electric vehicles need less because they have fewer moving parts and fluids to change."
+          ],
+          "evidence_anchors": [
+            "power a conventional engine",
+            "on battery power alone",
+            "fewer moving parts",
+            "through regenerative braking"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about charging an electric vehicle. Include the voltage and charging speed of Level 1 and of Level 2, what DC fast charging can add and how quickly, how many public charging outlets there are, one thing that affects actual range, and the typical battery warranty and expected battery life. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "4ecf7254a017bd7d95524a98cc6fd46cafaeab32cee56f749679148fb24f348b"
+            },
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "cc8d3b0bc4c9bff6b51bbc33c55f2cae1d12a521bda36497b96521b90b242c22"
+            }
+          ],
+          "expected_source_facts": [
+            "Level 1 uses a 110-volt household outlet and adds 2 to 5 miles of range per hour.",
+            "Level 2 uses 240 volts and adds 10 to 30 miles of range per hour.",
+            "DC fast charging can add 100 to 200 or more miles in as little as 30 minutes.",
+            "There are more than 140,000 public charging outlets.",
+            "One of: driving conditions, driving habits, battery size, climate controls.",
+            "The warranty typically covers 8 years or 100,000 miles, and expected battery life is 12 to 15 years under normal conditions."
+          ],
+          "evidence_anchors": [
+            "240-volt",
+            "as little as 30 minutes",
+            "140,000 public charging outlets",
+            "climate controls",
+            "100,000 miles"
+          ]
+        }
+      ]
+    }
+  ]
+}

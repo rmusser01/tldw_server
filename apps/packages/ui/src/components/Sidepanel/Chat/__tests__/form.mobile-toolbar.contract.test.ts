@@ -65,6 +65,12 @@ describe("sidepanel chat compact toolbar contract", () => {
     expect(characterControlsSheetSource).toContain("playground:characterRail.startTrackedPersona")
   })
 
+  it("uses shared sizes for compact captions, settings and actions", () => {
+    expect(chatFormSource).not.toMatch(/text-\[[\d.]+px\]/)
+    expect(chatFormSource).toContain("text-caption font-medium leading-tight")
+    expect(chatFormSource).toContain("text-control font-semibold")
+  })
+
   it("includes visible compact labels for key icon actions", () => {
     expect(chatFormSource).toContain("playground:actions.uploadShort")
     expect(chatFormSource).toContain("playground:voiceChat.toggleShort")

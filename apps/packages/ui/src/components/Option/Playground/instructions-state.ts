@@ -25,6 +25,11 @@ export type InstructionsSummary = {
 /** A server prompt picked in the sheet; Save copies it into the local library. */
 export type ServerInstructionsPick = { serverPromptId: number; title: string; systemText: string }
 
+export type ServerInstructionsUse = {
+  isCurrent: () => boolean
+  stage: (picked: ServerInstructionsPick) => void
+}
+
 export type InstructionsDraft = {
   text: string
   templateId: string | null

@@ -70,6 +70,41 @@ async def test_chunk_fts_integration_retrieves_matches():
     assert docs[0].metadata.get("chunk_type") == "text"
     assert docs[0].start_char == s2
 
+def _add_chunked_item(db: MediaDatabase, word: str) -> int:
+    """Store one item in the same library as an earlier search."""
+    key, _, _ = db.add_media_with_keywords(
+        url=f"local://{word}", owner_user_id=1, title="Orchard", media_type="web_document", content=word,
+        keywords=[], chunks=[{"text": word, "start_char": 0, "end_char": len(word), "chunk_type": "text"}],
+    )
+    return key
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_chunk_search_survives_later_ingestion_and_replacement(tmp_path):
+    """A vector hit must never hide an empty lexical lane for a later source."""
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    db = MediaDatabase(db_path=str(tmp_path / "orchard.db"), client_id="orchard")
+    with scoped_context(user_id=1):
+        first = _add_chunked_item(db, "pears")
+        db.ensure_chunk_fts()
+        second = _add_chunked_item(db, "quince")
+        retriever = MediaDBRetriever(None, RetrievalConfig(use_vector=False, use_fts=True, fts_level="chunk"), media_db=db)
+
+        async def hits(term: str, source: int) -> list[str]:
+            docs = await retriever.retrieve(term, allowed_media_ids=[source], enable_text_late_chunking=False)
+            return [d.content for d in docs if d.metadata.get("chunk_type") == "text"]
+
+        assert await hits("quince", second) == ["quince"]
+        assert not await hits("quince", first)
+        db.replace_unvectorized_chunk_snapshot(
+            second, [{"chunk_text": "lemons", "chunk_index": 0, "start_char": 0, "end_char": 6, "chunk_type": "text"}],
+        )
+        assert not await hits("quince", second)
+        assert await hits("lemons", second) == ["lemons"]
+        assert await hits("pears", first) == ["pears"]
+
 
 def _add_chunk(db: MediaDatabase, word: str) -> None:
     db.add_media_with_keywords(
@@ -81,7 +116,7 @@ def _add_chunk(db: MediaDatabase, word: str) -> None:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("state", ["unindexed", "empty", "primed", "deleted", "stale"])
+@pytest.mark.parametrize("state", ["unindexed", "empty", "primed", "partial", "deleted", "stale"])
 def test_sqlite_chunk_index_repair_before_repeated_queries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
@@ -100,7 +135,7 @@ def test_sqlite_chunk_index_repair_before_repeated_queries(
     db = MediaDatabase(path, client_id="test")
     try:
         if state != "empty":
-            _add_chunk(db, "Retired" if state == "stale" else "Gamma")
+            _add_chunk(db, {"stale": "Retired", "partial": "Indexed"}.get(state, "Gamma"))
         conn = db.get_connection()
         conn.execute(
             "CREATE VIRTUAL TABLE IF NOT EXISTS unvectorized_chunks_fts "
@@ -114,11 +149,11 @@ def test_sqlite_chunk_index_repair_before_repeated_queries(
         """)
         if state in {"deleted", "stale"}:
             conn.execute("UPDATE UnvectorizedMediaChunks SET deleted=1, version=version+1")
-        if state in {"primed", "stale"}:
+        if state in {"primed", "partial", "stale"}:
             conn.execute("INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('rebuild')")
         else:
             conn.execute("INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('delete-all')")
-        if state == "stale":
+        if state in {"partial", "stale"}:
             _add_chunk(db, "Gamma")
         if state == "unindexed":
             assert conn.execute("SELECT count(*) FROM unvectorized_chunks_fts").fetchone()[0] == 1
@@ -144,7 +179,9 @@ def test_sqlite_chunk_index_repair_before_repeated_queries(
         query_start = len(statements)
         for _ in range(3):
             docs = retriever._retrieve_chunk_fts("Gamma", "web_document")
-            assert [doc.content for doc in docs] == (["Gamma"] if state in {"unindexed", "primed", "stale"} else [])
+            assert [doc.content for doc in docs] == (
+                ["Gamma"] if state in {"unindexed", "primed", "partial", "stale"} else []
+            )
 
         queries = [sql.lower().strip() for sql in statements[query_start:]]
         assert sum("match" in sql and "bm25(unvectorized_chunks_fts)" in sql for sql in queries) == 3
@@ -154,7 +191,7 @@ def test_sqlite_chunk_index_repair_before_repeated_queries(
             assert not any(sql.startswith(("begin", "commit")) for sql in queries)
         assert not any("count(" in sql.lower() and "unvectorized_chunks_fts" in sql.lower() for sql in statements)
         assert sum("'rebuild'" in sql and "unvectorized_chunks_fts" in sql for sql in statements) == int(
-            state in {"unindexed", "stale"}
+            state in {"unindexed", "partial", "stale"}
         )
     finally:
         db.close_connection()

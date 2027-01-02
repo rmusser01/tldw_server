@@ -246,7 +246,7 @@ describe("Notes Graph permission boundary", () => {
     ).toBeInTheDocument()
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
     expect(
-      screen.getByRole("searchbox", { name: "Search loaded nodes" })
+      screen.getByRole("combobox", { name: "Search loaded nodes" })
     ).toBeInTheDocument()
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 30))
@@ -259,7 +259,7 @@ describe("Notes Graph permission boundary", () => {
     await setup()
     await screen.findByTestId("notes-graph-primary-view")
     fireEvent.change(
-      screen.getByRole("searchbox", { name: "Search loaded nodes" }),
+      screen.getByRole("combobox", { name: "Search loaded nodes" }),
       { target: { value: "Private" } }
     )
     expect(screen.getAllByText("Private Alpha note").length).toBeGreaterThan(0)
@@ -272,7 +272,7 @@ describe("Notes Graph permission boundary", () => {
       screen.queryByTestId("notes-graph-inspector-region")
     ).not.toBeInTheDocument()
     expect(
-      screen.queryByRole("searchbox", { name: "Search loaded nodes" })
+      screen.queryByRole("combobox", { name: "Search loaded nodes" })
     ).not.toBeInTheDocument()
     expect(screen.queryByText("Private Alpha note")).not.toBeInTheDocument()
     expect(

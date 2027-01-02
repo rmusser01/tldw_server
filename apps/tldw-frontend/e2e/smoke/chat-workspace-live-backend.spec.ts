@@ -991,7 +991,7 @@ test.describe("Chat Workspace live-backend smoke coverage", () => {
         .getByRole("button", { name: "Send message", exact: true })
         .click()
       await expect(
-        page.getByRole("region", { name: "Conversation history selection" }).getByRole("alert")
+        page.getByRole("region", { name: "Chat history selection" }).getByRole("alert")
       ).toBeVisible()
       const results = await new AxeBuilder({ page })
         .include('[data-testid="chat-workspace-page"]')
@@ -1274,7 +1274,7 @@ test.describe("Chat Workspace live-backend smoke coverage", () => {
     await page.getByRole("button", { name: "Send message" }).click()
 
     await expect(
-      page.getByRole("region", { name: "Conversation history selection" }).getByRole("alert")
+      page.getByRole("region", { name: "Chat history selection" }).getByRole("alert")
     ).toBeVisible()
     await expect(page.getByRole("button", { name: "Verify saved outcome" })).toBeVisible()
     await expect(page.getByText("Not known whether your message was saved")).toBeVisible()
@@ -1284,7 +1284,7 @@ test.describe("Chat Workspace live-backend smoke coverage", () => {
     await expect(
       page
         .getByRole("complementary", { name: "Chat workspace inspector" })
-        .getByText("Verify the saved outcome in conversation history before trying again.")
+        .getByText("Verify the saved outcome in chat history before trying again.")
     ).toBeVisible()
     await expect(page.getByLabel("Chat workspace message")).toHaveValue(draft)
     await expect(

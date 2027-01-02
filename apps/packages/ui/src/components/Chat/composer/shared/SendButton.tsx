@@ -1,3 +1,4 @@
+import { borderRadius } from "@/styles/tokens/borders"
 import React from "react"
 
 /**
@@ -8,7 +9,7 @@ import React from "react"
  * Shapes:
  *   - `rect`  — default rectangular button, "Send ⌘↩" desktop, ↩ compact.
  *               Used by V1 Terminal Stack and V3 Split Brief.
- *   - `round` — 36×36 circle with glyph only and a persistent glow.
+ *   - `round` — 40×40 circle with glyph only and a persistent glow.
  *               Used by V5 Radial Command.
  *
  * Compact density (sidepanel) hides the text label and kbd hint, leaving
@@ -45,12 +46,11 @@ export const SendButton: React.FC<SendButtonProps> = ({
     ? "bg-danger text-surface hover:brightness-110"
     : "bg-primary text-bg hover:[box-shadow:var(--glow-primary)]"
 
+  const base = "inline-flex shrink-0 items-center justify-center font-semibold transition-shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:min-h-11"
   if (shape === "round") {
-    // V5's Radial Command send — 36×36 circle, glyph-only, persistent glow.
-    // Compact shrinks to 32×32 but still exceeds WCAG 2.5.5 AAA floor.
-    const roundSize = compact ? "w-8 h-8 text-caption" : "w-9 h-9 text-body"
+    const roundSize = compact ? "size-8 text-caption" : "size-10 text-body"
     const roundGlow = stopping ? "" : " [box-shadow:var(--glow-primary)]"
-    const cls = `inline-flex items-center justify-center rounded-full ${roundSize} ${colors}${roundGlow} font-semibold transition-shadow${
+    const cls = `${base} ${borderRadius.full} ${roundSize} ${colors}${roundGlow}${
       disabled ? " opacity-50 cursor-not-allowed" : ""
     }`
     return (
@@ -67,13 +67,10 @@ export const SendButton: React.FC<SendButtonProps> = ({
   }
 
   // Rectangular (default) — V1 and V3.
-  // WCAG 2.5.5 Target Size (AAA): minimum 24×24 CSS px for non-standard
-  // form controls. Compact density must not fall below this floor.
   const size = compact
-    ? "min-w-[28px] min-h-[28px] px-2 py-1 text-caption"
-    : "px-3.5 py-1.5 text-body"
-  const rectShape = compact ? "rounded-sm" : "rounded-md"
-  const cls = `inline-flex items-center justify-center gap-1.5 ${size} ${rectShape} ${colors} font-semibold transition-shadow${
+    ? "min-w-7 min-h-7 px-2 py-1 text-caption"
+    : "min-h-10 max-w-full px-3.5 py-1.5 text-body [overflow-wrap:anywhere]"
+  const cls = `${base} gap-1.5 rounded-lg ${size} ${colors}${
     disabled ? " opacity-50 cursor-not-allowed" : ""
   }`
 

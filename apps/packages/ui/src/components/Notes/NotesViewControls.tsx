@@ -141,7 +141,7 @@ const NotesViewControls: React.FC<NotesViewControlsProps> = ({
                 if (!selected) onScopeChange(option)
               }}
               onKeyDown={(event) => handleRadioKeyDown(event, option)}
-              className={`rounded px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+              className={`rounded-lg px-2 text-control transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                 isMobileViewport ? 'min-h-[40px]' : 'min-h-[28px]'
               } ${
                 selected
@@ -162,7 +162,7 @@ const NotesViewControls: React.FC<NotesViewControlsProps> = ({
       </span>
       {scope !== 'trash' ? (
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-text-muted">
+          <span className="text-control text-text-muted">
             {t('option:notesSearch.viewSelectLabel', { defaultValue: 'View' })}
           </span>
           <Select
@@ -188,10 +188,10 @@ const NotesViewControls: React.FC<NotesViewControlsProps> = ({
               const view = viewOptions.find((candidate) => candidate.value === option.value)
               return (
                 <span className="flex flex-col py-0.5">
-                  <span className="text-sm text-text">{view?.label}</span>
+                  <span className="text-body text-text">{view?.label}</span>
                   <span
                     id={`${idBase}-${option.value}-description`}
-                    className="whitespace-normal text-[11px] leading-snug text-text-muted"
+                    className="whitespace-normal text-caption leading-snug text-text-muted"
                   >
                     {view?.description}
                   </span>

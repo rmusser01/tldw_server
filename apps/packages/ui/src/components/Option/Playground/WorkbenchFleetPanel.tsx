@@ -1,3 +1,5 @@
+import { useTranslation } from "react-i18next"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import React, { useState } from "react"
 import {
   AlertTriangle,
@@ -15,17 +17,20 @@ import type {
   WorktreeSummary,
 } from "@/services/execution-host/execution-host-types"
 
+type FleetResult = void | Promise<void | { refreshFailed: boolean }>
+
 export interface WorkbenchFleetPanelProps {
+  disconnected?: boolean
   parentSessionId: string | null
   childrenRuns: FleetChildSnapshot[]
   worktrees: WorktreeSummary[]
   usage?: ACPExtendedUsage | null
-  onCancelChild?: (childId: string) => void
-  onSteerChild?: (childId: string, content: string) => void
-  onFollowUpChild?: (childId: string, content: string) => void
-  onPreviewWorktreeDiff?: (worktreeId: string) => void
-  onApplyWorktree?: (worktreeId: string, baseCommit?: string) => void
-  onDiscardWorktree?: (worktreeId: string) => void
+  onCancelChild?: (childId: string) => FleetResult
+  onSteerChild?: (childId: string, content: string) => FleetResult
+  onFollowUpChild?: (childId: string, content: string) => FleetResult
+  onPreviewWorktreeDiff?: (worktreeId: string) => FleetResult
+  onApplyWorktree?: (worktreeId: string, baseCommit?: string) => FleetResult
+  onDiscardWorktree?: (worktreeId: string) => FleetResult
 }
 
 /**
@@ -36,6 +41,7 @@ export interface WorkbenchFleetPanelProps {
  * "Unknown" when estimated_cost_usd === null), and survivor Git worktree review cards.
  */
 export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
+  disconnected = false,
   parentSessionId,
   childrenRuns,
   worktrees,
@@ -49,6 +55,44 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
 }) => {
   const [steerDraftByChild, setSteerDraftByChild] = useState<Record<string, string>>({})
   const [confirmApplyWorktreeId, setConfirmApplyWorktreeId] = useState<string | null>(null)
+
+  const { t } = useTranslation(["playground", "common"])
+  const [pending, setPending] = useState<Record<string, string>>({})
+  const [notice, setNotice] = useState({ error: false, text: "" })
+
+  const actionProps = (
+    row: string,
+    action: string,
+    request: () => FleetResult,
+    success: string,
+    failure: string,
+    accepted?: () => void
+  ) => ({
+    disabled: disconnected,
+    "aria-disabled": disconnected || !!pending[row] || undefined,
+    "aria-busy": pending[row] === action,
+    onClick: async () => {
+      if (disconnected || pending[row]) return
+      setNotice({ error: false, text: "" })
+      setPending(prev => ({ ...prev, [row]: action }))
+      try {
+        const response = request()
+        const result = response && await response
+        accepted?.()
+        setNotice(result && result.refreshFailed
+          ? { error: true, text: success + " " + t("playground:fleetPanel.refresh", "Could not refresh the list. Check its status before making more changes.") }
+          : { error: false, text: success })
+      } catch (error) {
+        const recovery = action === "preview" ? "retry" : "reviewFleet"
+        setNotice({
+          error: true,
+          text: formatServerRequestErrorToast(error, failure, t, recovery, { connectionRecovery: recovery })
+        })
+      } finally {
+        setPending(prev => ({ ...prev, [row]: "" }))
+      }
+    }
+  })
 
   const formatCost = (cost: number | null | undefined): string => {
     if (cost === null || cost === undefined || !Number.isFinite(cost)) {
@@ -106,6 +150,13 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
         </div>
       </div>
 
+      <div role="status" className="empty:sr-only [overflow-wrap:anywhere]">
+        {disconnected ? t("playground:fleetPanel.disconnected", "Connect to the server to manage subagents and worktrees.") : !notice.error && notice.text}
+      </div>
+      {!disconnected && notice.error && (
+        <div role="alert" className="text-danger [overflow-wrap:anywhere]">{notice.text}</div>
+      )}
+
       {/* Subagent children tree */}
       <div className="space-y-2">
         <h3 className="font-semibold text-text">
@@ -146,8 +197,13 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                   {child.status === "running" && onCancelChild ? (
                     <button
                       type="button"
-                      onClick={() => onCancelChild(child.child_id)}
-                      className="min-h-7 shrink-0 rounded-md border border-danger/40 px-2 py-1 font-medium text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      {...actionProps(
+                        "child:" + child.child_id, "cancel",
+                        () => onCancelChild(child.child_id),
+                        t("playground:fleetPanel.cancel", "Cancellation requested."),
+                        t("playground:fleetPanel.cancelFailed", "Could not confirm cancellation.")
+                      )}
+                      className="min-h-7 shrink-0 rounded-lg border border-danger/40 px-2 py-1 font-medium text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     >
                       Cancel
                     </button>
@@ -165,25 +221,30 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                     <input
                       type="text"
                       value={draft}
-                      onChange={(e) =>
+                      onChange={({ target: { value } }) =>
                         setSteerDraftByChild((prev) => ({
                           ...prev,
-                          [child.child_id]: e.target.value,
+                          [child.child_id]: value,
                         }))
                       }
                       placeholder="Steer or follow up with subagent..."
                       aria-label={`Steer ${child.label || child.child_id}`}
-                      className="min-h-8 min-w-0 grow basis-36 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      className="min-h-8 min-w-0 grow basis-36 rounded-lg border border-border bg-surface2 px-2 py-1 text-caption text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     />
                     {onSteerChild ? (
                       <button
                         type="button"
-                        disabled={!draft.trim()}
-                        onClick={() => {
-                          onSteerChild(child.child_id, draft.trim())
-                          setSteerDraftByChild((prev) => ({ ...prev, [child.child_id]: "" }))
-                        }}
-                        className="inline-flex min-h-8 items-center gap-1 rounded-md bg-primary px-2 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+                        {...actionProps(
+                          "child:" + child.child_id, "steer",
+                          () => onSteerChild(child.child_id, draft.trim()),
+                          t("playground:fleetPanel.steer", "Instruction queued."),
+                          t("playground:fleetPanel.steerFailed", "Could not confirm the instruction."),
+                          () => setSteerDraftByChild(prev => prev[child.child_id] === draft
+                            ? { ...prev, [child.child_id]: "" }
+                            : prev)
+                        )}
+                        disabled={disconnected || !draft.trim()}
+                        className="inline-flex min-h-8 items-center gap-1 rounded-lg bg-primary px-2 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
                       >
                         <Send className="size-3" aria-hidden="true" />
                         Steer
@@ -238,8 +299,13 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                 {onPreviewWorktreeDiff && wt.status === "active" ? (
                   <button
                     type="button"
-                    onClick={() => onPreviewWorktreeDiff(wt.worktree_id)}
-                    className="min-h-7 rounded-md border border-border bg-surface2 px-2 py-1 text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    {...actionProps(
+                      "tree:" + wt.worktree_id, "preview",
+                      () => onPreviewWorktreeDiff(wt.worktree_id),
+                      t("playground:fleetPanel.preview", "Worktree comparison loaded."),
+                      t("playground:fleetPanel.previewFailed", "Could not load the worktree comparison.")
+                    )}
+                    className="min-h-7 rounded-lg border border-border bg-surface2 px-2 py-1 text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     View Diff
                   </button>
@@ -247,8 +313,13 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                 {onDiscardWorktree && wt.status !== "discarded" ? (
                   <button
                     type="button"
-                    onClick={() => onDiscardWorktree(wt.worktree_id)}
-                    className="inline-flex min-h-7 items-center gap-1 rounded-md border border-danger/40 px-2 py-1 text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    {...actionProps(
+                      "tree:" + wt.worktree_id, "discard",
+                      () => onDiscardWorktree(wt.worktree_id),
+                      t("playground:fleetPanel.discard", "Worktree discarded."),
+                      t("playground:fleetPanel.discardFailed", "Could not confirm worktree removal.")
+                    )}
+                    className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-danger/40 px-2 py-1 text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     <Trash2 className="size-3" aria-hidden="true" />
                     Discard
@@ -258,19 +329,23 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                   confirmApplyWorktreeId === wt.worktree_id ? (
                     <button
                       type="button"
-                      onClick={() => {
-                        setConfirmApplyWorktreeId(null)
-                        onApplyWorktree(wt.worktree_id, wt.base_commit)
-                      }}
-                      className="min-h-7 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      {...actionProps(
+                        "tree:" + wt.worktree_id, "apply",
+                        () => onApplyWorktree(wt.worktree_id, wt.base_commit),
+                        t("playground:fleetPanel.apply", "Worktree applied."),
+                        t("playground:fleetPanel.applyFailed", "Could not confirm the worktree changes."),
+                        () => setConfirmApplyWorktreeId(null)
+                      )}
+                      className="min-h-7 rounded-lg bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     >
                       Confirm Apply
                     </button>
                   ) : (
                     <button
                       type="button"
+                      disabled={disconnected || !!pending["tree:" + wt.worktree_id]}
                       onClick={() => setConfirmApplyWorktreeId(wt.worktree_id)}
-                      className="min-h-7 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      className="min-h-7 rounded-lg bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     >
                       Apply to Workspace
                     </button>

@@ -83,13 +83,18 @@ describe("Chat model picker accessibility", () => {
     />
   }
 
-  it("advertises the menu it opens, preserving full model names", async () => {
+  it("links to the picker dialog and its results, preserving full model names", async () => {
     render(<ConfigProvider theme={{ token: { motion: false } }}><Selector /></ConfigProvider>)
     const trigger = screen.getByRole("button", { name: "Llama.cpp / Gemma" })
-    expect(trigger).toHaveAttribute("aria-haspopup", "menu")
+    expect(trigger).toHaveAttribute("aria-haspopup", "dialog")
+    expect(trigger).not.toHaveAttribute("aria-controls")
     fireEvent.click(trigger)
     const option = await screen.findByRole("menuitem", { name: "A model with a very long full name" })
     await waitFor(() => expect(option).toBeVisible())
+    const dialog = screen.getByRole("dialog", { name: "Choose model" })
+    expect(trigger).toHaveAttribute("aria-controls", dialog.id)
+    expect(dialog).toContainElement(screen.getByRole("menu", { name: "Model results" }))
+    expect(dialog).toContainElement(option)
   })
 
   it.each([false, true])("lets Escape dismiss from the search control in catalog=%s", async catalog => {
@@ -137,12 +142,28 @@ describe("Chat model picker accessibility", () => {
     await user.tab()
     await user.tab()
     await user.tab()
-    expect(screen.getByRole("link", { name: "Help me choose a model" })).toHaveFocus()
+    const help = screen.getByRole("link", { name: "Help me choose a model" })
+    expect(help).toHaveFocus()
+    // user-event models native Tab from the original target, even when keydown moved focus.
+    expect(fireEvent.keyDown(help, { key: "Tab" })).toBe(true)
+    expect(trigger).toHaveFocus()
     await user.tab()
-    expect(document.body).toHaveFocus()
-    await user.tab()
-    expect(screen.getByRole("button", { name: "Before picker" })).toHaveFocus()
+    expect(screen.getByRole("button", { name: "After picker" })).toHaveFocus()
+    expect(trigger).not.toHaveAttribute("aria-controls")
     expect(trigger).toHaveAttribute("aria-expanded", "false")
+  })
+
+  it.each([false, true])("returns to the trigger on Shift+Tab from the first control in catalog=%s", async catalog => {
+    const user = userEvent.setup()
+    render(<ConfigProvider theme={{ token: { motion: false } }}><Selector catalog={catalog} /><button>After</button></ConfigProvider>)
+    const trigger = screen.getByTestId("model-selector")
+    await user.click(trigger)
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Search models" })).toHaveFocus())
+    if (catalog) await user.tab({ shift: true })
+    await user.tab({ shift: true })
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    expect(trigger).not.toHaveAttribute("aria-controls")
   })
 
   it("closes an open picker once when its trigger is clicked from Search", async () => {

@@ -26,12 +26,12 @@ def test_workspace_rate_limit_policy_contract_values() -> None:
 
 def test_workspace_routes_include_expected_rbac_rate_limits() -> None:
     route_resources = {
-        (route.path, next(iter(sorted(route.methods or [])))): [
+        (route.path, method): [
             getattr(dependency.call, "_tldw_rate_limit_resource", None)
             for dependency in route.dependant.dependencies
         ]
         for route in workspaces_ep.router.routes
-        if getattr(route, "path", "").startswith("/")
+        for method in getattr(route, "methods", ()) or ()
     }
 
     assert WORKSPACES_READ_RATE_LIMIT_RESOURCE in route_resources[("/", "GET")]
@@ -54,6 +54,8 @@ def test_workspace_routes_include_expected_rbac_rate_limits() -> None:
     assert WORKSPACES_DELETE_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/source-views/{view_id}", "DELETE")]
 
     assert WORKSPACES_READ_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/artifacts", "GET")]
+    assert WORKSPACES_READ_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/artifact-revisions", "GET")]
+    assert WORKSPACES_READ_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/artifacts/{artifact_id}", "GET")]
     assert WORKSPACES_WRITE_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/artifacts", "POST")]
     assert WORKSPACES_WRITE_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/artifacts/{artifact_id}", "PUT")]
     assert WORKSPACES_DELETE_RATE_LIMIT_RESOURCE in route_resources[("/{workspace_id}/artifacts/{artifact_id}", "DELETE")]

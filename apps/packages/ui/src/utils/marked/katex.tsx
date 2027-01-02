@@ -48,7 +48,7 @@ interface MarkedExtension {
     this: TokenizerThis,
     src: string,
     tokens: MarkedToken[]
-  ) => KatexToken | void
+  ) => KatexToken | undefined
   renderer: (token: KatexToken) => string
 }
 
@@ -127,7 +127,7 @@ function inlineKatex(
       this: TokenizerThis,
       src: string,
       tokens: MarkedToken[]
-    ): KatexToken | void {
+    ): KatexToken | undefined {
       const match = src.match(ruleReg)
       if (match) {
         return {
@@ -153,7 +153,7 @@ function blockKatex(
       this: TokenizerThis,
       src: string,
       tokens: MarkedToken[]
-    ): KatexToken | void {
+    ): KatexToken | undefined {
       const match = src.match(blockRule)
       if (match) {
         return {

@@ -1,3 +1,5 @@
+import { WorkspaceSkipLink } from '@/components/Common/WorkspaceFrame'
+import { WorkspaceTitle } from '@/components/Common/WorkspaceTitle'
 import React, { useMemo } from 'react'
 import { Button, Tooltip, Typography, theme } from 'antd'
 import type { MenuProps } from 'antd'
@@ -29,6 +31,7 @@ import {
 
 interface NotesEditorHeaderProps {
   title: string
+  onEditTitle?: () => void
   selectedId: string | number | null
   backlinkConversationId: string | null
   backlinkConversationLabel: string | null
@@ -77,6 +80,7 @@ interface NotesEditorHeaderProps {
   onDelete: () => void
   studioBadgeLabel?: string | null
   showInspectorToggle?: boolean
+  inspectorId?: string
   inspectorOpen?: boolean
   onToggleInspector?: () => void
   inspectorToggleRef?: React.Ref<HTMLButtonElement>
@@ -84,6 +88,7 @@ interface NotesEditorHeaderProps {
 
 const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   title,
+  onEditTitle,
   selectedId,
   backlinkConversationId,
   backlinkConversationLabel,
@@ -131,6 +136,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   onDelete,
   studioBadgeLabel = null,
   showInspectorToggle = false,
+  inspectorId,
   inspectorOpen = false,
   onToggleInspector,
   inspectorToggleRef,
@@ -289,7 +295,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         organizeChildren.push({
           key: 'open-conversation',
           label: t('option:notesSearch.openConversation', {
-            defaultValue: 'Open linked conversation'
+            defaultValue: 'Open linked chat'
           }),
           icon: (<LinkIcon className="w-4 h-4" />)
         })
@@ -509,7 +515,12 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
             className="!mb-0 max-w-full truncate !text-text"
             style={{ fontSize: token.fontSizeHeading5, lineHeight: token.lineHeightHeading5 }}
           >
-            {displayTitle}
+            <WorkspaceTitle
+              onEdit={editorDisabled ? undefined : onEditTitle}
+              editLabel={t('option:notesSearch.editNoteTitle', { defaultValue: 'Edit note title' })}
+            >
+              {displayTitle}
+            </WorkspaceTitle>
           </Typography.Title>
           {studioBadgeLabel ? (
             <span className="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-caption font-medium text-primary">
@@ -529,7 +540,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
           <div className="text-xs text-primary">
             {backlinkConversationLabel
               ? `${t('option:notesSearch.linkedConversation', {
-                  defaultValue: 'Linked to conversation'
+                  defaultValue: 'Linked to chat'
                 })}: `
               : null}
             <Tooltip title={conversationDebugTooltip}>
@@ -734,7 +745,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
               type={inspectorOpen ? 'primary' : 'default'}
               icon={<PanelRightIcon className="w-4 h-4" />}
               className={touchTargetIconOnlyClass}
-              aria-pressed={inspectorOpen}
+              aria-expanded={inspectorOpen}
+              aria-controls={inspectorOpen ? inspectorId : undefined}
               aria-label={t('option:notesSearch.inspectorToggleAria', {
                 defaultValue: 'Toggle note inspector'
               })}
@@ -744,6 +756,13 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
             />
           </Tooltip>
         ) : null}
+
+        {showInspectorToggle && inspectorOpen && inspectorId && (
+          <WorkspaceSkipLink
+            targetId={inspectorId}
+            label={t('option:notesSearch.skipToInspector', { defaultValue: 'Skip to note inspector' })}
+          />
+        )}
 
         {/* Overflow "More actions" menu */}
         <MenuButton

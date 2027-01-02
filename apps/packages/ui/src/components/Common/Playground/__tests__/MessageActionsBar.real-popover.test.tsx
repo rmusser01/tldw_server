@@ -78,6 +78,8 @@ describe("real AntD message action triggers", () => {
     const trigger = screen.getAllByRole("button", { name: "More actions" })
       .find((button) => button.dataset.testid !== "message-actions-overflow-chip")
     if (!trigger) throw new Error("Actual IconButton More trigger is missing")
+    expect(trigger).toHaveClass("rounded-lg", "min-h-[44px]")
+    expect(trigger.className).not.toMatch(/rounded-(full|md)\b/)
     expect(trigger.querySelector("svg.lucide-ellipsis")).not.toBeNull()
     expect(screen.queryByRole("menuitem", { name: "Save to Notes" })).not.toBeInTheDocument()
     expect(props.onSaveKnowledge).not.toHaveBeenCalled()

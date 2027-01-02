@@ -41,7 +41,7 @@ from tldw_Server_API.tests.helpers.embedding_policy import (
     set_provider_override,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("local_hf_tokenizer_lookups")]
 
 ST_MODULE = "tldw_Server_API.app.core.Embeddings.sync_loop_thread"
 THREAD = "embeddings-sync-loop"

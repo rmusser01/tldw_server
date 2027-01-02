@@ -33,6 +33,8 @@ atomic fail-closed results while eliminating that startup amplification.
   the four-byte prefix; encoded bytes remain independent of character admission.
 - Keep one inherited two-second deadline across admission, serialization, child
   startup and all fields; four active workers per API PID, no queue or retry.
+  (Changed on 2026-12-23 by ADR-358: two seconds for matching all fields, and ten
+  more for waiting for a slot and starting the child.)
 - One child evaluates fields independently, not by concatenation. It executes
   existing PolicyEvaluator redaction semantics, not another regex algorithm.
 - Check count/aggregate sizes before encoding and prospective output growth

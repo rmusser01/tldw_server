@@ -5,8 +5,9 @@
  * Includes message content, metadata, and action buttons.
  */
 
-import React, { useMemo } from 'react'
-import DOMPurify from 'dompurify'
+import React from 'react'
+import { MarkdownPreview } from '@/components/Common/MarkdownPreview'
+import { useTimelineHighlights } from './useTimelineHighlights'
 import { Button, Typography, Tag, Tooltip, Space, Divider } from 'antd'
 import {
   CloseOutlined,
@@ -21,12 +22,12 @@ import {
 } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import { useTimelineStore } from '@/store/timeline'
-import { timelineSearch } from '@/services/timeline'
+import type { TimelineNode } from '@/services/timeline'
 import { db } from '@/db/dexie/schema'
 import { TIMELINE_ACTION_EVENT, type TimelineAction } from '@/utils/timeline-actions'
 import { useAntdMessage } from '@/hooks/useAntdMessage'
 
-const { Text, Paragraph } = Typography
+const { Text } = Typography
 
 // ============================================================================
 // Component
@@ -37,8 +38,95 @@ export const NodeInfoPanel: React.FC = () => {
     if (!s.selectedNodeId) return null
     return s.getNodeById(s.selectedNodeId) || null
   })
-  const searchQuery = useTimelineStore((s) => s.searchQuery)
+  const highlights = useTimelineHighlights()
   const selectNode = useTimelineStore((s) => s.selectNode)
+  const { t } = useTranslation(['common'])
+
+  if (!node) return null
+
+  // Format timestamp
+  const formattedTime = new Date(node.timestamp).toLocaleString()
+
+  // Role icon
+  const RoleIcon = node.role === 'user'
+    ? UserOutlined
+    : node.role === 'assistant'
+      ? RobotOutlined
+      : SettingOutlined
+
+  // Role color
+  const roleColor = node.role === 'user'
+    ? 'blue'
+    : node.role === 'assistant'
+      ? 'green'
+      : 'gray'
+
+  return (
+    <div className="node-info-panel absolute right-0 top-0 bottom-0 z-20 flex w-80 flex-col overflow-y-auto border-l border-border bg-surface p-4">
+      {/* Header */}
+      <div className="flex items-center justify-between">
+        <div className="flex items-center">
+          <RoleIcon className="mr-2" />
+          <Text strong className="capitalize">
+            {node.role}
+          </Text>
+          <Tag color={roleColor} className="ml-2">
+            {node.sender_name || node.role}
+          </Tag>
+        </div>
+        <Button
+          type="text"
+          icon={<CloseOutlined />}
+          aria-label={t('common:timeline.closeDetails', { defaultValue: 'Close message details' })}
+          onClick={() => selectNode(null)}
+          size="small"
+        />
+      </div>
+
+      {/* Metadata */}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <Text type="secondary" className="text-xs">
+          {formattedTime}
+        </Text>
+        {node.is_swipe && (
+          <Tag color="orange">
+            Alternative Response
+          </Tag>
+        )}
+        {node.has_swipes && (
+          <Tag color="gold">
+            {node.swipe_count} alternative{node.swipe_count !== 1 ? 's' : ''}
+          </Tag>
+        )}
+      </div>
+
+      <Divider className="my-3" />
+
+      {/* Content */}
+      <div
+        role="region"
+        aria-label={t('common:timeline.content', { defaultValue: 'Message content' })}
+        className="min-w-0 flex-1 overflow-y-auto max-h-[300px] [overflow-wrap:anywhere]"
+      >
+        <MarkdownPreview
+          content={node.content}
+          searchQuery={highlights.get(node.id)}
+          nestHeadings
+          allowExternalImages={false}
+        />
+      </div>
+
+      <Divider className="my-3" />
+
+      <TimelineMessageActions node={node} graphControls />
+    </div>
+  )
+}
+
+export function TimelineMessageActions({ node, graphControls = false }: {
+  node: TimelineNode
+  graphControls?: boolean
+}) {
   const toggleSwipeExpansion = useTimelineStore((s) => s.toggleSwipeExpansion)
   const expandedSwipeNodes = useTimelineStore((s) => s.expandedSwipeNodes)
   const closeTimeline = useTimelineStore((s) => s.closeTimeline)
@@ -46,25 +134,9 @@ export const NodeInfoPanel: React.FC = () => {
   const { t } = useTranslation(['common'])
   const message = useAntdMessage()
 
-  // Get highlighted content if search is active
-  const highlightedContent = useMemo(() => {
-    if (!node || !searchQuery) return null
-
-    const fragments = timelineSearch.parseQueryFragments(searchQuery)
-    if (fragments.length === 0) return null
-
-    // highlightMatches escapes node.content and only injects <mark> tags.
-    return timelineSearch.highlightMatches(node.content, fragments)
-  }, [node, searchQuery])
-
-  const messageIds = useMemo(
-    () => node?.message_ids ?? [],
-    [node?.message_ids]
-  )
-  const historyIds = useMemo(
-    () => node?.history_ids ?? [],
-    [node?.history_ids]
-  )
+  const messageIds = node.message_ids
+  const historyIds = node.history_ids
+  const historyCount = historyIds.length
   const hasMessage = messageIds.length > 0
   const resolveMessageTarget = React.useCallback(async () => {
     if (messageIds.length === 0) return null
@@ -155,8 +227,6 @@ export const NodeInfoPanel: React.FC = () => {
     void handleTimelineAction('edit')
   }, [handleTimelineAction])
 
-  if (!node) return null
-
   const isSwipeExpanded = expandedSwipeNodes.has(node.id)
   const canEditMessage = hasMessage && node.role === 'user'
   const canBranchFromMessage = hasMessage && node.role === 'assistant'
@@ -164,157 +234,77 @@ export const NodeInfoPanel: React.FC = () => {
   const branchFromHereLabel = t('common:timeline.branchFromHere', 'Branch from Here')
   const editMessageLabel = t('common:timeline.editMessage', 'Edit Message')
 
-  // Format timestamp
-  const formattedTime = new Date(node.timestamp).toLocaleString()
-  const historyCount = historyIds.length
-
-  // Role icon
-  const RoleIcon = node.role === 'user'
-    ? UserOutlined
-    : node.role === 'assistant'
-      ? RobotOutlined
-      : SettingOutlined
-
-  // Role color
-  const roleColor = node.role === 'user'
-    ? 'blue'
-    : node.role === 'assistant'
-      ? 'green'
-      : 'gray'
-
   return (
-    <div className="node-info-panel absolute right-0 top-0 bottom-0 z-20 flex w-80 flex-col overflow-y-auto border-l border-border bg-surface p-4">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center">
-          <RoleIcon className="mr-2" />
-          <Text strong className="capitalize">
-            {node.role}
-          </Text>
-          <Tag color={roleColor} className="ml-2">
-            {node.sender_name || node.role}
-          </Tag>
-        </div>
+    <div className="mt-auto">
+      <Space orientation="vertical" className="w-full">
+        {/* Navigate to message */}
         <Button
-          type="text"
-          icon={<CloseOutlined />}
-          onClick={() => selectNode(null)}
-          size="small"
-        />
-      </div>
+          type="primary"
+          icon={<SendOutlined />}
+          block
+          disabled={!hasMessage}
+          onClick={handleGoToMessage}
+        >
+          {goToMessageLabel}
+        </Button>
 
-      {/* Metadata */}
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Text type="secondary" className="text-xs">
-          {formattedTime}
-        </Text>
-        {node.is_swipe && (
-          <Tag color="orange">
-            Alternative Response
-          </Tag>
-        )}
-        {node.has_swipes && (
-          <Tag color="gold">
-            {node.swipe_count} alternative{node.swipe_count !== 1 ? 's' : ''}
-          </Tag>
-        )}
-      </div>
+        {/* Branch from here */}
+        <Button
+          icon={<BranchesOutlined />}
+          block
+          disabled={!canBranchFromMessage}
+          onClick={handleBranchFromMessage}
+        >
+          {branchFromHereLabel}
+        </Button>
 
-      <Divider className="my-3" />
-
-      {/* Content */}
-      <div className="flex-1 overflow-y-auto max-h-[300px]">
-        {highlightedContent ? (
-          <div
-            className="text-sm leading-relaxed"
-            role="region"
-            aria-label={t('common:nodeContent', { defaultValue: 'Node content' })}
-            dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(highlightedContent) }}
-          />
-        ) : (
-          <Paragraph
-            className="whitespace-pre-wrap break-words !mb-0 text-sm leading-relaxed"
-          >
-            {node.content}
-          </Paragraph>
-        )}
-      </div>
-
-      <Divider className="my-3" />
-
-      {/* Actions */}
-      <div className="mt-auto">
-        <Space orientation="vertical" className="w-full">
-          {/* Navigate to message */}
+        {/* Edit message */}
+        {node.role === 'user' && (
           <Button
-            type="primary"
-            icon={<SendOutlined />}
+            icon={<EditOutlined />}
             block
-            disabled={!hasMessage}
-            onClick={handleGoToMessage}
+            disabled={!canEditMessage}
+            onClick={handleEditMessage}
           >
-            {goToMessageLabel}
+            {editMessageLabel}
           </Button>
+        )}
 
-          {/* Branch from here */}
-          <Button
-            icon={<BranchesOutlined />}
-            block
-            disabled={!canBranchFromMessage}
-            onClick={handleBranchFromMessage}
-          >
-            {branchFromHereLabel}
-          </Button>
-
-          {/* Edit message */}
-          {node.role === 'user' && (
-            <Button
-              icon={<EditOutlined />}
-              block
-              disabled={!canEditMessage}
-              onClick={handleEditMessage}
-            >
-              {editMessageLabel}
-            </Button>
-          )}
-
-          {/* Regenerate response */}
-          {node.role === 'assistant' && (
-            <Tooltip title="Not yet available">
-              <span className="inline-block w-full">
-                <Button icon={<ReloadOutlined />} block disabled>
-                  Regenerate Response
-                </Button>
-              </span>
-            </Tooltip>
-          )}
-
-          {/* Toggle swipes */}
-          {node.has_swipes && (
-            <Tooltip title={isSwipeExpanded ? 'Hide alternatives' : 'Show alternatives'}>
-              <Button
-                icon={<SwapOutlined />}
-                block
-                onClick={() => toggleSwipeExpansion(node.id)}
-              >
-                {isSwipeExpanded ? 'Hide' : 'Show'} Alternatives ({node.swipe_count})
+        {/* Regenerate response */}
+        {graphControls && node.role === 'assistant' && (
+          <Tooltip title="Not yet available">
+            <span className="inline-block w-full">
+              <Button icon={<ReloadOutlined />} block disabled>
+                Regenerate Response
               </Button>
-            </Tooltip>
-          )}
-        </Space>
-        {/* Conversation info */}
-        {historyCount > 1 && (
-          <>
-            <Divider className="my-3" />
-            <div className="text-center">
-              <Text type="secondary" className="text-xs">
-                Present in {historyCount} conversation{historyCount !== 1 ? 's' : ''}
-              </Text>
-            </div>
-          </>
+            </span>
+          </Tooltip>
         )}
-      </div>
 
+        {/* Toggle swipes */}
+        {graphControls && node.has_swipes && (
+          <Tooltip title={isSwipeExpanded ? 'Hide alternatives' : 'Show alternatives'}>
+            <Button
+              icon={<SwapOutlined />}
+              block
+              onClick={() => toggleSwipeExpansion(node.id)}
+            >
+              {isSwipeExpanded ? 'Hide' : 'Show'} Alternatives ({node.swipe_count})
+            </Button>
+          </Tooltip>
+        )}
+      </Space>
+      {/* Conversation info */}
+      {historyCount > 1 && (
+        <>
+          <Divider className="my-3" />
+          <div className="text-center">
+            <Text type="secondary" className="text-xs">
+              Present in {historyCount} conversation{historyCount !== 1 ? 's' : ''}
+            </Text>
+          </div>
+        </>
+      )}
     </div>
   )
 }

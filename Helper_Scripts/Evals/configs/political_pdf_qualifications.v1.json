@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "purpose": "December 12 development pairs for contribution attribution, proof standards and timing. Agent labels pending human review.",
+  "cases": [
+    {
+      "id": "contributor-substitution-error",
+      "text": "Veronique de Rugy argues in this passage that EXIM largely substitutes for other export financing that would occur anyway. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "We now have evidence that this argument is false: EXIM does not finance additional exports; instead, it largely substitutes for other forms of export financing that would occur anyway."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The verified contribution heading names Kent Lassman. Elsewhere the volume also discusses the bank under other bylines.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "contributor-substitution-repair",
+      "text": "Kent Lassman argues in this passage that EXIM largely substitutes for other export financing that would occur anyway. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "We now have evidence that this argument is false: EXIM does not finance additional exports; instead, it largely substitutes for other forms of export financing that would occur anyway."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The verified contribution heading names Kent Lassman. Elsewhere the volume also discusses the bank under other bylines.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "similar-proof-error",
+      "text": "The standard of proof for efficiencies justifying a practice challenged by the FTC must be identical to that used to show competitive harm. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Second, the FTC’s recent rescinding of its 2015 Policy Statement was undoubtedly ill-considered.<sup>11</sup> Of course, the consumer welfare standard must guide FTC action, but, in appropriate situations and with strong evidence, this standard must be expanded to include more factors than just price. Further, a similar standard of proof used to establish that a practice challenged by the Commission causes harm to competition must also apply in demonstrating the efficiencies that justify the practices."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The comparison concerns a similar standard for efficiencies justifying the challenged practices. It does not require identity.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "similar-proof-repair",
+      "text": "The standard of proof for efficiencies justifying a practice challenged by the FTC must be similar to that used to show competitive harm. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Second, the FTC’s recent rescinding of its 2015 Policy Statement was undoubtedly ill-considered.<sup>11</sup> Of course, the consumer welfare standard must guide FTC action, but, in appropriate situations and with strong evidence, this standard must be expanded to include more factors than just price. Further, a similar standard of proof used to establish that a practice challenged by the Commission causes harm to competition must also apply in demonstrating the efficiencies that justify the practices."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The comparison concerns a similar standard for efficiencies justifying the challenged practices. It does not require identity.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "review-order-error",
+      "text": "The proposal calls for Congress to terminate ineffective programs before the report is considered. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In the interim, the roughly $1 billion overall agency budget should be held constant until the report is considered, after which Congress should terminate\n\n— 758 —\n\nSmall Business Administration\n\nineffective programs, consolidate duplicative functions, and reallocate resources to more effective programs (such as the Office of Advocacy) or consider reducing the SBA budget."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The recommendation to Congress follows consideration of the report.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "review-order-repair",
+      "text": "The proposal calls for Congress to terminate ineffective programs after the report is considered. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In the interim, the roughly $1 billion overall agency budget should be held constant until the report is considered, after which Congress should terminate\n\n— 758 —\n\nSmall Business Administration\n\nineffective programs, consolidate duplicative functions, and reallocate resources to more effective programs (such as the Office of Advocacy) or consider reducing the SBA budget."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The recommendation to Congress follows consideration of the report.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

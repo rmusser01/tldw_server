@@ -36,7 +36,15 @@ vi.mock("@/store/workspace", async () => {
     }))
   }
 })
-vi.mock("../WorkspaceChatPanel", () => ({ WorkspaceChatPanel: () => null }))
+vi.mock("../WorkspaceChatPanel", async () => {
+  const { useTranscriptSkipTarget } = await import("@/components/Common/ChatTranscriptNavigation")
+  return {
+    WorkspaceChatPanel: ({ workspaceId }: { workspaceId: string }) => {
+      const id = useTranscriptSkipTarget(workspaceId === "populated")
+      return <div role="log" tabIndex={-1} id={id} />
+    }
+  }
+})
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, fallback?: string, values?: Record<string, unknown>) =>
@@ -201,6 +209,22 @@ describe("Chat Workspace canonical Browse preview", () => {
     useWorkspaceStore.setState({ workspaceId: "ws-a", sources: [source] })
     previewRequest.mockReset().mockResolvedValue(preview())
     resolveScope.mockReset().mockResolvedValue(owner)
+  })
+
+  it.each(["Sources", "Inspector"])("reveals Chat before focusing its transcript from %s", pane => {
+    const view = render(<Harness workspaceId="populated" />)
+    const skip = screen.getByRole("link", { name: "Skip to messages" })
+    const log = screen.getByRole("log")
+    const chat = screen.getByRole("button", { name: "Chat" })
+    fireEvent.click(screen.getByRole("button", { name: pane }))
+    expect(chat).toHaveAttribute("aria-pressed", "false")
+    const atFocus = vi.fn(() => chat.getAttribute("aria-pressed"))
+    log.addEventListener("focus", atFocus)
+    fireEvent.click(skip)
+    expect(atFocus).toHaveReturnedWith("true")
+    expect(log).toHaveFocus()
+    view.rerender(<Harness workspaceId="empty" />)
+    expect(screen.queryByRole("link", { name: "Skip to messages" })).toBeNull()
   })
 
   it.each([

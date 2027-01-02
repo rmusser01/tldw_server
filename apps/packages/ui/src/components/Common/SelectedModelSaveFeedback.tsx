@@ -18,7 +18,7 @@ export const SelectedModelSaveFeedback = ({
         type="button"
         disabled={saving}
         aria-busy={saving}
-        className="rounded px-2 py-1 underline disabled:opacity-50 focus-visible:outline focus-visible:outline-2"
+        className="min-h-7 rounded-lg px-2 py-1 underline disabled:opacity-50 focus-visible:outline focus-visible:outline-2"
         onClick={() => {
           setSaving(true)
           void onRetry().catch(() => undefined).finally(() => setSaving(false))

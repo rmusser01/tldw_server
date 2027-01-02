@@ -1,7 +1,7 @@
 ---
 id: TASK-16369
 title: 'GitHub #3132: Restore shared colors on Chat controls'
-status: In Progress
+status: Done
 labels:
 - frontend
 - design-system
@@ -28,6 +28,7 @@ Issue: https://github.com/rmusser01/tldw_server/issues/3132. Verified 97 focused
 Draft PR: https://github.com/rmusser01/tldw_server/pull/4233.
 Renumbered from TASK-16014 during review of #4233 to avoid a task collision on dev under ADR-084.
 Rebased #4233 onto a826b72b39. Kept the unread count informational using the paired primary colors and restored the inactive picker background. All 370 theme, notification and picker tests passed with installed PostCSS and Tailwind mapped in a temporary config. ESLint reported four warnings. No Python files changed. TASK-16014 became TASK-16369 and remains In Progress.
+Confirmed PR #4233 merged into dev at 41f1a07175d. Rechecked the inactive picker and unread badge tokens. From apps/packages/ui, ./node_modules/.bin/vitest run AssistantSelect.behavior ChatHeader.notifications passed 96 tests as part of the 485-test #3132 rerun. ADR required: no. Uses the existing shared theme.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -20,6 +20,9 @@ type ChatQueuePanelProps = {
   dispatchDisabledReason?: string | null
 }
 
+const queueActionClass =
+  "min-h-7 max-w-full rounded-lg text-control font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:min-h-11"
+
 const BLOCKED_STATE_LABEL = getDesignSystemState("blocked").label
 
 const formatBlockedReason = (
@@ -37,7 +40,7 @@ const formatBlockedReason = (
     case "connection_unavailable":
       return t("playground:composer.queueConnectionUnavailable", "Connection was interrupted. Review this request and run it after reconnecting.")
     case "restored_request":
-      return t("playground:composer.queueRestoredRequest", "This request was restored. Review the conversation for an existing response before running it.")
+      return t("playground:composer.queueRestoredRequest", "This request was restored. Review the chat for an existing response before running it.")
     case "unsupported_attachment":
       return t(
         "playground:composer.queue.unsupportedAttachment",
@@ -90,9 +93,9 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
     (isStreaming && Boolean(forceRunDisabledReason))
 
   return (
-    <div className="mt-2 space-y-2 rounded-2xl border border-success/25 bg-success/10 px-3 py-3 text-xs text-success">
+    <div className="mt-2 space-y-2 rounded-2xl border border-success/25 bg-success/10 px-3 py-3 text-caption text-success [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-48">
           <div className="font-semibold">
             {t("playground:composer.queue.summary", "{{count}} queued", {
               count: queue.length
@@ -105,7 +108,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
             {summarizeQueueItem(nextItem)}
           </div>
           {nextItem.status === "blocked" && (
-            <div className="mt-1 text-warning">
+            <div className="mt-1 text-warn">
               {formatBlockedReason(nextItem.blockedReason, t, nextItem.blockedRecovery)}
             </div>
           )}
@@ -113,8 +116,9 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            aria-expanded={expanded}
             onClick={() => setExpanded((value) => !value)}
-            className="rounded-md border border-success/30 bg-surface px-2 py-1 font-medium text-success hover:bg-success/10"
+            className={`${queueActionClass} border border-success/30 bg-surface px-2 py-1 text-success hover:bg-success/10`}
           >
             {expanded
               ? t("common:hide", "Hide queue")
@@ -129,7 +133,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
                 ? forceRunDisabledReason
                 : undefined)
             }
-            className={`rounded-md border border-success/30 bg-surface px-2 py-1 font-medium text-success hover:bg-success/10 ${
+            className={`${queueActionClass} border border-success/30 bg-surface px-2 py-1 text-success hover:bg-success/10 ${
               runNextDisabled
                 ? "cursor-not-allowed opacity-60"
                 : ""
@@ -143,7 +147,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
             <button
               type="button"
               onClick={onOpenDiagnostics}
-              className="font-medium underline hover:text-success"
+              className={`${queueActionClass} underline hover:text-success`}
             >
               {t("settings:healthSummary.diagnostics", "Health & diagnostics")}
             </button>
@@ -151,7 +155,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
           <button
             type="button"
             onClick={onClearAll}
-            className="font-medium underline hover:text-success"
+            className={`${queueActionClass} underline hover:text-success`}
           >
             {t("playground:composer.queue.clearAll", "Clear all")}
           </button>
@@ -180,21 +184,21 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
                 className="rounded-xl border border-success/20 bg-surface/80 px-3 py-3 text-text"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 space-y-2">
+                  <div className="min-w-0 flex-1 basis-48 space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-surface2 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-text-subtle">
+                      <span className="rounded-full bg-surface2 px-2 py-0.5 text-caption font-semibold uppercase tracking-[0.14em] text-text-subtle">
                         {item.status}
                       </span>
                       {item.snapshot.selectedModel && (
-                        <span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-text-subtle">
+                        <span className="rounded-full border border-border px-2 py-0.5 text-caption text-text-subtle">
                           {item.snapshot.selectedModel}
                         </span>
                       )}
-                      <span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-text-subtle">
+                      <span className="rounded-full border border-border px-2 py-0.5 text-caption text-text-subtle">
                         {item.snapshot.chatMode}
                       </span>
                       {item.attachments.length > 0 && (
-                        <span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-text-subtle">
+                        <span className="rounded-full border border-border px-2 py-0.5 text-caption text-text-subtle">
                           {t(
                             "playground:composer.queue.attachments",
                             "{{count}} attachment(s)",
@@ -227,7 +231,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
                       </p>
                     )}
                     {item.status === "blocked" && (
-                      <p className="text-[11px] text-warning">
+                      <p className="text-caption text-warn">
                         {formatBlockedReason(item.blockedReason, t, item.blockedRecovery)}
                       </p>
                     )}
@@ -242,7 +246,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
                             setEditingRequestId(null)
                             setDraftPrompt("")
                           }}
-                          className="rounded-md border border-primary/30 bg-primary/10 px-2 py-1 font-medium text-primaryStrong hover:bg-primary/15"
+                          className={`${queueActionClass} border border-primary/30 bg-primary/10 px-2 py-1 text-primaryStrong hover:bg-primary/15`}
                         >
                           {t("common:save", "Save")}
                         </button>
@@ -252,7 +256,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
                             setEditingRequestId(null)
                             setDraftPrompt("")
                           }}
-                          className="rounded-md border border-border px-2 py-1 font-medium text-text-subtle hover:bg-surface2"
+                          className={`${queueActionClass} border border-border px-2 py-1 text-text-subtle hover:bg-surface2`}
                         >
                           {t("common:cancel", "Cancel")}
                         </button>
@@ -266,7 +270,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
                             setDraftPrompt(item.promptText)
                           }}
                           disabled={isSendingItem}
-                          className={`rounded-md border border-border px-2 py-1 font-medium text-text-subtle hover:bg-surface2 ${
+                          className={`${queueActionClass} border border-border px-2 py-1 text-text-subtle hover:bg-surface2 ${
                             isSendingItem ? "cursor-not-allowed opacity-50" : ""
                           }`}
                         >
@@ -276,7 +280,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
                           type="button"
                           onClick={() => onMove(item.id, "up")}
                           disabled={moveUpDisabled}
-                          className={`rounded-md border border-border px-2 py-1 font-medium text-text-subtle hover:bg-surface2 ${
+                          className={`${queueActionClass} border border-border px-2 py-1 text-text-subtle hover:bg-surface2 ${
                             moveUpDisabled ? "cursor-not-allowed opacity-50" : ""
                           }`}
                         >
@@ -286,7 +290,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
                           type="button"
                           onClick={() => onMove(item.id, "down")}
                           disabled={moveDownDisabled}
-                          className={`rounded-md border border-border px-2 py-1 font-medium text-text-subtle hover:bg-surface2 ${
+                          className={`${queueActionClass} border border-border px-2 py-1 text-text-subtle hover:bg-surface2 ${
                             moveDownDisabled ? "cursor-not-allowed opacity-50" : ""
                           }`}
                         >
@@ -297,7 +301,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
                           onClick={() => void onRunNow(item.id)}
                           disabled={runNowDisabled}
                           title={runNowTitle}
-                          className={`rounded-md border border-success/30 bg-success/10 px-2 py-1 font-medium text-success hover:bg-success/15 ${
+                          className={`${queueActionClass} border border-success/30 bg-success/10 px-2 py-1 text-success hover:bg-success/15 ${
                             runNowDisabled
                               ? "cursor-not-allowed opacity-50"
                               : ""
@@ -316,7 +320,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
                           type="button"
                           onClick={() => onDelete(item.id)}
                           disabled={item.status === "sending"}
-                          className={`rounded-md border border-border px-2 py-1 font-medium text-text-subtle hover:bg-surface2 ${
+                          className={`${queueActionClass} border border-border px-2 py-1 text-text-subtle hover:bg-surface2 ${
                             item.status === "sending"
                               ? "cursor-not-allowed opacity-50"
                               : ""

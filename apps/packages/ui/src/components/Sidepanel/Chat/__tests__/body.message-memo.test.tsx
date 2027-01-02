@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { PageAssistContext } from "@/context"
+import { SidePanelChatMain } from "../SidePanelChatMain"
 import { SidePanelBody } from "../body"
 
 // Per-row render counts for the memoized row spy, keyed by messageId.
 const rowRenderCounts = vi.hoisted(() => new Map<string, number>())
 const virtualWindow = vi.hoisted(() => ({
   indexes: null as number[] | null,
+  observeParent: vi.fn(),
   scrollToIndex: vi.fn()
 }))
 const sidepanelMessageState = vi.hoisted(() => ({
@@ -71,15 +73,27 @@ vi.mock("~/components/Common/Playground/Message", () => ({
   })
 }))
 
-vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
+vi.mock("@tanstack/react-virtual", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@tanstack/react-virtual")>(),
+  useVirtualizer: ({ count, getScrollElement, getItemKey, rangeExtractor }: {
+    count: number
+    getScrollElement: () => HTMLElement | null
+    getItemKey: (index: number) => string | number
+    rangeExtractor?: (range: { startIndex: number; endIndex: number; overscan: number; count: number }) => number[]
+  }) => ({
     getTotalSize: () => count * 120,
-    getVirtualItems: () =>
-      (virtualWindow.indexes ?? Array.from({ length: count }, (_, index) => index)).map((index) => ({
+    getVirtualItems: () => {
+      virtualWindow.observeParent(getScrollElement())
+      const visible = virtualWindow.indexes ?? Array.from({ length: count }, (_, index) => index)
+      const indexes = visible.length && rangeExtractor
+        ? rangeExtractor({ startIndex: visible[0], endIndex: visible[visible.length - 1], overscan: 0, count })
+        : visible
+      return indexes.map((index) => ({
         index,
-        key: `row-${index}`,
+        key: getItemKey(index),
         start: index * 120
-      })),
+      }))
+    },
     measureElement: vi.fn(),
     scrollToIndex: virtualWindow.scrollToIndex
   })
@@ -355,7 +369,7 @@ describe("SidePanelBody row memoization (WP-02/WP-03/WP-09)", () => {
 // AX-11: one polite log that holds only the messages, busy while a reply
 // streams; the finished reply's completion is announced beside it.
 describe("SidePanelBody transcript log (AX-11)", () => {
-  const renderBody = (state: { messages: any[]; streaming: boolean }) => {
+  const renderBody = (state: { messages: any[]; streaming: boolean; isProcessing?: boolean }) => {
     sidepanelMessageState.value = {
       ...sidepanelMessageState.value,
       isProcessing: false,
@@ -387,6 +401,11 @@ describe("SidePanelBody transcript log (AX-11)", () => {
     expect(log).not.toContainElement(screen.getByTestId("chat-reply-announcer"))
   })
 
+  it("keeps the log busy until processing finishes after streaming", () => {
+    renderBody({ messages: buildMessages(4), streaming: false, isProcessing: true })
+    expect(screen.getByRole("log")).toHaveAttribute("aria-busy", "true")
+  })
+
   it("is busy while a request waits for its first token (AX-11)", () => {
     sidepanelMessageState.value = {
       ...sidepanelMessageState.value,
@@ -414,6 +433,7 @@ describe("SidePanelBody transcript log (AX-11)", () => {
 
 describe("SidePanelBody keyboard reading (N23)", () => {
   const renderTranscript = () => {
+    const parent = React.createRef<HTMLDivElement>()
     sidepanelMessageState.value = {
       ...sidepanelMessageState.value,
       serverChatId: "chat-1",
@@ -430,7 +450,11 @@ describe("SidePanelBody keyboard reading (N23)", () => {
     }
     const view = () => (
       <PageAssistContext.Provider value={context}>
-        <SidePanelBody onTranscriptNavigate={onTranscriptNavigate} />
+        <SidePanelChatMain sidebarOverlayOpen={false}>
+          <div ref={parent} data-testid="scroll-parent">
+            <SidePanelBody scrollParentRef={parent} onTranscriptNavigate={onTranscriptNavigate} />
+          </div>
+        </SidePanelChatMain>
         <textarea aria-label="Chat composer" />
       </PageAssistContext.Provider>
     )
@@ -447,13 +471,35 @@ describe("SidePanelBody keyboard reading (N23)", () => {
     sidepanelMessageState.value.serverChatId = null
   })
 
+  it("subscribes to the scroll parent without a later message update", () => {
+    renderTranscript()
+    expect(virtualWindow.observeParent).toHaveBeenLastCalledWith(screen.getByTestId("scroll-parent"))
+  })
+
+  it("leaves Alt+Arrow available after clearing the transcript", () => {
+    const { rerenderTranscript } = renderTranscript()
+    expect(screen.getByRole("link", { name: "Skip to messages" })).toBeInTheDocument()
+    sidepanelMessageState.value = { ...sidepanelMessageState.value, messages: [] }
+    rerenderTranscript()
+    const log = screen.getByRole("log", { name: "Chat messages" })
+    expect(screen.queryByRole("link", { name: "Skip to messages" })).toBeNull()
+    expect(log).not.toHaveAttribute("aria-keyshortcuts")
+    expect(fireEvent.keyDown(log, { altKey: true, key: "ArrowUp" })).toBe(true)
+  })
+
   it("advertises the shortcuts and focuses the next or previous message", () => {
     const { onTranscriptNavigate } = renderTranscript()
     const log = screen.getByRole("log", { name: "Chat messages" })
     const [first, second] = within(log).getAllByRole("article")
 
     expect(log).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown")
-    log.focus()
+    const link = screen.getByRole("link", { name: "Skip to messages" })
+    expect(link).toHaveAttribute("href", "#" + log.id)
+    const url = location.href
+    fireEvent.click(link)
+    expect(location.href).toBe(url)
+    expect(log).toHaveFocus()
+    expect(fireEvent.keyDown(log, { key: "ArrowDown", altKey: true, keyCode: 229 })).toBe(true)
     expect(log).toHaveFocus()
     fireEvent.keyDown(log, { key: "ArrowDown", altKey: true })
     expect(first).toHaveFocus()
@@ -476,6 +522,74 @@ describe("SidePanelBody keyboard reading (N23)", () => {
     expect(fireEvent.keyDown(editor, { key: "ArrowDown", altKey: true })).toBe(true)
     expect(editor).toHaveFocus()
     expect(onTranscriptNavigate).not.toHaveBeenCalled()
+  })
+
+  it("keeps the offscreen reply until its completion cue clears", () => {
+    vi.useFakeTimers()
+    try {
+      virtualWindow.indexes = [0]
+      const { rerenderTranscript } = renderTranscript()
+      const first = screen.getByRole("article")
+      first.focus()
+      sidepanelMessageState.value.streaming = true
+      rerenderTranscript()
+      const reply = screen.getByText("final assistant reply")
+      expect(screen.getAllByRole("article")).toHaveLength(2)
+      sidepanelMessageState.value.streaming = false
+      rerenderTranscript()
+      expect(screen.getByText("final assistant reply")).toBe(reply)
+      act(() => vi.advanceTimersByTime(2500))
+      expect(reply).not.toBeInTheDocument()
+      expect(first).toHaveFocus()
+      expect(virtualWindow.scrollToIndex).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("does not retain an offscreen reply in another chat with the same row IDs", () => {
+    virtualWindow.indexes = [0]
+    const { rerenderTranscript } = renderTranscript()
+    sidepanelMessageState.value.streaming = true
+    rerenderTranscript()
+    expect(screen.getAllByRole("article")).toHaveLength(2)
+    sidepanelMessageState.value = { ...sidepanelMessageState.value, streaming: false, serverChatId: "chat-2" }
+    rerenderTranscript()
+    expect(screen.getAllByRole("article")).toHaveLength(1)
+    expect(screen.queryByText("final assistant reply")).toBeNull()
+  })
+
+  it("retains a focused message while scrolling and lets the next shortcut return to the reading position", () => {
+    virtualWindow.indexes = [0]
+    const { rerenderTranscript } = renderTranscript()
+    const first = screen.getByRole("article")
+    first.focus()
+    virtualWindow.indexes = [3]
+    rerenderTranscript()
+    expect(first).toHaveFocus()
+    expect(screen.getAllByRole("article")).toHaveLength(2)
+    fireEvent.keyDown(first, { key: "ArrowDown", altKey: true })
+    expect(virtualWindow.scrollToIndex).toHaveBeenCalledWith(1, { align: "center" })
+    virtualWindow.indexes = [1]
+    rerenderTranscript()
+    expect(screen.getByText("message content 1")).toHaveFocus()
+    rerenderTranscript()
+    expect(first).not.toBeInTheDocument()
+  })
+
+  it("releases a focused control when another chat reuses the same row IDs", () => {
+    virtualWindow.indexes = [0]
+    const { rerenderTranscript } = renderTranscript()
+    const action = document.createElement("button")
+    screen.getByRole("article").append(action)
+    action.focus()
+    virtualWindow.indexes = [3]
+    rerenderTranscript()
+    expect(action).toHaveFocus()
+    sidepanelMessageState.value = { ...sidepanelMessageState.value, serverChatId: "chat-2" }
+    rerenderTranscript()
+    expect(action).not.toBeInTheDocument()
+    expect(screen.getAllByRole("article")).toHaveLength(1)
   })
 
   it("scrolls to an offscreen message and focuses it when the virtual window mounts it", () => {

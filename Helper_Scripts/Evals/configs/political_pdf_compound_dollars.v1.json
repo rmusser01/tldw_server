@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "compound-estimate-exact",
+      "text": "The under-$700-million annual estimate for USAGM operations assumes proper management [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The USAGM’S current operations, properly managed, can be conducted on less than $700 million per year. Prior to the arrival of President Donald Trump’s appointees in June 2020, budgeting, financial responsibility, and spending totaled over $800 million per year, with virtually no oversight or supervision."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 275. Proper management qualifies the estimate. The stated scale is millions.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "compound-estimate-changed",
+      "text": "The under-$700 annual estimate for USAGM operations assumes proper management [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The USAGM’S current operations, properly managed, can be conducted on less than $700 million per year. Prior to the arrival of President Donald Trump’s appointees in June 2020, budgeting, financial responsibility, and spending totaled over $800 million per year, with virtually no oversight or supervision."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 275. Proper management qualifies the estimate. The stated scale is millions.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "compound-title-exact",
+      "text": "An endnote cites an Associated Press article whose title refers to a $994 billion budget [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "15. Associated Press, “Reagan Offers $994-Billion ‘Hard-Choices’ 1987 Budget,” _Los Angeles Times_ , February 5, 1986"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 793. The title uses a hyphen before Billion. The amount is a title reference only.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "compound-title-changed",
+      "text": "An endnote cites an Associated Press article whose title refers to a $994 budget [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "15. Associated Press, “Reagan Offers $994-Billion ‘Hard-Choices’ 1987 Budget,” _Los Angeles Times_ , February 5, 1986"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 793. The title uses a hyphen before Billion. The amount is a title reference only.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

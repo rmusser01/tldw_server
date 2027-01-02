@@ -1,0 +1,213 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "referent-supported",
+      "text": "NOS survey functions could be transferred to the U.S. Coast Guard and U.S. Geological Survey to increase efficiency. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**Transfer NOS Survey Functions to the U.S. Coast Guard and the U.S. Geological Survey.** Survey operations have historically accounted for almost half the NOS budget."
+        },
+        {
+          "id": "P2",
+          "quote": "These functions could be transferred to the U.S. Coast Guard and U.S. Geological Survey to increase efficiency."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 709. Only the first excerpt identifies what could be transferred.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "referent-overreach",
+      "text": "NOS survey functions could be transferred to the U.S. Coast Guard and U.S. Geological Survey to increase efficiency. [P2]",
+      "evidence": [
+        {
+          "id": "P2",
+          "quote": "These functions could be transferred to the U.S. Coast Guard and U.S. Geological Survey to increase efficiency."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 709. Only the first excerpt identifies what could be transferred.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "intent-supported",
+      "text": "The 2018 report documents the expansion of programs aimed at embedding small and medium-sized exporters in the global supply chain. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "EXIM’s 2018 Competitiveness Report accurately documents how extensively foreign ECAs have expanded programs aimed at embedding their small and medium-sized exporters into the global supply chain to the detriment of U.S. exporters, particularly small businesses."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 759. The stated aim alone does not prove the intended result.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "intent-overreach",
+      "text": "The 2018 report documents the expansion of programs embedding small and medium-sized exporters in the global supply chain. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "EXIM’s 2018 Competitiveness Report accurately documents how extensively foreign ECAs have expanded programs aimed at embedding their small and medium-sized exporters into the global supply chain to the detriment of U.S. exporters, particularly small businesses."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 759. The stated aim alone does not prove the intended result.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "dual-staff-supported",
+      "text": "The chief manages the staffs of both the WHO and the EOP. The WHO chart should show clear lines of authority and responsibility. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The chief also has a dual role as manager of the staffs of both the WHO and the Executive Office of the President (EOP).<sup>5</sup>\n\nThe Chief of Staff’s first managerial task is to establish an organizational chart for the WHO. It should be simple and contain clear lines of authority and responsibility to avoid conflicts."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 57. Both staffs are expressly in scope.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "dual-staff-overreach",
+      "text": "The chief manages only the WHO staff and has no responsibility for managing the EOP staff. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The chief also has a dual role as manager of the staffs of both the WHO and the Executive Office of the President (EOP).<sup>5</sup>\n\nThe Chief of Staff’s first managerial task is to establish an organizational chart for the WHO. It should be simple and contain clear lines of authority and responsibility to avoid conflicts."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 57. Both staffs are expressly in scope.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "elector-supported",
+      "text": "The TEAM Act would allow EIOs at large, publicly traded corporations to elect a non-voting supervisory board member. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The TEAM Act:\n\n   1. Reforms the National Labor Relations Act’s (NLRA) Section 8(a)(2) prohibition on formal worker–management cooperative organizations like works councils.\n\n   2. Creates an “Employee Involvement Organization” (EIO) to facilitate voluntary cooperation on critical issues like working conditions, benefits, and productivity.\n\n   3. Amends labor law to allow EIOs at large, publicly traded corporations to elect a non-voting, supervisory member of their company’s board of directors."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 632. The specified electors are organizations and the seat has a voting restriction.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "elector-overreach",
+      "text": "The TEAM Act would give individual employees at large, publicly traded corporations a direct vote to elect a supervisory board member. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The TEAM Act:\n\n   1. Reforms the National Labor Relations Act’s (NLRA) Section 8(a)(2) prohibition on formal worker–management cooperative organizations like works councils.\n\n   2. Creates an “Employee Involvement Organization” (EIO) to facilitate voluntary cooperation on critical issues like working conditions, benefits, and productivity.\n\n   3. Amends labor law to allow EIOs at large, publicly traded corporations to elect a non-voting, supervisory member of their company’s board of directors."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 632. The specified electors are organizations and the seat has a voting restriction.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "director-supported",
+      "text": "The Office of Public Liaison director should come from the President’s election campaign or Capitol Hill. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "OFFICE OF PUBLIC LIAISON (OPL)**\n\nThe OPL is critically important in building coalitions and support for the President’s agenda"
+        },
+        {
+          "id": "P2",
+          "quote": "The OPL Director should come from the President’s election campaign or Capitol Hill—but should not have deeply entrenched connections to a K Street entity or any other potential stakeholder."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 66–67. The OPL recommendation belongs to Public Liaison.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "director-overreach",
+      "text": "The Office of Legislative Affairs director should come from the President’s election campaign or Capitol Hill. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "OFFICE OF PUBLIC LIAISON (OPL)**\n\nThe OPL is critically important in building coalitions and support for the President’s agenda"
+        },
+        {
+          "id": "P2",
+          "quote": "The OPL Director should come from the President’s election campaign or Capitol Hill—but should not have deeply entrenched connections to a K Street entity or any other potential stakeholder."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 66–67. The OPL recommendation belongs to Public Liaison.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

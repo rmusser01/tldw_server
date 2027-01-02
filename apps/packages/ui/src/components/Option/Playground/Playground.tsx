@@ -1,3 +1,5 @@
+import { useWorkspaceSearchInput } from "@/hooks/useWorkspaceSearchInput";
+import { isComposerComposing } from "@/hooks/useComposerCombobox";
 import { useConnectionState } from "@/hooks/useConnectionState";
 import { requestSettingsNavigation } from "@/utils/settings-return";
 import { ConnectionPhase } from "@/types/connection";
@@ -43,6 +45,7 @@ import {
   type InspectorContextCapacity,
 } from "./PlaygroundConversationInspector";
 import { PlaygroundInspectorContextAddons } from "./PlaygroundInspectorContextAddons";
+import { useSummarySave } from "./useSummarySave";
 import { CompactionPreviewModal } from "./CompactionPreviewModal";
 import { PlaygroundReviewAnnotationsContainer } from "./PlaygroundReviewAnnotationsContainer";
 import { ConnectedSyncConflictDrawer } from "./SyncConflictDrawer";
@@ -52,6 +55,7 @@ import {
   type TranscriptSelectionPayload,
 } from "./TranscriptSelectionPill";
 import { PlaygroundSelectionSideChat } from "./PlaygroundSelectionSideChat";
+import { describeChatReplySaveError } from "@/utils/server-error-message";
 import { useAntdNotification } from "@/hooks/useAntdNotification";
 import { PlaygroundAssistantContext } from "./PlaygroundAssistantContext";
 import {
@@ -604,6 +608,7 @@ const PlaygroundContent = () => {
     useStorage<PlaygroundWorkbenchTab | null>("playgroundWorkbenchTab", null);
   const [workbenchWidth, setWorkbenchWidth] =
     useStorage<PlaygroundWorkbenchWidth>("playgroundWorkbenchWidth", "standard");
+  const chatRegionId = React.useId();
   const inspectTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const sideChatTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const [sideChatSeed, setSideChatSeed] =
@@ -830,6 +835,10 @@ const PlaygroundContent = () => {
   const [debouncedSearchQuery, setDebouncedSearchQuery] = React.useState("");
   const [threadSearchActiveIndex, setThreadSearchActiveIndex] =
     React.useState(0);
+  const threadSearchInput = useWorkspaceSearchInput(threadSearchQuery, (query) => {
+    setThreadSearchQuery(query);
+    setThreadSearchActiveIndex(0);
+  });
   const [playgroundReady, setPlaygroundReady] = React.useState(false);
   const initializePlaygroundRef = React.useRef(false);
   const initializePlaygroundCallbackRef = React.useRef<
@@ -853,8 +862,10 @@ const PlaygroundContent = () => {
   const {
     settings: ordinarySettings,
     updateSettings: updateOrdinarySettings,
+    isCurrent: settingsAreCurrent,
     target: ordinarySettingsTarget,
   } = useChatSettingsRecord({ historyId: stableHistoryId, serverChatId });
+  const saveSummary = useSummarySave(updateOrdinarySettings, settingsAreCurrent);
   const [compactionModalOpen, setCompactionModalOpen] = React.useState(false);
   const [localCompactionBoundary, setLocalCompactionBoundary] =
     React.useState<ChatCompactionBoundary | null>(null);
@@ -1023,11 +1034,11 @@ const PlaygroundContent = () => {
     focusModeActive ? "cockpit" : "focus";
   const chatLayoutToggleLabel =
     focusModeActive
-      ? toText(t("playground:cockpit.showPanels", "Show cockpit panels"))
+      ? toText(t("playground:cockpit.showPanels", "Show chat panels"))
       : toText(t("playground:cockpit.enterFocus", "Enter focus chat"));
   const chatLayoutToggleText =
     focusModeActive
-      ? toText(t("playground:cockpit.cockpit", "Cockpit"))
+      ? toText(t("playground:cockpit.cockpit", "Panels"))
       : toText(t("playground:cockpit.focus", "Focus"));
   const exitFocusLabel = toText(
     t("playground:cockpit.exitFocus", "Exit focus"),
@@ -2634,6 +2645,7 @@ const PlaygroundContent = () => {
     if (typeof window === "undefined") return;
 
     const handleShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isComposerComposing(event)) return;
       const editableTarget = isEditableTarget(event.target);
       const targetElement =
         event.target instanceof Element ? event.target : document.activeElement;
@@ -3681,7 +3693,7 @@ const PlaygroundContent = () => {
         t("playground:cockpit.mcpDiscoveredLabel", "Discovered"),
       ),
       emptyDetail: toText(
-        t("playground:composer.mcpToolsEmpty", "No MCP tools available"),
+        t("playground:composer.mcpToolsEmpty", "No model tools available"),
       ),
       executableLabel: toText(
         t("playground:cockpit.mcpExecutableLabel", "Executable"),
@@ -3693,14 +3705,14 @@ const PlaygroundContent = () => {
         t("playground:cockpit.mcpNameConflictsLabel", "Name conflicts"),
       ),
       offlineDetail: toText(
-        t("playground:composer.mcpToolsUnhealthy", "MCP tools are offline"),
+        t("playground:composer.mcpToolsUnhealthy", "Model tools are offline"),
       ),
-      toolsLabel: toText(t("playground:cockpit.mcpTools", "MCP tools")),
+      toolsLabel: toText(t("playground:cockpit.mcpTools", "Model tools")),
       unavailableDetail: toText(
-        t("playground:composer.mcpToolsUnavailable", "MCP tools unavailable"),
+        t("playground:composer.mcpToolsUnavailable", "Model tools unavailable"),
       ),
       unavailableLabel: toText(
-        t("playground:composer.mcpUnavailable", "MCP unavailable"),
+        t("playground:composer.mcpUnavailable", "Tools unavailable"),
       ),
       unavailableToolsLabel: toText(
         t(
@@ -3970,7 +3982,7 @@ const PlaygroundContent = () => {
       promptSelectControl={
         <button
           type="button"
-          className="inline-flex min-h-[30px] items-center rounded-md border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex min-h-11 sm:min-h-8 sm:[@media(pointer:coarse)]:min-h-11 items-center rounded-lg border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           data-cockpit-prompt-select-trigger
           aria-label={toText(
             t("playground:cockpit.selectPrompt", "Edit instructions"),
@@ -4108,15 +4120,7 @@ const PlaygroundContent = () => {
       } catch (error) {
         notificationApi.error({
           message: toText(t("common:error.label", "Error")),
-          description:
-            error instanceof Error
-              ? error.message
-              : toText(
-                  t(
-                    "playground:selection.saveNoteError",
-                    "Could not save the excerpt to Notes.",
-                  ),
-                ),
+          description: describeChatReplySaveError(error, t, "notes"),
         });
       }
     },
@@ -4259,7 +4263,7 @@ const PlaygroundContent = () => {
           aria-pressed={focusModeActive}
           title={exitFocusLabel}
           onClick={() => handleChatLayoutModeChange("cockpit")}
-          className="fixed right-3 top-3 z-50 inline-flex min-h-[34px] items-center gap-2 rounded-full border border-border bg-surface/95 px-3 py-1.5 text-xs font-semibold text-text shadow-lg backdrop-blur transition hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:right-4 sm:top-4"
+          className="fixed right-3 top-3 z-50 inline-flex min-h-11 sm:min-h-10 sm:[@media(pointer:coarse)]:min-h-11 items-center gap-2 rounded-lg border border-border bg-surface/95 px-3 py-1.5 text-xs font-semibold text-text shadow-lg backdrop-blur transition hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:right-4 sm:top-4"
         >
           <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{exitFocusLabel}</span>
@@ -4268,6 +4272,8 @@ const PlaygroundContent = () => {
 
       <div className="relative z-10 flex h-full min-h-0 w-full">
         <PlaygroundCockpitShell
+          chatRegionId={chatRegionId}
+          workbenchOpen={normalizedWorkbenchTab !== null}
           mode={normalizedChatLayoutMode}
           activeSurface={isDesktopViewport ? "desktop" : "mobile"}
           themedBackdrop={Boolean(chatBackgroundImage)}
@@ -4305,7 +4311,7 @@ const PlaygroundContent = () => {
                 <div className="inline-flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
-                    className="inline-flex items-center gap-2 rounded-full border border-primary bg-surface2 px-3 py-1 text-[11px] font-medium text-primaryStrong hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-8 items-center gap-2 rounded-lg border border-primary bg-surface2 px-3 py-1 text-control [@media(pointer:coarse)]:min-h-11 font-medium text-primaryStrong hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     title={t(
                       "playground:composer.compareBreadcrumb",
                       "Back to comparison chat",
@@ -4329,7 +4335,7 @@ const PlaygroundContent = () => {
                   {branchForkPointLabel && (
                     <span
                       data-testid="playground-branch-fork-point"
-                      className="inline-flex items-center rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] text-text-muted"
+                      className="inline-flex items-center rounded-full border border-border bg-surface2 px-2 py-0.5 text-caption text-text-muted"
                     >
                       {branchForkPointLabel}
                     </span>
@@ -4337,7 +4343,7 @@ const PlaygroundContent = () => {
                   {branchDepthLabel && (
                     <span
                       data-testid="playground-branch-depth"
-                      className="inline-flex items-center rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] text-text-muted"
+                      className="inline-flex items-center rounded-full border border-border bg-surface2 px-2 py-0.5 text-caption text-text-muted"
                     >
                       {branchDepthLabel}
                     </span>
@@ -4349,10 +4355,10 @@ const PlaygroundContent = () => {
               <div className="border-b border-border/60 px-2 py-1 sm:px-4 [@media(max-height:320px)]:py-0">
               <div
                 role="group"
-                aria-label={toText(t("playground:regions.viewToolbar", "Conversation view"))}
-                className={`mx-auto flex min-h-11 w-full ${chatContentWidthClassName} items-center justify-between gap-2 text-xs text-text-muted`}
+                aria-label={toText(t("playground:regions.viewToolbar", "Chat view"))}
+                className={`mx-auto flex min-h-11 w-full ${chatContentWidthClassName} flex-wrap items-center justify-between gap-2 text-caption text-text-muted`}
               >
-                <div className="flex min-w-0 items-center gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <MessageViewSelect value={messageView} onChange={setMessageView} />
                   <span
                     data-testid="playground-active-chat-mode"
@@ -4382,7 +4388,7 @@ const PlaygroundContent = () => {
                     nonLatestBranchState.latestTipId && (
                       <span
                         data-testid="playground-non-latest-branch-pill"
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text-muted"
+                        className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-border bg-surface2 px-2 py-0.5 text-caption text-text-muted"
                       >
                         <span>
                           {t(
@@ -4400,7 +4406,7 @@ const PlaygroundContent = () => {
                               message_id: nonLatestBranchState.latestTipId,
                             });
                           }}
-                          className="font-medium text-primaryStrong underline hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded"
+                          className="min-h-7 rounded-lg text-control font-medium text-primaryStrong underline hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:min-h-11"
                         >
                           {t(
                             "playground:branch.returnToLatest",
@@ -4410,7 +4416,7 @@ const PlaygroundContent = () => {
                       </span>
                     )}
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     data-testid="playground-chat-layout-mode-trigger"
@@ -4418,7 +4424,7 @@ const PlaygroundContent = () => {
                     aria-pressed={focusModeActive}
                     onClick={() => handleChatLayoutModeChange(nextChatLayoutMode)}
                     title={chatLayoutToggleLabel}
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     <Maximize2 className="h-3 w-3" aria-hidden="true" />
                     <span className="hidden sm:inline">
@@ -4429,14 +4435,14 @@ const PlaygroundContent = () => {
                     type="button"
                     data-testid="playground-thread-search-trigger"
                     onClick={threadSearchOpen ? closeThreadSearch : openThreadSearch}
-                    aria-label={t("playground:search.open", "Search this conversation") as string}
+                    aria-label={t("playground:search.open", "Search this chat") as string}
                     aria-expanded={threadSearchOpen}
                     title={
-                      t("playground:search.openWithShortcut", "Search this conversation ({{shortcut}})", {
+                      t("playground:search.openWithShortcut", "Search this chat ({{shortcut}})", {
                         shortcut: formatShortcut({ key: "f", modifiers: [getPlatformModifier()] }),
                       } as any) as string
                     }
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     <Search className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -4451,7 +4457,7 @@ const PlaygroundContent = () => {
                         "Open keyboard shortcuts (?)",
                       ) as string
                     }
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
                     <span className="sr-only">
@@ -4473,7 +4479,7 @@ const PlaygroundContent = () => {
                         shortcut: formatShortcut({ key: "i", modifiers: [getPlatformModifier()] }),
                       } as any) as string
                     }
-                    className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                    className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                       normalizedWorkbenchTab === "inspect"
                         ? "bg-surface2 text-text font-medium"
                         : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -4510,7 +4516,7 @@ const PlaygroundContent = () => {
                         )
                       }
                       title={t("playground:workbench.sideChat", "Side-Chat") as string}
-                      className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                      className={`inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                         normalizedWorkbenchTab === "side-chat"
                           ? "bg-surface2 text-text font-medium"
                           : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -4545,7 +4551,7 @@ const PlaygroundContent = () => {
                       !activeArtifact && !artifactsOpen
                         ? "hidden sm:inline-flex"
                         : "inline-flex"
-                    } min-h-11 items-center gap-1.5 rounded-md px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                    } min-h-11 max-w-full flex-wrap items-center gap-1.5 rounded-lg px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                       !activeArtifact && !artifactsOpen
                         ? "cursor-not-allowed text-text-muted opacity-55"
                         : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -4556,7 +4562,7 @@ const PlaygroundContent = () => {
                     {artifactUnreadCount > 0 && (
                       <span
                         data-testid="playground-artifacts-unread"
-                        className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground"
+                        className="rounded-full bg-primary px-1.5 py-0.5 text-caption font-semibold text-primary-foreground"
                       >
                         {toText(
                           t(
@@ -4572,7 +4578,7 @@ const PlaygroundContent = () => {
                     {artifactPinnedCount > 0 && (
                       <span
                         data-testid="playground-artifacts-pinned"
-                        className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-subtle"
+                        className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-caption font-medium text-text-subtle"
                       >
                         {toText(
                           t(
@@ -4588,7 +4594,7 @@ const PlaygroundContent = () => {
                     {artifactHistoryCount > 0 && (
                       <span
                         data-testid="playground-artifacts-count"
-                        className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] text-text-subtle"
+                        className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-caption text-text-subtle"
                       >
                         {toText(
                           t(
@@ -4608,22 +4614,18 @@ const PlaygroundContent = () => {
                 <div
                   className={`mx-auto mt-1 flex w-full ${chatContentWidthClassName} flex-wrap items-center gap-2 rounded-md border border-border bg-surface2 px-2 py-1`}
                 >
-                  <div className="relative min-w-[200px] flex-1">
+                  <div className="relative min-w-0 flex-1 basis-[200px]">
                     <Search
                       className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-text-subtle"
                       aria-hidden="true"
                     />
                     <input
                       ref={threadSearchInputRef}
-                      value={threadSearchQuery}
+                      {...threadSearchInput}
                       aria-label={t(
                         "playground:search.placeholder",
-                        "Search messages in this conversation",
+                        "Search messages in this chat",
                       ) as string}
-                      onChange={(event) => {
-                        setThreadSearchQuery(event.target.value);
-                        setThreadSearchActiveIndex(0);
-                      }}
                       onKeyDown={(event) => {
                         if (event.key === "Enter") {
                           event.preventDefault();
@@ -4632,13 +4634,13 @@ const PlaygroundContent = () => {
                       }}
                       placeholder={t(
                         "playground:search.placeholder",
-                        "Search messages in this conversation",
+                        "Search messages in this chat",
                       )}
-                      className="min-h-11 w-full rounded border border-border bg-surface pl-7 pr-2 text-xs text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:h-8 sm:min-h-8"
+                      className="min-h-11 w-full rounded-lg border border-border bg-surface pl-7 pr-2 text-control text-text placeholder:text-text-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-focus sm:h-8 sm:min-h-8"
                     />
                   </div>
                   <span
-                    className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] text-text-subtle"
+                    className="rounded-full border border-border bg-surface px-2 py-0.5 text-caption text-text-subtle"
                     aria-live="polite"
                   >
                     {threadSearchMatches.length > 0
@@ -4661,7 +4663,7 @@ const PlaygroundContent = () => {
                     type="button"
                     onClick={() => stepThreadSearchMatch(-1)}
                     disabled={threadSearchMatches.length === 0}
-                    className={`min-h-11 rounded border px-2.5 py-0.5 text-xs font-medium sm:min-h-7 sm:px-2 sm:text-[10px] ${
+                    className={`min-h-11 rounded-lg border px-2.5 py-0.5 text-control font-medium sm:min-h-7 sm:px-2 [@media(pointer:coarse)]:min-h-11 ${
                       threadSearchMatches.length === 0
                         ? "cursor-not-allowed border-border bg-surface text-text-subtle opacity-60"
                         : "border-border bg-surface text-text hover:bg-surface2"
@@ -4673,7 +4675,7 @@ const PlaygroundContent = () => {
                     type="button"
                     onClick={() => stepThreadSearchMatch(1)}
                     disabled={threadSearchMatches.length === 0}
-                    className={`min-h-11 rounded border px-2.5 py-0.5 text-xs font-medium sm:min-h-7 sm:px-2 sm:text-[10px] ${
+                    className={`min-h-11 rounded-lg border px-2.5 py-0.5 text-control font-medium sm:min-h-7 sm:px-2 [@media(pointer:coarse)]:min-h-11 ${
                       threadSearchMatches.length === 0
                         ? "cursor-not-allowed border-border bg-surface text-text-subtle opacity-60"
                         : "border-border bg-surface text-text hover:bg-surface2"
@@ -4685,7 +4687,7 @@ const PlaygroundContent = () => {
                     type="button"
                     onClick={closeThreadSearch}
                     title={t("common:close", "Close") as string}
-                    className="inline-flex min-h-11 items-center rounded border border-border bg-surface px-2.5 py-0.5 text-xs font-medium text-text hover:bg-surface2 sm:min-h-7 sm:px-2 sm:text-[10px]"
+                    className="inline-flex min-h-11 items-center rounded-lg border border-border bg-surface px-2.5 py-0.5 text-control font-medium text-text hover:bg-surface2 sm:min-h-7 sm:px-2 [@media(pointer:coarse)]:min-h-11"
                   >
                     <X className="mr-1 h-3 w-3" aria-hidden="true" />
                     {t("common:close", "Close")}
@@ -4695,7 +4697,7 @@ const PlaygroundContent = () => {
               {compactFeatureNoticeVisible && (
                 <div
                   data-testid="playground-mobile-parity-notice"
-                  className={`mx-auto mt-1 w-full ${chatContentWidthClassName} rounded-md border border-warn/30 bg-warn/10 px-2 py-1 text-[10px] text-warn`}
+                  className={`mx-auto mt-1 w-full ${chatContentWidthClassName} rounded-md border border-warn/30 bg-warn/10 px-2 py-1 text-caption text-warn`}
                 >
                   {t(
                     "playground:regions.compactFeatureNotice",
@@ -4744,9 +4746,7 @@ const PlaygroundContent = () => {
                       compactionBoundary={activeCompactionBoundary}
                       onClearCompactionBoundary={() => {
                         setLocalCompactionBoundary(null);
-                        void updateOrdinarySettings({ compactionBoundary: null }).catch(
-                          () => undefined
-                        );
+                        void saveSummary(null);
                       }}
                       onDismissReturnedResearchRun={() => {
                         if (!pendingReturnedResearchRunId) {
@@ -4845,6 +4845,7 @@ const PlaygroundContent = () => {
         </PlaygroundCockpitShell>
         {!focusModeActive && (
           <PlaygroundWorkbenchSlot
+            chatRegionId={chatRegionId}
             activeTab={normalizedWorkbenchTab}
             onTabChange={handleWorkbenchTabChange}
             widthMode={workbenchWidth === "wide" ? "wide" : "standard"}
@@ -4943,10 +4944,7 @@ const PlaygroundContent = () => {
             createdAt: payload.createdAt,
           };
           setLocalCompactionBoundary(nextBoundary);
-          void updateOrdinarySettings({
-            compactionBoundary: nextBoundary,
-            auxiliaryCompactionModel: payload.auxiliaryModel,
-          }).catch(() => undefined);
+          void saveSummary(nextBoundary);
           setCompactionModalOpen(false);
         }}
       />

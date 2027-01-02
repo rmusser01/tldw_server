@@ -1,4 +1,6 @@
+import { isPanelDismissKey, keepImeEscapeInDialog } from "@/hooks/usePopoverDialog";
 import React from "react";
+import { WorkspaceSkipLink } from "@/components/Common/WorkspaceFrame";
 import { Drawer, Tooltip } from "antd";
 import {
   FileCode2,
@@ -27,6 +29,7 @@ export type PlaygroundWorkbenchWidth = "standard" | "wide";
 
 export type PlaygroundWorkbenchSlotProps = {
   activeTab: PlaygroundWorkbenchTab | null;
+  chatRegionId?: string;
   onTabChange: (tab: PlaygroundWorkbenchTab | null) => void;
   widthMode?: PlaygroundWorkbenchWidth;
   onWidthModeChange?: (mode: PlaygroundWorkbenchWidth) => void;
@@ -56,6 +59,7 @@ export type PlaygroundWorkbenchSlotProps = {
  */
 export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = ({
   activeTab,
+  chatRegionId,
   onTabChange,
   widthMode = "standard",
   onWidthModeChange,
@@ -91,7 +95,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) {
+      if (!isPanelDismissKey(event)) {
         return;
       }
       const target = event.target as HTMLElement | null;
@@ -252,9 +256,9 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               aria-pressed={selected}
               data-testid={`playground-workbench-tab-${tab.id}`}
               onClick={() => onTabChange(tab.id)}
-              className={`inline-flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2.5 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus lg:min-h-8 ${
+              className={`inline-flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-2.5 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus lg:min-h-8 ${
                 selected
-                  ? "bg-surface2 text-text shadow-xs"
+                  ? "bg-surface2 text-text shadow-sm"
                   : "text-text-muted hover:bg-surface2/60 hover:text-text"
               }`}
             >
@@ -276,7 +280,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               onClick={() =>
                 onWidthModeChange(widthMode === "wide" ? "standard" : "wide")
               }
-              className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {widthMode === "wide" ? (
                 <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -297,7 +301,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               ) as string
             }
             onClick={handleClose}
-            className="min-h-11 min-w-0 break-words rounded-md border border-border bg-surface2 px-3 py-1 text-caption font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="min-h-11 min-w-0 break-words rounded-lg border border-border bg-surface2 px-3 py-1 text-caption font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             {t("playground:regions.returnToTimeline", "Back to timeline")}
           </button>
@@ -308,7 +312,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               data-testid="playground-workbench-close"
               aria-label={closeWorkbenchLabel}
               onClick={handleClose}
-              className="inline-flex size-11 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus lg:size-8"
+              className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus lg:size-8"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -340,6 +344,7 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
               ? "playground-mobile-artifacts-sheet"
               : "playground-workbench-slot"
           }
+          onKeyDown={keepImeEscapeInDialog}
           data-workbench-tab={activeTab}
           className="flex h-full min-h-0 flex-col bg-surface text-text"
         >
@@ -354,16 +359,24 @@ export const PlaygroundWorkbenchSlot: React.FC<PlaygroundWorkbenchSlotProps> = (
 
   return (
     <aside
+      id={chatRegionId && chatRegionId + "-workbench"}
+      tabIndex={-1}
       data-testid="playground-workbench-slot"
       data-workbench-tab={activeTab}
       data-workbench-width={widthMode}
       aria-label={t("playground:workbench.landmark", "Chat workbench") as string}
-      className={`hidden h-full min-h-0 shrink-0 flex-col border-l border-border bg-surface text-text lg:flex ${
+      className={`relative hidden h-full min-h-0 shrink-0 flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus border-l border-border bg-surface text-text lg:flex ${
         widthMode === "wide"
           ? "w-[min(640px,55vw)] max-w-[calc(100vw-520px)] min-w-[360px]"
           : "w-[360px] min-w-[320px] max-w-[42vw]"
       }`}
     >
+      {chatRegionId && (
+        <WorkspaceSkipLink
+          targetId={chatRegionId}
+          label={t("playground:cockpit.backToChat", "Back to chat")}
+        />
+      )}
       {headerBar}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {activeContent}

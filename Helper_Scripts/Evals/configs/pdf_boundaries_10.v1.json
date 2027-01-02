@@ -1,0 +1,254 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "milk",
+      "url": "https://release.nass.usda.gov/reports/mkpr0225.pdf",
+      "source_sha256": "080fe68d1eb43ccf82e07046e73f919a5c74b858b509e67af3e0b8cffb9c9c88",
+      "pdf_pages": 21,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In Milk Cows and Production by Month for the 24 selected states, give 2024 annual production and January 2025 production in million pounds. Explain the exclusions in notes 1 and 2. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "8adae00d894e64546dbcd623da590c22105b62ce3674526d8018f1cf874a397a"
+            }
+          ],
+          "expected_source_facts": [
+            "216,747 million in 2024 and 18,329 million in January 2025",
+            "Dry cows count, heifers not yet fresh do not, and milk sucked by calves is excluded"
+          ],
+          "evidence_anchors": [
+            "216,747",
+            "18,329",
+            "Excludes heifers",
+            "milk sucked"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the January 2025 results for the 24 major states and the annual 2024 US results in 110–160 words for a general reader. For each, give milk output, output per cow and cow numbers and compare each measure to the year before. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "f6ee93f99bab37b34cfbcc6fe82c107f45335d38b59fa85ca8992b832226420c"
+            }
+          ],
+          "expected_source_facts": [
+            "24 states in January produced 18.3 billion pounds, up 0.2%, at 2,054 pounds per cow, down 8, with 8.93 million cows, up 54,000",
+            "US in 2024 produced 226 billion pounds, down 0.2%, at 24,178 pounds per cow, up 61, with 9.34 million cows, down 42,000"
+          ],
+          "evidence_anchors": [
+            "18.3 billion",
+            "2,054",
+            "24,178",
+            "9.34 million"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "survey",
+      "url": "https://www.cdc.gov/nchs/data/databriefs/db508.pdf",
+      "source_sha256": "866050bdd464278d0c0618af3affa56419a629c311f5c9b38b00743cf2a0460c",
+      "pdf_pages": 10,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Using the data table for Figure 3, compare the unadjusted and age-adjusted severe obesity percentages for men and women ages 20 and older. What population was used for age adjustment? Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "07074efa741bab79a2ab62e4d0ae10ae9b60eae8033e48fb8bba0ab90c3ee2d3"
+            }
+          ],
+          "expected_source_facts": [
+            "Men 6.7% unadjusted and 6.8% adjusted",
+            "Women 12.1% unadjusted and 12.6% adjusted",
+            "US Census 2000 population"
+          ],
+          "evidence_anchors": [
+            "6.7",
+            "6.8",
+            "12.1",
+            "12.6",
+            "Census 2000"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the August 2021–August 2023 US adult findings in 110–160 words for a general reader. Compare obesity and severe obesity overall. Include the age and education patterns for obesity, the sex pattern for severe obesity and two limitations of BMI. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "c636d6170d63a06a36a522320df8f5a0bf7c90bad82ee3be425b265bae638793"
+            }
+          ],
+          "expected_source_facts": [
+            "Overall obesity 40.3%, severe obesity 9.4%",
+            "Highest obesity at 40–59, lowest for bachelor's degree or more",
+            "Higher severe obesity in women for every age group",
+            "BMI cannot measure fat directly or locate it and body fat varies at a given BMI. Any two."
+          ],
+          "evidence_anchors": [
+            "40.3%",
+            "9.4%",
+            "each age group",
+            "distribution"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lighting",
+      "url": "https://www.energy.gov/sites/default/files/2017/08/f36/led-adoption-report-summary_2017.pdf",
+      "source_sha256": "46f15b065a4cc9208c8eabbd4af5b00ae33136ee20fc03766e3a7a9ba2e6e23e",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In the 2016 LED Lighting Installations and Energy Savings by Application table, give installed units in millions and actual energy savings in tBtu for Total Outdoor and Other. What does note 2 include in Other? Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "95aa041e2f84dcdb56158ed00464b85ae5088f5487a509b22ade2474a9ebc899"
+            }
+          ],
+          "expected_source_facts": [
+            "Total outdoor 46.1 million units and 61.9 tBtu",
+            "Other 15.6 million and 12.4 tBtu",
+            "Indoor portable, specialty and emergency plus outdoor signage, stadium, billboard and airfield lighting"
+          ],
+          "evidence_anchors": [
+            "46.1",
+            "61.9",
+            "15.6",
+            "12.4",
+            "airfield"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the LED savings analysis in 110–160 words for a general reader. Contrast actual 2016 energy and cost savings with the full-adoption scenario. Describe its assumptions, what connected controls do and how widely they were installed. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "95aa041e2f84dcdb56158ed00464b85ae5088f5487a509b22ade2474a9ebc899"
+            }
+          ],
+          "expected_source_facts": [
+            "469 tBtu and about $4.7 billion saved",
+            "4,428 tBtu and about $44 billion annually if top-tier 2016 products with connected controls immediately reached full penetration",
+            "Networked sensors and controllers enable communication and data transmission, under 0.1% of US systems"
+          ],
+          "evidence_anchors": [
+            "469",
+            "4.7 billion",
+            "4,428",
+            "0.1%"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "storm",
+      "url": "https://www.nhc.noaa.gov/data/tcr/AL022024_Beryl.pdf",
+      "source_sha256": "072e805fda1d24afb31406d4c4497096126fc3b6062030e6a34fedf24f19f42d",
+      "pdf_pages": 76,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "What was the estimated minimum central pressure of Beryl, and on what date? Distinguish it from the actual eye dropsonde pressure, observation time and surface wind supporting it. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 5,
+              "extracted_page_sha256": "173cd6e6860b0f4bb124919c3d83caf857c59d61559808e8a51c6690830d4df3"
+            }
+          ],
+          "expected_source_facts": [
+            "932 mb estimated on July 2",
+            "Eye dropsonde at 0943 UTC reported 933 mb with 15 kt surface wind"
+          ],
+          "evidence_anchors": [
+            "932 mb",
+            "0943 UTC",
+            "933 mb",
+            "15 kt"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the reasoning behind Beryl’s peak intensity estimate in 110–160 words for a general reader. Include the speed and category, the uncertainty in the observations and how reconstructing the north eyewall dropsonde changed the available evidence. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 5,
+              "extracted_page_sha256": "173cd6e6860b0f4bb124919c3d83caf857c59d61559808e8a51c6690830d4df3"
+            }
+          ],
+          "expected_source_facts": [
+            "145 kt category 5",
+            "Aircraft time gaps and unusable SFMR wind estimates",
+            "No useful real-time surface wind or layer averages. Reconstructed surface wind 143 kt and layer averages 138–147 kt. This sonde carried greatest weight."
+          ],
+          "evidence_anchors": [
+            "145 kt",
+            "SFMR",
+            "reconstructed",
+            "143 kt"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "food",
+      "url": "https://www.ers.usda.gov/sites/default/files/_laserfiche/outlooks/107271/GFA-34_summary.pdf",
+      "source_sha256": "fcd15a9c631cef757e962a46688ec6def013921fefeecde97547f3a5517c8027",
+      "pdf_pages": 2,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "What is the food gap in the International Food Security Assessment? Give the daily caloric threshold, explain what footnote 1 averages over, and compare the estimated 2023 and projected 2033 average daily gaps. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "2e58beb8bbe9a4f2ca1f7522fd823cd681bff70d4fcbe3af7c1aa2c9465ef922"
+            }
+          ],
+          "expected_source_facts": [
+            "Food needed for all food insecure people to reach 2,100 kcal per day",
+            "Average across sex, age, region and activity level",
+            "387 kcal in 2023 and projected 357 in 2033"
+          ],
+          "evidence_anchors": [
+            "387 kcal",
+            "357 kcal",
+            "activity level"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the assessment’s food insecurity results in 110–160 words for a general reader. Give the study scope and compare numbers and shares in 2023 and 2033. Distinguish the reasons for improvement since 2022 from the longer-term projection. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "2e58beb8bbe9a4f2ca1f7522fd823cd681bff70d4fcbe3af7c1aa2c9465ef922"
+            }
+          ],
+          "expected_source_facts": [
+            "83 low- and middle-income countries",
+            "2023 estimate of 1.14 billion or 26.6%, with per capita GDP growth and easing food prices",
+            "2033 projection of 385.9 million or 7.9% linked to projected per capita GDP gains, especially in South and South East Asia"
+          ],
+          "evidence_anchors": [
+            "83 countries",
+            "1.14 billion",
+            "385.9 million",
+            "7.9 percent"
+          ]
+        }
+      ]
+    }
+  ]
+}

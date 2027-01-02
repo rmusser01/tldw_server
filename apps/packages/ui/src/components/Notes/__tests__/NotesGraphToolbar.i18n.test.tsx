@@ -111,7 +111,7 @@ describe("NotesGraphToolbar localization", () => {
       />
     )
 
-    expect(screen.getByRole("searchbox", { name: "SEARCH_X" })).toBeVisible()
+    expect(screen.getByRole("combobox", { name: "SEARCH_X" })).toBeVisible()
     fireEvent.click(screen.getByRole("button", { name: "SETTINGS_X" }))
     expect(screen.getByRole("group", { name: "SETTINGS_X" })).toBeVisible()
     expect(

@@ -31,7 +31,7 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
-const mountPalette = (host: boolean) => {
+const mountPalette = (host: boolean, strict = false) => {
   let epoch = 1,
     lease = true
   const selection = {
@@ -77,7 +77,7 @@ const mountPalette = (host: boolean) => {
   const mounted = render(
     <MemoryRouter initialEntries={["/chat"]}>
       <HistorySelectionContext.Provider value={selection}>
-        <Fixture />
+        {strict ? <React.StrictMode><Fixture /></React.StrictMode> : <Fixture />}
       </HistorySelectionContext.Provider>
     </MemoryRouter>
   )
@@ -115,6 +115,17 @@ const flush = () =>
 const close = () => fireEvent.keyDown(document, { key: "Escape" })
 
 describe("palette explicit focus ownership", () => {
+  it("opens on the first lazy mount under StrictMode and returns to the opener", async () => {
+    const probe = mountPalette(true, true)
+    const opener = probe.open()
+    await probe.release()
+    flush()
+    expect(screen.getByRole("combobox")).toHaveFocus()
+    close()
+    flush()
+    expect(opener).toHaveFocus()
+  })
+
   it("the current loading Dismiss remains usable after outside focus without returning focus", () => {
     const probe = mountPalette(true),
       opener = probe.open()

@@ -178,6 +178,7 @@ async def test_apply_rerank_enforces_input_cap(
     rcfg = SimpleNamespace(
         rerank=SimpleNamespace(
             rerank_top_k=rerank_top_k,
+            rerank_keep_top=0,
             rerank_min_relevance_prob=None,
             rerank_sentinel_margin=None,
         ),

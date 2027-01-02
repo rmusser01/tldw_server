@@ -9,6 +9,17 @@ import {
 import { forceConnected, waitForConnectionStore } from './utils/connection'
 import { launchWithBuiltExtension } from './utils/extension-build'
 
+type RejectedDraft = { content: string; key: string | null }
+type ChatWindow = typeof window & {
+  __tldw_useStoreMessageOption: {
+    getState(): {
+      chatDraftRevision: number
+      messages: { message: string }[]
+      setMessages(messages: { id: string; role: 'user'; isBot: false; name: string; message: string; sources: [] }[]): void
+    }
+  }
+}
+
 const NOTE_ID = 'extension-source-note'
 const NOW = '2026-08-28T12:00:00Z'
 const SOURCE_FINGERPRINT = `sha256:${'a'.repeat(64)}`
@@ -31,7 +42,8 @@ type SuggestionRequest = {
 
 const installNotesGraphMocks = async (
   context: BrowserContext,
-  authorized: boolean
+  authorized: boolean,
+  { keywords = [], rejectCreate = false }: { keywords?: string[]; rejectCreate?: boolean } = {}
 ): Promise<Worker> => {
   const worker =
     context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'))
@@ -42,6 +54,8 @@ const installNotesGraphMocks = async (
         let semanticConverted = false
         const suggestionRequests: SuggestionRequest[] = []
         const apiRequests: string[] = []
+        const rejectedDrafts: RejectedDraft[] = []
+        Object.assign(globalThis, { __rejectedNoteDrafts: rejectedDrafts })
         const semanticGraphUrls: string[] = []
         let graphRequests = 0
         ;(globalThis as any).__notesGraphSuggestionRequests = suggestionRequests
@@ -56,7 +70,7 @@ const installNotesGraphMocks = async (
           content:
             'Durable synchronization and grounded graph review evidence.',
           version: 2,
-          keywords: [],
+          keywords: constants.keywords,
           created_at: constants.now,
           updated_at: constants.now
         }
@@ -318,7 +332,7 @@ const installNotesGraphMocks = async (
             }
           })
         const staticPrefixResponses: Array<[string, unknown]> = [
-          ['/api/v1/notes/keywords', { keywords: [], total: 0 }],
+          ['/api/v1/notes/keywords', constants.keywords.map(keyword => ({ keyword, note_count: 1 }))],
           ['/api/v1/notes/collections', { collections: [], total: 0 }],
           ['/api/v1/notes/moodboards', { moodboards: [], total: 0 }],
           ['/api/v1/notes/trash', { notes: [], total: 0 }]
@@ -433,6 +447,12 @@ const installNotesGraphMocks = async (
             return ok({ notes: [note], total: 1 })
           }
           if (path === '/api/v1/notes' || path === '/api/v1/notes/') {
+            if (constants.rejectCreate && method === 'POST') {
+              const body = typeof init?.body === 'string' ? JSON.parse(init.body) : await request?.clone().json()
+              const headers = new Headers(init?.headers ?? request?.headers)
+              rejectedDrafts.push({ content: body?.content, key: headers.get('Idempotency-Key') })
+              return Response.json({ detail: 'Read only' }, { status: 403 })
+            }
             return ok({
               items: [note],
               pagination: { total_items: 1 }
@@ -481,6 +501,8 @@ const installNotesGraphMocks = async (
     {
       authorized,
       constants: {
+        rejectCreate,
+        keywords,
         noteId: NOTE_ID,
         now: NOW,
         sourceFingerprint: SOURCE_FINGERPRINT,
@@ -561,89 +583,236 @@ const assertExactSuggestionRequests = async (
 }
 
 test.describe('Notes workspace UX', () => {
-  test('shows offline empty state and disables editor when not connected', async () => {
+  test('offers server setup and keeps the offline editor available for drafts', async () => {
     const { context, page, optionsUrl } = await launchWithBuiltExtension()
+    try {
+      await page.goto(optionsUrl + '#/notes')
+      const list = page.getByRole('region', { name: 'Notes list' })
+      await expect(list.getByRole('heading', { name: /Connect to use Notes/i })).toBeVisible()
+      const editor = page.getByRole('region', { name: 'Note editor' })
+      await expect(editor.getByRole('textbox', { name: 'Note content' })).toBeEditable()
+      await expect(editor.getByRole('button', { name: 'Save note' })).toBeDisabled()
+      await expect(editor.getByText('Saving is unavailable until your account is verified')).toBeVisible()
 
-    await page.goto(optionsUrl + '#/notes')
-    await page.waitForLoadState('networkidle')
-
-    const headline = page.getByText(
-      /Connect to use Notes|Explore Notes in demo mode/i
-    )
-    await expect(headline).toBeVisible()
-
-    const editorPanel = page.locator('div[aria-disabled="true"]').last()
-    await expect(editorPanel).toBeVisible()
-
-    const textarea = page.getByPlaceholder('Write your note here...')
-    await expect(textarea).toHaveAttribute('readonly', '')
-
-    await expect(
-      page.getByRole('button', { name: /Copy note content/i })
-    ).toHaveCount(1)
-    await expect(
-      page.getByRole('button', { name: /Export note as Markdown/i })
-    ).toHaveCount(1)
-    await expect(
-      page.getByRole('button', { name: /Delete note/i })
-    ).toHaveCount(1)
-
-    const settingsCta = page.getByRole('button', {
-      name: /Set up server|Open tldw server settings/i
-    })
-    await settingsCta.click()
-    await expect(page).toHaveURL(/#\/settings\/tldw/i)
-    await expect(
-      page.getByRole('heading', { name: /tldw Server Configuration/i })
-    ).toBeVisible()
-
-    await context.close()
+      await list.getByRole('button', { name: 'Set up server' }).press('Enter')
+      await expect(page).toHaveURL(/#\/settings\/tldw/i)
+      await expect(page.getByRole('heading', { name: /tldw Server Configuration/i })).toBeVisible()
+    } finally {
+      await context.close()
+    }
   })
 
   test('asks before discarding unsaved editor changes', async () => {
     const { context, page, optionsUrl } = await launchWithBuiltExtension()
+    try {
+      await page.goto(optionsUrl, { waitUntil: 'networkidle' })
+      await waitForConnectionStore(page, 'notes-connected')
+      await forceConnected(page, { serverUrl: 'http://dummy-tldw' }, 'notes-connected')
+      await page.goto(optionsUrl + '#/notes')
+      const textarea = page.getByRole('textbox', { name: 'Note content' })
+      await textarea.fill('Unsaved note content')
+      await expect(page.getByText(/Unsaved changes/i)).toBeVisible()
 
-    await page.goto(optionsUrl, { waitUntil: 'networkidle' })
-    await waitForConnectionStore(page, 'notes-connected')
-    await forceConnected(
-      page,
-      { serverUrl: 'http://dummy-tldw' },
-      'notes-connected'
-    )
+      const more = page.getByRole('button', { name: 'More actions', exact: true })
+      await more.press('ArrowDown')
+      await expect(page.getByRole('menuitem', { name: 'Copy note content' })).toBeVisible()
+      await expect(page.getByRole('menuitem', { name: 'Delete', exact: true })).toBeDisabled()
+      const exportItem = page.getByRole('menuitem', { name: 'Export', exact: true })
+      await exportItem.press('ArrowRight')
+      await expect(page.getByRole('menuitem', { name: 'Markdown (.md)' })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Escape')
+      await expect(more).toBeFocused()
 
-    await page.goto(optionsUrl + '#/notes')
-    await page.waitForLoadState('networkidle')
+      const newNote = page.getByRole('button', { name: 'New note', exact: true })
+      const dialog = page.getByRole('dialog', { name: 'Your latest edits are not saved' })
+      await newNote.press('Enter')
+      await expect(dialog).toBeVisible()
+      await dialog.getByRole('button', { name: 'Stay on this note' }).press('Enter')
+      await expect(dialog).toBeHidden()
+      await expect(textarea).toHaveValue('Unsaved note content')
 
-    const textarea = page.getByPlaceholder('Write your note here...')
-    await textarea.fill('Unsaved note content')
-    await expect(page.getByText(/Unsaved changes/i)).toBeVisible()
+      await newNote.press('Enter')
+      await expect(dialog).toBeVisible()
+      await dialog.getByRole('button', { name: 'Discard changes' }).press('Enter')
+      await expect(dialog).toBeHidden()
+      await expect(textarea).toHaveValue('')
+    } finally {
+      await context.close()
+    }
+  })
 
-    const newNoteButton = page.getByRole('button', { name: /New note/i })
-    await expect(newNoteButton).toBeEnabled()
-    await newNoteButton.click()
+  test('workspace trials keep keyboard focus across Notes and Chat', async () => {
+    const { context, page, optionsUrl } = await launchWithBuiltExtension(connectedLaunchOptions)
+    try {
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.goto(optionsUrl + '#/settings/tldw')
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      const worker = await installNotesGraphMocks(context, true, {
+        keywords: ['Research'],
+        rejectCreate: true
+      })
+      await page.evaluate(() => { window.location.hash = '/notes' })
+      await dismissTourIfVisible(page)
+      await waitForConnectionStore(page, 'workspace-trials')
+      await forceConnected(page, { serverUrl: 'http://dummy-tldw' }, 'workspace-trials')
 
-    const discardDialog = page.getByRole('dialog', {
-      name: /Discard changes\?/i
-    })
-    await expect(discardDialog).toBeVisible()
+      const button = (name: string) => page.getByRole('button', { name, exact: true })
+      const note = button('Open note Extension source note')
+      const density = button('Compact rows')
+      const trigger = button('New…')
+      await expect(note).toBeVisible()
+      await expect(density).toHaveCount(0)
+      await expect(trigger).toHaveCount(0)
 
-    const cancelButton = discardDialog.getByRole('button', { name: /Cancel/i })
-    await cancelButton.click()
-    await expect(discardDialog).toBeHidden()
-    await expect(textarea).toHaveValue('Unsaved note content')
+      await worker.evaluate(async () => {
+        // The extension harness redirects page sync reads to local storage.
+        const flags = {
+          ff_workspaceListDensity: true,
+          ff_workspaceTitle: true,
+          ff_workspaceNewMenu: true,
+          ff_workspaceSaveDetails: true,
+          ff_workspaceFilterChips: true
+        }
+        await chrome.storage.local.set(flags)
+        await chrome.storage.sync.set(flags)
+      })
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await waitForConnectionStore(page, 'workspace-trials-enabled')
+      await forceConnected(page, { serverUrl: 'http://dummy-tldw' }, 'workspace-trials-enabled')
+      await dismissTourIfVisible(page)
+      await expect(density).toHaveAttribute('aria-pressed', 'false')
+      await density.press('Space')
+      await expect(density).toHaveAttribute('aria-pressed', 'true')
+      await expect(density).toBeFocused()
+      const search = page.getByRole('textbox', { name: 'Search notes', exact: true })
+      await search.fill('source')
+      await search.press('Enter')
+      const tags = page.getByRole('combobox', { name: 'Filter by tag' })
+      await tags.pressSequentially('Research')
+      await expect(page.getByRole('option', { name: /Research/ })).toBeAttached()
+      await tags.press('Enter')
+      await tags.press('Escape')
+      await button('Filters').press('Enter')
+      const chip = button('Remove filter Research')
+      await chip.press('Enter')
+      await expect(chip).toHaveCount(0)
+      await expect(search).toBeFocused()
+      await expect(search).toHaveValue('source')
+      await note.press('Enter')
+      await expect(page.getByRole('textbox', { name: 'Note content' })).toBeFocused()
+      await page.getByRole('heading', { name: 'Extension source note' }).getByRole('button').press('Enter')
+      await expect(page.getByRole('textbox', { name: 'Note title' })).toBeFocused()
 
-    await newNoteButton.click()
-    const discardDialogAgain = page.getByRole('dialog', {
-      name: /Discard changes\?/i
-    })
-    await expect(discardDialogAgain).toBeVisible()
-    const discardButton = discardDialogAgain.getByRole('button', {
-      name: /Discard/i
-    })
-    await discardButton.click()
-    await expect(textarea).toHaveValue('')
+      const menu = page.getByRole('menu', { name: 'New…' })
+      const items = menu.getByRole('menuitem')
+      for (const first of ['New note', 'New Chat']) {
+        if (first === 'New Chat') {
+          await page.setViewportSize({ width: 390, height: 900 })
+          await button('Expand sidebar').click()
+        }
+        await trigger.press('ArrowDown')
+        await expect(items.first()).toHaveAccessibleName(first)
+        await expect(items.first()).toBeFocused()
+        await page.keyboard.press('Escape')
+        await expect(trigger).toBeFocused()
+        await expect(menu).toBeHidden()
+        if (first === 'New note') {
+          await trigger.press('ArrowUp')
+          await expect(items.last()).toHaveAccessibleName('New Chat')
+          await expect(items.last()).toBeFocused()
+          await page.keyboard.press('Enter')
+          await expect(page.getByTestId('chat-input')).toBeVisible()
+          const status = button('History on')
+          await status.press('Enter')
+          await expect(status).toHaveAttribute('aria-expanded', 'true')
+          await status.press('Escape')
+          await expect(status).toHaveAttribute('aria-expanded', 'false')
+          await expect(status).toBeFocused()
+        }
+      }
 
-    await context.close()
+      // A second Escape from the closed menu should dismiss just the drawer.
+      await page.keyboard.press('Escape')
+      const opener = button('Expand sidebar')
+      await expect(opener).toBeFocused()
+      await opener.press('Enter')
+      await trigger.press('ArrowUp')
+      await expect(items.last()).toHaveAccessibleName('New note')
+      await expect(items.last()).toBeFocused()
+      await page.keyboard.press('Enter')
+      const title = page.getByRole('textbox', { name: 'Note title' })
+      await expect(title).toBeFocused()
+      await expect(title).toHaveValue('')
+      await expect(page).toHaveURL(/#\/notes$/)
+
+      const editor = page.getByRole('textbox', { name: 'Note content' })
+      await editor.fill('Keep this extension draft')
+      await opener.press('Enter')
+      await trigger.press('ArrowDown')
+      await expect(items.first()).toHaveAccessibleName('New note')
+      await expect(items.first()).toBeFocused()
+      await page.keyboard.press('Enter')
+      const dialog = page.getByRole('dialog', { name: 'Your latest edits are not saved' })
+      await expect(dialog).toBeVisible()
+      const rejectedDrafts = () => worker.evaluate(() =>
+        (globalThis as typeof globalThis & { __rejectedNoteDrafts: RejectedDraft[] }).__rejectedNoteDrafts
+      )
+      const [original] = await rejectedDrafts()
+      expect(original.content).toBe('Keep this extension draft')
+      expect(original.key).toMatch(UUID)
+      await dialog.getByRole('button', { name: 'Stay on this note' }).press('Enter')
+      await expect(dialog).toBeHidden()
+      await expect(page).toHaveURL(/#\/notes$/)
+      await expect(editor).toBeFocused()
+      await page.keyboard.press('End')
+      await page.keyboard.type('!')
+      await expect(editor).toHaveValue('Keep this extension draft!')
+
+      const revision = await page.evaluate(() => {
+        const chat = (window as ChatWindow).__tldw_useStoreMessageOption.getState()
+        chat.setMessages([
+          { id: 'prior', role: 'user', isBot: false, name: 'You', message: 'Keep this conversation', sources: [] }
+        ])
+        return chat.chatDraftRevision
+      })
+      const conversation = () => page.evaluate(() => {
+        const chat = (window as ChatWindow).__tldw_useStoreMessageOption.getState()
+        return { revision: chat.chatDraftRevision, messages: chat.messages.map(turn => turn.message) }
+      })
+      const prior = { revision, messages: ['Keep this conversation'] }
+      const requestNewChat = async () => {
+        const attempts = (await rejectedDrafts()).length
+        expect(await conversation()).toEqual(prior)
+        await opener.press('Enter')
+        await trigger.press('ArrowUp')
+        await expect(items.last()).toHaveAccessibleName('New Chat')
+        await expect(items.last()).toBeFocused()
+        await page.keyboard.press('Enter')
+        await expect(dialog).toBeVisible()
+        // A 403 leaves the original create unresolved. Retry it without losing newer edits.
+        const retries = (await rejectedDrafts()).slice(attempts)
+        expect(retries.length).toBeGreaterThan(0)
+        for (const retry of retries) expect(retry).toEqual(original)
+        await expect(page).toHaveURL(/#\/notes$/)
+        expect(await conversation()).toEqual(prior)
+      }
+      await requestNewChat()
+      await dialog.getByRole('button', { name: 'Stay on this note' }).press('Enter')
+      await expect(dialog).toBeHidden()
+      await expect(editor).toBeFocused()
+      await expect(editor).toHaveValue('Keep this extension draft!')
+      await expect(page).toHaveURL(/#\/notes$/)
+      expect(await conversation()).toEqual(prior)
+
+      await requestNewChat()
+      await dialog.getByRole('button', { name: 'Discard changes', exact: true }).press('Enter')
+      await expect(page).toHaveURL(/#\/chat$/)
+      await expect(page.getByTestId('chat-input')).toBeEditable()
+      expect(await conversation()).toEqual({ revision: revision + 1, messages: [] })
+    } finally {
+      await context.close()
+    }
   })
 
   test('uses the shared grounded graph review workflow at desktop and 320px', async () => {

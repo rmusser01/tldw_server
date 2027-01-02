@@ -74,6 +74,14 @@ describe("composer menu active-option visibility", () => {
     }
   )
 
+  it("keeps static suggestions available when browser tabs fail", () => {
+    const text = "Could not load browser tabs. Try again."
+    render(<MentionsMenu open items={[{ id: "page", label: "Current page", kind: "page" }]}
+      activeIndex={0} tabNotice={{ loading: false, text }} {...actions} />)
+    expect(screen.getByText(text)).toBeVisible()
+    expect(screen.getByRole("option", { name: "Current page" })).toHaveAttribute("aria-selected", "true")
+  })
+
   it("reveals the selected tab when the textarea changes the active index", () => {
     const groupedTabs = [{
       category: "example.com",
@@ -94,7 +102,6 @@ describe("composer menu active-option visibility", () => {
         onActiveIndexChange={vi.fn()}
         onClose={vi.fn()}
         refetchTabs={async () => {}}
-        onMentionsOpen={async () => {}}
       />
     )
     const view = render(menu(0))

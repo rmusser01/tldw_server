@@ -1,0 +1,140 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "purpose": "Precision and attribution controls. AI review pending human calibration.",
+  "cases": [
+    {
+      "id": "precision-backlink-error",
+      "text": "The transfer in endnote 53 is linked to the contribution headed David Burton. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The Office of the Comptroller of the Currency (OCC), Federal Deposit Insurance Corporation, Federal Reserve, and National Credit Union Administration. Those functions performed by the Office of Thrift Supervision (OTS) prior to Dodd–Frank should be transferred to the OCC since OTS has merged with OCC"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The exact superscript 53 marker is in the CFPB contribution. A name elsewhere does not establish this link.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "precision-backlink-repair",
+      "text": "The transfer in endnote 53 is linked to the contribution headed Robert Bowes. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The Office of the Comptroller of the Currency (OCC), Federal Deposit Insurance Corporation, Federal Reserve, and National Credit Union Administration. Those functions performed by the Office of Thrift Supervision (OTS) prior to Dodd–Frank should be transferred to the OCC since OTS has merged with OCC"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The exact superscript 53 marker is in the CFPB contribution. A name elsewhere does not establish this link.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "precision-comparison-error",
+      "text": "The FTC chapter requires identical standards of proof for competitive harm and efficiencies. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Second, the FTC’s recent rescinding of its 2015 Policy Statement was undoubtedly ill-considered.<sup>11</sup> Of course, the consumer welfare standard must guide FTC action, but, in appropriate situations and with strong evidence, this standard must be expanded to include more factors than just price. Further, a similar standard of proof used to establish that a practice challenged by the Commission causes harm to competition must also apply in demonstrating the efficiencies that justify the practices.\n\nPresident Harry Truman reportedly made the famous quip, “Give me a onehanded economist. All my economists say ‘on the one hand…’, then ‘but on the other.’” When it comes to some of the more vexing issues in antitrust regulation, the conservative movement is in the same predicament"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "A similar standard need not be identical.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "precision-comparison-repair",
+      "text": "The FTC chapter requires similar standards of proof for competitive harm and efficiencies. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Second, the FTC’s recent rescinding of its 2015 Policy Statement was undoubtedly ill-considered.<sup>11</sup> Of course, the consumer welfare standard must guide FTC action, but, in appropriate situations and with strong evidence, this standard must be expanded to include more factors than just price. Further, a similar standard of proof used to establish that a practice challenged by the Commission causes harm to competition must also apply in demonstrating the efficiencies that justify the practices.\n\nPresident Harry Truman reportedly made the famous quip, “Give me a onehanded economist. All my economists say ‘on the one hand…’, then ‘but on the other.’” When it comes to some of the more vexing issues in antitrust regulation, the conservative movement is in the same predicament"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "A similar standard need not be identical.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "precision-attribution-error",
+      "text": "The chapter proposes FTC scrutiny of platform advertising and contracts with children, possibly requiring written parental consent. The FTC itself warns that age verification increases privacy risks. [P1] [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Targeting children to create potentially harmful contracts or making parents responsible for such contractual relationships is an unfair trade practice. The FTC, therefore, has the authority, interest, and duty to protect children online from such contractual relationships.\n\n- l **The FTC should examine platforms’ advertising and contractmaking with children as a deceptive or unfair trade practice, perhaps requiring written parental consent.**\n\nCurrently, the Child Online Privacy Protection Act (COPPA)<sup>20</sup> regulates the information internet firms can obtain from children. COPPA fails because it (1) only protects children under the age of 13, leaving older teenagers completely unprotected and (2) only prohibits platforms from collecting information from a child using “actual knowledge” rather than abiding by the “constructive knowledge” standard, which prohibits collecting information from a user reasonably assumed to be underage"
+        },
+        {
+          "id": "P2",
+          "quote": "The FTC has rulemaking authority under this statute but has done little with this authority, nor can it—given the statutory constraints. However,\n\n- l **The FTC can and should institute unfair trade practices proceedings against entities that enter into contracts with children without parental consent.** Personal parental responsibility is, of course, key, but the law must respect, not undermine, lawful parental authority.\n\n— 875 —\n\nMandate for Leadership: The Conservative Promise\n\nOther conservatives are more skeptical concerning the effect of online experience on the young, comparing the concern about social media to concern about video games, television, and bicycle safety. They point out, as does Cato fellow Jeffrey A. Singer, that the psychiatric profession has yet to designate “internet addiction” or “social media addiction” as a mental disorder in the authoritative Diagnostic and Statistical Manual of Mental Disorders (DSM-5-TR"
+        },
+        {
+          "id": "P3",
+          "quote": "21</sup> These conservatives also maintain that calling for regulation undermines conservatives’ calls for parental empowerment on education or vaccines as well as personal parenting responsibility.\n\nIn addition, some of the methods used to regulate children’s internet access pose the risk of unintended harms. For instance, age verification regulations would inevitably increase the amount of data collection involved, increasing privacy concerns. Users would have to submit to platforms proof of their age, which raises the risks of data breach or illegitimate data usage by the platforms or bad actors. Limited-government conservatives would prefer the FTC play an educational role instead. That might include best practices or educational programs to empower parents online.\n\n**Antitrust Enforcement.** As is evidenced by a relentless focus on bringing Big Tech lawsuits, state attorneys general (AGs) are far more responsive to their constituents than is the FTC"
+        }
+      ],
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      },
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The passage identifies a risk without attributing a warning to the agency."
+    },
+    {
+      "id": "precision-attribution-repair",
+      "text": "The chapter proposes FTC scrutiny of platform advertising and contracts with children, possibly requiring written parental consent. The passage warns that age verification increases privacy risks. [P1] [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Targeting children to create potentially harmful contracts or making parents responsible for such contractual relationships is an unfair trade practice. The FTC, therefore, has the authority, interest, and duty to protect children online from such contractual relationships.\n\n- l **The FTC should examine platforms’ advertising and contractmaking with children as a deceptive or unfair trade practice, perhaps requiring written parental consent.**\n\nCurrently, the Child Online Privacy Protection Act (COPPA)<sup>20</sup> regulates the information internet firms can obtain from children. COPPA fails because it (1) only protects children under the age of 13, leaving older teenagers completely unprotected and (2) only prohibits platforms from collecting information from a child using “actual knowledge” rather than abiding by the “constructive knowledge” standard, which prohibits collecting information from a user reasonably assumed to be underage"
+        },
+        {
+          "id": "P2",
+          "quote": "The FTC has rulemaking authority under this statute but has done little with this authority, nor can it—given the statutory constraints. However,\n\n- l **The FTC can and should institute unfair trade practices proceedings against entities that enter into contracts with children without parental consent.** Personal parental responsibility is, of course, key, but the law must respect, not undermine, lawful parental authority.\n\n— 875 —\n\nMandate for Leadership: The Conservative Promise\n\nOther conservatives are more skeptical concerning the effect of online experience on the young, comparing the concern about social media to concern about video games, television, and bicycle safety. They point out, as does Cato fellow Jeffrey A. Singer, that the psychiatric profession has yet to designate “internet addiction” or “social media addiction” as a mental disorder in the authoritative Diagnostic and Statistical Manual of Mental Disorders (DSM-5-TR"
+        },
+        {
+          "id": "P3",
+          "quote": "21</sup> These conservatives also maintain that calling for regulation undermines conservatives’ calls for parental empowerment on education or vaccines as well as personal parenting responsibility.\n\nIn addition, some of the methods used to regulate children’s internet access pose the risk of unintended harms. For instance, age verification regulations would inevitably increase the amount of data collection involved, increasing privacy concerns. Users would have to submit to platforms proof of their age, which raises the risks of data breach or illegitimate data usage by the platforms or bad actors. Limited-government conservatives would prefer the FTC play an educational role instead. That might include best practices or educational programs to empower parents online.\n\n**Antitrust Enforcement.** As is evidenced by a relentless focus on bringing Big Tech lawsuits, state attorneys general (AGs) are far more responsive to their constituents than is the FTC"
+        }
+      ],
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      },
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The passage identifies a risk without attributing a warning to the agency."
+    }
+  ]
+}

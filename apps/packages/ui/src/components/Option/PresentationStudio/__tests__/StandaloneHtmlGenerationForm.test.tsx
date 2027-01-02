@@ -152,7 +152,7 @@ describe("StandaloneHtmlGenerationForm", () => {
     expect(screen.queryByText("Never render this source")).not.toBeInTheDocument()
     expect(screen.queryByRole("heading", { name: "Submitted request" })).not.toBeInTheDocument()
     const retry = screen.getByRole("button", { name: "Retry" })
-    expect(retry).toHaveClass("min-h-[44px]")
+    expect(retry).toHaveClass("min-h-11")
     fireEvent.click(retry)
     expect(mocks.hook.retryScope).toHaveBeenCalledTimes(1)
   })

@@ -986,6 +986,13 @@ class UnifiedRAGRequest(BaseModel):
         description="Number of documents to rerank (defaults to top_k)",
         example=20
     )
+    rerank_keep_top: int = Field(
+        default=0,
+        ge=0,
+        le=100,
+        description="Always return this many of the best search hits; reranking a larger top_k pool fills the remaining rerank_top_k slots",
+        example=8,
+    )
     # Optional reranker model identifier/path (e.g., GGUF path for llama.cpp)
     reranking_model: Optional[str] = Field(
         default=None,
@@ -1063,7 +1070,7 @@ class UnifiedRAGRequest(BaseModel):
     )
     enable_pre_retrieval_clarification: Optional[bool] = Field(
         default=None,
-        description="When None, defaults to true if enable_generation=true. Enables pre-retrieval clarification gating.",
+        description="When None, enables pre-retrieval clarification for generation without selected media or notes. Explicit values override this default.",
         example=None,
     )
     clarification_timeout_sec: Optional[float] = Field(
@@ -1075,11 +1082,11 @@ class UnifiedRAGRequest(BaseModel):
     )
 
     max_generation_tokens: int = Field(
-        default=500,
+        default=4096,
         ge=50,
-        le=4000,
+        le=8192,
         description="Maximum tokens for generated answer",
-        example=500
+        example=4096
     )
     # Abstention & multi-turn synthesis
     enable_abstention: bool = Field(
@@ -2062,6 +2069,7 @@ class UnifiedBatchRequest(BaseModel):
     enable_reranking: bool = Field(default=True)
     reranking_strategy: Literal["flashrank", "cross_encoder", "hybrid", "llama_cpp", "llm_scoring", "two_tier", "none"] = Field(default="flashrank")
     rerank_top_k: Optional[int] = Field(default=None, ge=1, le=100)
+    rerank_keep_top: int = Field(default=0, ge=0, le=100)
     reranking_model: Optional[str] = Field(default=None)
     rerank_min_relevance_prob: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     rerank_sentinel_margin: Optional[float] = Field(default=None, ge=0.0, le=1.0)

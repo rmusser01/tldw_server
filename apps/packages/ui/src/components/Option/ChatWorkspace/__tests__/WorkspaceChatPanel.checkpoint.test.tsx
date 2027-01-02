@@ -61,12 +61,9 @@ vi.mock("@/hooks/useMessageOption", () => ({
     onSubmit: state.onSubmit, streaming: false, isLoading: false, isProcessing: false,
     selectedModel: "test-model", selectedAssistant: null, selectedAssistantSource: "explicit",
     serverChatAssistantKind: null, serverChatAssistantId: null,
-    serverChatLoadState: state.conversationId ? "ready" : "idle", serverChatLoadError: null,
+    serverChatLoadState: state.conversationId ? "loaded" : "idle", serverChatLoadError: null,
     setMessages: vi.fn(), stopStreamingRequest: vi.fn()
   })
-}))
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (_key: string, fallback: string) => fallback })
 }))
 vi.mock("@/services/service-prompts", () => ({
   resolveServicePromptScope: async () => ({ config: { serverUrl: "http://owner.test", authMode: "multi-user", authSource: "manual" }, userId: 1 })
@@ -158,7 +155,7 @@ it.each(["unknown", "accepted_unsent", "generated_unsaved"] as const)(
   const { rerender } = render(<RuntimeSurface />)
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "First send" } })
   fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-  await screen.findByText("Verify the saved outcome in conversation history before trying again.")
+  await screen.findByText("Verify the saved outcome in chat history before trying again.")
   expectRailStatus(outcome === "unknown" ? "Send failed" : "Review saved outcome")
   expect(screen.getByRole("textbox")).toHaveValue("First send")
   state.ownerKey = "native-B"
@@ -176,6 +173,9 @@ it("blocks typed and staged sends for a checkpoint restoration error even with a
   state.restoreError = "Workspace chat restoration failed"
   surface.rerender(<RuntimeSurface stagedSources={[stagedSource]} />)
   expectRailStatus("Chat history unavailable")
+  expect(screen.getByRole("textbox")).toHaveAccessibleDescription("Reopen this chat and try again.")
+  const inspector = screen.getByRole("complementary", { name: "Chat workspace inspector" })
+  expect(within(inspector).getByText("Reopen this chat and try again.")).toBeVisible()
   expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled()
   expect(screen.getByRole("button", { name: "Send with staged context" })).toBeDisabled()
   fireEvent.submit(screen.getByRole("textbox", { name: "Chat workspace message" }).closest("form")!)
@@ -184,6 +184,7 @@ it("blocks typed and staged sends for a checkpoint restoration error even with a
   state.restoreError = null
   surface.rerender(<RuntimeSurface stagedSources={[stagedSource]} />)
   expectRailStatus("Ready")
+  expect(screen.getByRole("textbox")).not.toHaveAttribute("aria-describedby")
   expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled()
   expect(screen.getByRole("button", { name: "Send with staged context" })).toBeEnabled()
   expect(state.onSubmit).not.toHaveBeenCalled()
@@ -210,6 +211,7 @@ it.each([
   surface.rerender(<RuntimeSurface stagedSources={[stagedSource]} />)
 
   expectRailStatus("Chat history unavailable")
+  expect(screen.getByRole("textbox")).toHaveAccessibleDescription("Review the chat history above before sending.")
   expect(screen.queryByText("Ready")).not.toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled()
   expect(screen.getByRole("button", { name: "Send with staged context" })).toBeDisabled()
@@ -272,6 +274,9 @@ it("keeps retained recovery controls in the transcript scroller outside the comp
   render(<WorkspaceChatPanel {...props} />)
   const scroller = screen.getByRole("button", { name: "Reprepare input" }).closest(".overflow-y-auto")
   expect(scroller).toHaveClass("min-h-0", "flex-1")
+  const log = screen.getByRole("log", { name: "Workspace chat" })
+  expect(scroller).toContainElement(log)
+  expect(log).not.toContainElement(screen.getByRole("button", { name: "Reprepare input" }))
   expect(scroller).not.toContainElement(screen.getByRole("textbox", { name: "Chat workspace message" }))
 })
 

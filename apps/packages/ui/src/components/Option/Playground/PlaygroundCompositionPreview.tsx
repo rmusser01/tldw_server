@@ -126,6 +126,7 @@ export const PlaygroundCompositionPreview = ({
   const { t } = useTranslation("playground");
   const [sectionOpen, setSectionOpen] = React.useState(defaultOpen);
   const [open, setOpen] = React.useState(false);
+  const headingId = React.useId();
   const bodyId = React.useId();
   const panelId = React.useId();
   const sectionToggleLabel = sectionOpen
@@ -136,8 +137,8 @@ export const PlaygroundCompositionPreview = ({
         title: t("cockpit.requestPreview", "Request preview"),
       });
   const detailButtonLabel = open
-    ? t("cockpit.hideCompositionDetails", "Hide composition details")
-    : t("cockpit.showCompositionDetails", "Show composition details");
+    ? t("cockpit.hideRequestDetails", "Hide request details")
+    : t("cockpit.showRequestDetails", "Show request details");
   const footprintItems =
     summary.footprint.providerMessageCount == null ||
     summary.footprint.previewSectionCount == null ||
@@ -177,27 +178,24 @@ export const PlaygroundCompositionPreview = ({
 
   return (
     <section
-      aria-label={t(
-        "cockpit.nextMessageComposition",
-        "Next message composition",
-      )}
+      aria-labelledby={headingId}
       className={cockpitRailStyles.section}
     >
       <div className="flex flex-wrap items-start gap-2">
         <div className="min-w-0 flex-1 basis-24 break-words">
-          <h2 className="text-body font-semibold text-text">
+          <h2 id={headingId} className="text-body font-semibold text-text">
             {t("cockpit.requestPreview", "Request preview")}
           </h2>
           <p className="mt-1 text-body font-medium text-text">
             {t("cockpit.plannedNextMessage", "Planned next message")}
           </p>
           {sectionOpen && summary.settingsScopeLabel ? (
-            <p className="mt-0.5 truncate text-caption text-text-muted">
+            <p className="mt-0.5 text-caption text-text-muted [overflow-wrap:anywhere]">
               {t(
-                "cockpit.settingsScope",
-                `Scope: ${summary.settingsScopeLabel}`,
+                "cockpit.requestPreviewModel",
+                `Model · ${summary.settingsScopeLabel}`,
                 {
-                  scope: summary.settingsScopeLabel,
+                  model: summary.settingsScopeLabel,
                 },
               )}
             </p>
@@ -245,9 +243,9 @@ export const PlaygroundCompositionPreview = ({
 
         <button
           type="button"
-          className={`mt-2 max-w-full gap-1 text-left ${cockpitRailStyles.action}`}
+          className={`mt-2 text-left ${cockpitRailStyles.action}`}
           aria-expanded={open}
-          aria-controls={panelId}
+          aria-controls={open ? panelId : undefined}
           onClick={() => setOpen((value) => !value)}
         >
           {open ? (
@@ -255,14 +253,14 @@ export const PlaygroundCompositionPreview = ({
           ) : (
             <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           )}
-          <span className="min-w-0 break-words text-caption">{detailButtonLabel}</span>
+          <span className="min-w-0 break-words">{detailButtonLabel}</span>
         </button>
 
         {open ? (
           <div id={panelId} className="mt-3 space-y-3">
             <div>
               <p className="text-label font-semibold uppercase text-text-muted">
-                {t("cockpit.contextStack", "Context stack")}
+                {t("cockpit.messageContext", "Message context")}
               </p>
               {summary.contextStack.length > 0 ? (
                 <ul className="mt-1 divide-y divide-border/60">
@@ -281,7 +279,7 @@ export const PlaygroundCompositionPreview = ({
             </div>
             <div>
               <p className="text-label font-semibold uppercase text-text-muted">
-                {t("cockpit.contextFootprint", "Context footprint")}
+                {t("cockpit.requestCounts", "Request counts")}
               </p>
               <ul className="mt-1 flex flex-wrap gap-1.5 text-caption text-text-muted">
                 {footprintItems.map((item) => (

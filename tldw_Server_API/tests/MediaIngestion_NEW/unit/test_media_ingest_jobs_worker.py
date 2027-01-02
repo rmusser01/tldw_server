@@ -8,6 +8,101 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("processing_status,has_quota", [("Success", True), ("Warning", True), ("Success", False)])
+async def test_worker_retains_original_after_staging_cleanup_and_reopen(
+    monkeypatch, tmp_path, processing_status, has_quota,
+):
+    from tldw_Server_API.app.core import Storage
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorage
+    from tldw_Server_API.app.services import storage_quota_service
+    import tldw_Server_API.app.services.media_ingest_jobs_worker as worker
+
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setattr(worker.DatabasePaths, "get_media_db_path", lambda _: tmp_path / "media.db")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    upload = staging / "book.pdf"
+    original = b"%PDF-1.7 retained original"
+    upload.write_bytes(original)
+    storage = FileSystemStorage(base_path=tmp_path / "originals")
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+    attempted_paths = []
+
+    class Quota:
+        async def register_media_original(self, user_id, db, **metadata):
+            from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError
+
+            assert user_id == 1
+            assert metadata["file_size"] == len(original)
+            attempted_paths.append(metadata["storage_path"])
+            if not has_quota:
+                raise QuotaExceededError(used_mb=2, quota_mb=1)
+            db.insert_media_file(file_type="original", replace_original=True, **metadata)
+
+    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", Quota)
+
+    async def no_usage(*args, **kwargs):
+        pass
+
+    async def no_chunking(*args, **kwargs):
+        return None, None
+
+    async def process(**kwargs):
+        db = worker._create_db("1")
+        try:
+            media_id, media_uuid, message = db.add_media_with_keywords(
+                url="book.pdf", title="Book", media_type="pdf", content="Original text", keywords=[],
+            )
+        finally:
+            db.close_connection()
+        return {
+            "status": processing_status, "db_id": media_id, "media_uuid": media_uuid,
+            "db_message": message, "input_ref": "book.pdf", "processing_source": str(upload),
+            "warnings": ["Partial metadata"] if processing_status == "Warning" else [],
+        }
+
+    monkeypatch.setattr(worker, "_enforce_and_record_media_bytes", no_usage)
+    monkeypatch.setattr(worker, "async_resolve_chunking_options_and_plan", no_chunking)
+    monkeypatch.setattr(worker, "process_document_like_item", process)
+    jm = JobManager()
+    row = jm.create_job(
+        domain="media_ingest", queue="default", job_type="media_ingest_item", owner_user_id="1",
+        payload={
+            "source": str(upload), "source_kind": "file", "input_ref": "book.pdf",
+            "temp_dir": str(staging), "cleanup_temp_dir": True,
+            "options": {"media_type": "pdf", "keep_original_file": True, "perform_analysis": False},
+        },
+    )
+    job = jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="pdf-worker", lease_seconds=120)
+    assert job and job["id"] == row["id"]
+    result = await worker._handle_job(job, jm, worker._ProgressState())
+    assert len(attempted_paths) == 1
+    assert not staging.exists()
+    reopened = worker._create_db("1")
+    try:
+        record = reopened.get_media_file(result["media_id"], "original")
+        if has_quota:
+            assert record is not None
+            assert record["storage_path"] == attempted_paths[0]
+            stream = await storage.retrieve(record["storage_path"])
+            try:
+                assert stream.read() == original
+            finally:
+                stream.close()
+            assert result["original_file_stored"] is True
+        else:
+            assert record is None
+            assert not await storage.exists(attempted_paths[0])
+            assert result["original_file_stored"] is False
+            assert result["status"] == "Warning"
+            assert any("quota" in warning for warning in result["warnings"])
+    finally:
+        reopened.close_connection()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("request_user_id", [2, 3])
 async def test_worker_media_is_searchable_only_by_its_owner(monkeypatch, tmp_path, request_user_id):
     import tldw_Server_API.app.services.media_ingest_jobs_worker as worker
@@ -60,6 +155,97 @@ class _CollectionUpdateRecorder:
 
     def close(self):
         return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("analysis", [False, True])
+@pytest.mark.parametrize(
+    ("same_job", "same_file", "indexed", "skipped", "schedules", "original"),
+    [
+        # A retry finishes its own first attempt, and indexes only when that is still to do.
+        (True, True, False, False, True, b"Report text."),
+        (True, True, True, False, False, b"Report text."),
+        # Another upload stays a duplicate. Only the same bytes may fill in the original.
+        (False, True, False, True, False, b"Report text."),
+        (False, False, False, True, False, None),
+    ],
+)
+async def test_retry_finishes_the_item_its_first_attempt_saved(
+    monkeypatch, tmp_path, analysis, same_job, same_file, indexed, skipped, schedules, original,
+):
+    import tldw_Server_API.app.services.media_ingest_jobs_worker as worker
+    from tldw_Server_API.app.core import Storage
+    from tldw_Server_API.app.core.DB_Management.media_db.legacy_state import mark_media_as_processed
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorage
+    from tldw_Server_API.app.services import storage_quota_service
+
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setattr(worker.DatabasePaths, "get_media_db_path", lambda _: tmp_path / "media.db")
+    storage = FileSystemStorage(base_path=tmp_path / "originals")
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+
+    class Quota:
+        async def register_media_original(self, user_id, db, **metadata):
+            db.insert_media_file(file_type="original", replace_original=True, **metadata)
+
+    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", Quota)
+    monkeypatch.setattr(worker, "_enforce_and_record_media_bytes", AsyncMock())
+    monkeypatch.setattr(worker, "_admit_or_refuse_analysis", AsyncMock(return_value=None))
+    schedule = AsyncMock()
+    monkeypatch.setattr(worker, "_schedule_embeddings", schedule)
+    upload = tmp_path / "upload.txt"
+    jm = JobManager()
+
+    def acquire(perform_analysis):
+        jm.create_job(
+            domain="media_ingest", queue="default", job_type="media_ingest_item", owner_user_id="1",
+            payload={
+                "source": str(upload), "source_kind": "file", "input_ref": "report.txt", "temp_dir": str(tmp_path),
+                "options": {
+                    "media_type": "document", "keep_original_file": True, "perform_analysis": perform_analysis,
+                    "api_name": "openai", "generate_embeddings": True,
+                },
+            },
+        )
+        return jm.acquire_next_job(domain="media_ingest", queue="default", worker_id="w", lease_seconds=120)
+
+    upload.write_bytes(b"Report text.")
+    first = acquire(False)
+    with monkeypatch.context() as died:
+        died.setattr(worker, "store_original_files", AsyncMock(side_effect=RuntimeError("worker lost")))
+        with pytest.raises(RuntimeError, match="worker lost"):
+            await worker._handle_job(first, jm, worker._ProgressState())
+    db = worker._create_db("1")
+    try:
+        media_id = db.execute_query("SELECT id FROM Media").fetchone()["id"]
+        if indexed:
+            mark_media_as_processed(db, media_id)
+        if not same_file:
+            upload.write_bytes(b"Another report.")
+        second = acquire(analysis)
+        job = {**second, "uuid": first["uuid"]} if same_job else second
+        result = await worker._handle_job(job, jm, worker._ProgressState())
+
+        assert result["media_id"] == media_id
+        assert worker._is_skipped_existing_result(result) is skipped
+        assert schedule.called is schedules
+        record = db.get_media_file(media_id, "original")
+        assert (record and (storage.base_path / record["storage_path"]).read_bytes()) == original
+        assert result["original_file_stored"] is (original is not None)
+        if same_job:
+            assert result["status"] == "Success"
+            assert not result["warnings"]
+        assert db.get_media_by_id(media_id)["content"] == "Report text."
+    finally:
+        db.close_connection()
+
+
+def test_title_words_do_not_make_a_new_item_a_duplicate():
+    from tldw_Server_API.app.services import media_ingest_jobs_worker as worker
+
+    assert not worker._is_skipped_existing_result({"status": "Success", "db_message": "Media 'Duplicate keys' added."})
 
 
 @pytest.mark.asyncio
@@ -1337,7 +1523,7 @@ async def test_heavy_ingest_runs_second_analysis_while_default_serves_ordinary_u
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "stop_at", [None, "extract", "analysis", "claims", "save", "retry", "expired_extract", "expired_analysis"],
+    "stop_at", [None, "extract", "analysis", "claims", "save", "refused_save", "retry", "expired_extract", "expired_analysis"],
 )
 async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monkeypatch, tmp_path, stop_at):
     from types import SimpleNamespace
@@ -1386,7 +1572,7 @@ async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monk
                 "perform_chunking": True,
                 "perform_analysis": True,
                 "summarize_recursively": True,
-                "generate_embeddings": False,
+                "generate_embeddings": stop_at is None,
             },
         },
     )
@@ -1413,7 +1599,7 @@ async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monk
         finally:
             conn.close()
 
-    def parse(_path):
+    def parse(_path, *, page_chunks=False):
         observe("extract")
         if stop_at == "extract":
             cancel()
@@ -1460,6 +1646,30 @@ async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monk
     monkeypatch.setattr(persistence, "_resolve_media_writer", lambda _: SimpleNamespace(add_media_with_keywords=save))
     monkeypatch.setattr(persistence, "_enforce_chunk_consistency_after_persist", AsyncMock())
 
+    async def run_embeddings(*, on_batch, **_kwargs):
+        for done in (2, 4, 5):
+            on_batch(done, 5)
+            observe("index")
+        return True
+
+    monkeypatch.setattr(worker, "_schedule_embeddings", run_embeddings)
+
+    if stop_at == "refused_save":
+        original_update = jm.update_job_progress
+
+        def deny_save(*args, **kwargs):
+            if kwargs.get("progress_message") == "Saving media":
+                return False
+            return original_update(*args, **kwargs)
+
+        monkeypatch.setattr(jm, "update_job_progress", deny_save)
+        with pytest.raises(worker.MediaIngestJobError) as refusal:
+            await worker._handle_job(job, jm, worker._ProgressState())
+        assert refusal.value.retryable and "cancel" not in str(refusal.value).lower()
+        assert "save" not in calls
+        assert jm.get_job(job_id)["progress_percent"] < 90
+        return
+
     if stop_at in {"retry", "expired_extract", "expired_analysis"}:
         with pytest.raises(worker.WorkerLeaseLost):
             await worker._handle_job(job, jm, worker._ProgressState())
@@ -1503,8 +1713,35 @@ async def test_pdf_ingest_worker_reports_progress_and_stops_at_cancellation(monk
             "Analyzing chunk 3 of 3",
             "Combining PDF analysis",
             "Saving media",
+            "Indexing for search: 2 of 5 passages",
+            "Indexing for search: 4 of 5 passages",
+            "Saving search index: 5 of 5 passages",
         ]
+        assert 95 < progress[-3][0] < progress[-2][0] < progress[-1][0] < 100
         percentages = [percent for percent, _ in progress]
         assert percentages == sorted(percentages)
         assert len(set(percentages)) == len(percentages)
         assert updated["progress_percent"] == 100
+
+
+@pytest.mark.asyncio
+async def test_document_chunk_preparation_allows_lease_heartbeat(monkeypatch):
+    import asyncio
+    import threading
+
+    from tldw_Server_API.app.core.Chunking.chunker import Chunker
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import persistence
+
+    loop = asyncio.get_running_loop()
+    heartbeat = threading.Event()
+    beats = []
+
+    def slow_chunker(self, content, **kwargs):
+        loop.call_soon_threadsafe(heartbeat.set)
+        beats.append(heartbeat.wait(2))
+        return []
+
+    monkeypatch.setattr(Chunker, "chunk_text_hierarchical_flat", slow_chunker)
+    rows = await persistence._prepare_document_chunk_rows("Body", {"method": "sentences"}, {})
+    assert rows == []
+    assert beats == [True]

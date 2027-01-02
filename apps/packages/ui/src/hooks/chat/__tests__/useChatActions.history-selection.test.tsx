@@ -1019,7 +1019,10 @@ it.each(["stay", "navigation", "aba", "persistence-navigation", "selection-inten
         requestOverrides: { tldwTurn: { user_message_id: inputId } } })
     })
     if (boundary === "preparation-intent") {
-      expect(result!).toEqual({ status: "skipped", reason: "Conversation changed" })
+      expect(result!).toEqual({
+        status: "skipped", reason: "Conversation changed",
+        discardedMessageIds: [expect.any(String), inputId]
+      })
       expect(h1.wire).not.toHaveBeenCalled()
       expect(helpers.saveMessage).not.toHaveBeenCalled()
       expect(h1.controller.followResult).not.toHaveBeenCalled()

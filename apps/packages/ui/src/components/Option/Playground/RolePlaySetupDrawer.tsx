@@ -1,3 +1,4 @@
+import { isPanelDismissKey, keepImeEscapeInDialog } from "@/hooks/usePopoverDialog"
 import React from "react"
 import { Button, Input, Modal, Skeleton, Switch } from "antd"
 import { useTranslation } from "react-i18next"
@@ -162,22 +163,18 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   const [savedSetupsOpen, setSavedSetupsOpen] = React.useState(false)
   // Opened to start a character chat (a request with applyAs): the first pick applies at once,
   // through Apply. Opened from its row, picks stay staged until Apply.
-  const applyOnPickRef = React.useRef(Boolean(openPickerRequest?.applyAs))
+  const applyOnPickRef = React.useRef(false)
   const [applyPick, setApplyPick] = React.useState(false)
   const applyIfRequested = React.useCallback(() => {
     if (!applyOnPickRef.current) return
     applyOnPickRef.current = false
     setApplyPick(true)
   }, [])
+  const [dialogReady, setDialogReady] = React.useState(false)
   React.useEffect(() => {
-    if (!openPickerRequest) return
-    onPickerRequestHandled?.()
-    // After this render, so the sheet's own picker is listening.
-    const frame = window.requestAnimationFrame(() => dispatchOpenAssistantSelect(openPickerRequest))
-    return () => window.cancelAnimationFrame(frame)
-    // Once, on mount: the request belongs to the open that mounted the sheet.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    // Consume the request even if the sheet closes before its motion ends.
+    if (openPickerRequest) onPickerRequestHandled?.()
+  }, [openPickerRequest, onPickerRequestHandled])
   const applyScene = useActorStore(state => state.applyScene)
   const [modal, modalContextHolder] = Modal.useModal()
   const editRevisionRef = React.useRef(0)
@@ -392,10 +389,11 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     t
   ])
 
-  React.useEffect(() => {
+  // A newly enabled editor can receive Escape before passive effects replace the old scene's handler.
+  React.useLayoutEffect(() => {
     if (!open || saving) return
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return
+      if (!isPanelDismissKey(event)) return
       const content = contentRef.current
       const dialog = content?.closest('[role="dialog"]')
       const target = event.target instanceof Element ? event.target : null
@@ -1122,6 +1120,23 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   const draft = getDraft(sceneDraft)
   // The character and scene draft lock while loading, saving or after a failed scene read; Avatar, Behavior and the Scene Director don't edit it.
   const draftLocked = saving || loading || Boolean(sceneLoadError) || !isDraftCurrent()
+  const pendingPicker = React.useRef({ request: openPickerRequest, view: renderedSceneView })
+  React.useEffect(() => {
+    const { request, view } = pendingPicker.current
+    if (!request) return
+    if (!open || view !== renderedSceneView || sceneLoadError) {
+      pendingPicker.current.request = null
+      return
+    }
+    // Escape must be able to return to the picker trigger after the scene read.
+    if (!dialogReady || draftLocked) return
+    pendingPicker.current.request = null
+    const dialog = contentRef.current?.closest('[role="dialog"]')
+    const active = document.activeElement
+    if (!dialog || (active !== dialog && active !== dialog.querySelector(".ant-modal-close"))) return
+    applyOnPickRef.current = Boolean(request.applyAs)
+    dispatchOpenAssistantSelect(request)
+  }, [dialogReady, draftLocked, open, renderedSceneView, sceneLoadError])
   const hiddenSceneDetails = countHiddenSceneDetails(draft)
   const selectedIdentity: AssistantSelection | null = clearIdentity
     ? null
@@ -1142,6 +1157,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       closeIcon={<X className="h-4 w-4 text-text-muted" aria-hidden="true" />}
       width={600}
       open={open}
+      afterOpenChange={setDialogReady}
       onCancel={() => requestClose()}
       maskClosable={false}
       keyboard={!saving}
@@ -1149,7 +1165,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         <div className="space-y-2 break-words text-body">
           {personaIdentityUnavailable && (
             <p id={personaGuidanceId} role="status" className="text-text-muted">
-              {t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.")}
+              {t("option:assistant.trackedPersonaUnavailable", "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat.")}
             </p>
           )}
           {applyError ? (
@@ -1215,7 +1231,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       }
       title={t("playground:composer.characterScene", "Character & scene")}>
       {modalContextHolder}
-      <div ref={contentRef} className="min-w-0 space-y-4 break-words text-body" data-testid="role-play-setup-drawer">
+      <div ref={contentRef} onKeyDown={keepImeEscapeInDialog} className="min-w-0 space-y-4 break-words text-body" data-testid="role-play-setup-drawer">
         {loading && !sceneDraft ? (
           <div role="status" aria-live="polite">
             <Skeleton active />
@@ -1244,7 +1260,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             aria-label={t("playground:composer.context.character", "Character")}
             className="rounded-md border border-border bg-surface p-3">
             <fieldset disabled={draftLocked} className="min-w-0 space-y-1">
-              <h3 className="text-label font-semibold text-text">
+              <h3 className="text-label font-semibold uppercase text-text">
                 {t("playground:composer.context.character", "Character")}
               </h3>
               <AssistantSelect
@@ -1302,7 +1318,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             <fieldset disabled={draftLocked} className="min-w-0 space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-label font-semibold text-text">
+                  <h3 className="text-label font-semibold uppercase text-text">
                     {t("playground:composer.context.scene", "Scene")}
                   </h3>
                   <p className="text-caption text-text-muted">
@@ -1360,10 +1376,10 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               aria-label={t("playground:composer.avatar", "Avatar")}
               className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface p-3">
               <div className="min-w-0">
-                <h3 className="text-label font-semibold text-text">{t("playground:composer.avatar", "Avatar")}</h3>
+                <h3 className="text-label font-semibold uppercase text-text">{t("playground:composer.avatar", "Avatar")}</h3>
                 <p className="min-w-0 break-words text-body text-text">{avatarName ?? t("playground:composer.avatarNone", "No avatar")}</p>
                 <p className="text-caption text-text-muted">
-                  {t("playground:composer.avatarDecoration", "Decoration only; doesn't change the conversation")}
+                  {t("playground:composer.avatarDecoration", "For display only. This does not change the chat.")}
                 </p>
               </div>
               {/* Opens over the sheet, so the draft here stays. */}
@@ -1383,7 +1399,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             aria-label={t("playground:composer.context.behavior", "Behavior")}
             className="space-y-1 rounded-md border border-border bg-surface p-3"
             data-testid="role-play-behavior">
-            <h3 className="text-label font-semibold text-text">
+            <h3 className="text-label font-semibold uppercase text-text">
               {t("playground:composer.context.behavior", "Behavior")}
             </h3>
             <div className="flex min-h-9 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-1.5">

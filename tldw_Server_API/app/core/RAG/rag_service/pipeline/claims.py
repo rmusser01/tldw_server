@@ -30,6 +30,9 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
     state._mark_claims_used = _mark_claims_used
 
     async def _run_claims_engine(**run_kwargs: Any) -> dict[str, Any]:
+        if run_kwargs.get("answer") == state.result.generated_answer:
+            run_kwargs["citation_documents"] = list(getattr(state, "context_docs", None) or [])
+
         async def _run_and_mark() -> dict[str, Any]:
             try:
                 claims_output: dict[str, Any] = await state.engine.run(**run_kwargs)
@@ -59,8 +62,8 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
             request_id=rcfg.observability.trace_id,
             endpoint="rag_claims",
         )
-    state.job_budget = None
-    if up.resolve_claims_job_budget is not None:
+    state.job_budget = getattr(state, "job_budget", None)  # checking a second answer spends the same budget
+    if state.job_budget is None and up.resolve_claims_job_budget is not None:
         settings_obj = None
         try:
             from tldw_Server_API.app.core.config import settings as _settings
@@ -164,7 +167,11 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
     claims_out = None  # noqa: F841 - dead store moved from unified_pipeline.py
     try:
         pre_claims: list[str] = []
-        if not rcfg.verification.answer_override and state.media_db_path and state.result.documents:
+        from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import CITATION_RUN
+
+        cited_answer = CITATION_RUN.search(state.result.generated_answer or "")
+        if (not cited_answer and not rcfg.verification.answer_override
+                and state.media_db_path and state.result.documents):
             from tldw_Server_API.app.core.config import settings as _settings
             from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
 

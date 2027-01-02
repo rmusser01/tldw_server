@@ -2,6 +2,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { RagSettings } from "@/services/rag/unified-rag"
+import { describeKnowledgeRequestError } from "@/utils/server-error-message"
 import { openExternalUrl } from "@/utils/safe-external-url"
 import {
   formatRagResult,
@@ -45,6 +46,7 @@ export type UseFileSearchReturn = {
   sortMode: SortMode
   timedOut: boolean
   hasAttemptedSearch: boolean
+  searchError: string | null
   queryError: string | null
 
   // Filters
@@ -110,6 +112,8 @@ export function useFileSearch({
   const [sortMode, setSortMode] = React.useState<SortMode>("relevance")
   const [timedOut, setTimedOut] = React.useState(false)
   const [hasAttemptedSearch, setHasAttemptedSearch] = React.useState(false)
+  const searchRunRef = React.useRef(0)
+  const [searchError, setSearchError] = React.useState<string | null>(null)
   const [queryError, setQueryError] = React.useState<string | null>(null)
 
   // Filter state
@@ -160,7 +164,9 @@ export function useFileSearch({
         return
       }
 
+      const runId = ++searchRunRef.current
       setQueryError(null)
+      setSearchError(null)
       if (!hasAttemptedSearch) {
         setHasAttemptedSearch(true)
       }
@@ -171,6 +177,7 @@ export function useFileSearch({
 
       try {
         await tldwClient.initialize()
+        if (runId !== searchRunRef.current) return
         const payload: Record<string, unknown> = {
           query,
           fields: ["title", "content"],
@@ -183,14 +190,15 @@ export function useFileSearch({
           payload as Parameters<typeof tldwClient.searchMedia>[0],
           { page: 1, results_per_page: 50 }
         )
+        if (runId !== searchRunRef.current) return
         const mediaResults = normalizeMediaSearchResults(mediaResponse)
         setResults(mediaResults)
-        setTimedOut(false)
-      } catch (e) {
-        setResults([])
-        setTimedOut(isTimeoutError(e))
+      } catch (error) {
+        if (runId !== searchRunRef.current) return
+        if (isTimeoutError(error)) setTimedOut(true)
+        else setSearchError(describeKnowledgeRequestError(error, t, "files"))
       } finally {
-        setLoading(false)
+        if (runId === searchRunRef.current) setLoading(false)
       }
     },
     [applySettings, hasAttemptedSearch, mediaTypes, resolvedQuery, t]
@@ -255,6 +263,7 @@ export function useFileSearch({
     timedOut,
     hasAttemptedSearch,
     queryError,
+    searchError,
     mediaTypes,
     setMediaTypes,
     attachedMediaIds,

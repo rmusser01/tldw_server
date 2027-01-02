@@ -11,7 +11,7 @@ export const formatBacklinkIdsTooltip = (
   messageId?: string | null
 ): string =>
   [
-    `${t('option:notesSearch.linkedConversationIdLabel', { defaultValue: 'Conversation ID' })}: ${conversationId}`,
+    `${t('option:notesSearch.linkedConversationIdLabel', { defaultValue: 'Chat ID' })}: ${conversationId}`,
     messageId
       ? `${t('option:notesSearch.linkedMessageIdLabel', { defaultValue: 'Message ID' })}: ${messageId}`
       : null

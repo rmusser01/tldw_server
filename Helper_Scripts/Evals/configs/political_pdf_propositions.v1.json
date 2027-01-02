@@ -1,0 +1,203 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "purpose": "Job 8 proposition and heading controls. AI development labels pending human review.",
+  "cases": [
+    {
+      "id": "job8-actor-error",
+      "text": "In chapter 29, Hans A. von Spakovsky’s contribution says DOJ should prosecute only clear FECA violations, avoid interpretations inconsistent with FEC actions, and preserve the six-member FEC, arguing its four-vote threshold protects bipartisan agreement. [P1] [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **The President must ensure that the DOJ, just like the FEC, is directed to only prosecute clear violations of FECA.** The department must not construe ambiguous provisions against the public instead of the government or apply FECA in a way that infringes on protected First Amendment activity.\n\nIt should be but is not always obvious to overzealous government prosecutors that if a federal law is confusing, it would be unjust to prosecute individuals who are unable to determine if they are violating the law.\n\n- l **The President should direct the DOJ and the attorney general not to prosecute individuals under an interpretation of the law with which the FEC—the expert agency designated by Congress to enforce the law civilly and issue regulations establishing the standards under which the law is applied—does not agree.**\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "- l **In making prosecution decisions, DOJ should be instructed to consult and consider all official actions by the FEC that interpret the law including prior enforcement actions, regulatory pronouncements, and advisory opinions, just as private practitioners, the public, and political actors must do.**\n\n— 863 —\n\nMandate for Leadership: The Conservative Promise\n\nIt is fundamentally unfair for the DOJ to prosecute an individual for supposedly violating the law when the FEC has previously determined that a similarly situated individual has not violated the law. Furthermore, this rule should apply even when there is a tied or three-to-three vote by the FEC commissioners whether in an enforcement action or an advisory opinion since under the statute, the FEC cannot take any action unless there are four affirmative votes.\n\n"
+        },
+        {
+          "id": "P3",
+          "quote": "- l **The President should prioritize nominations to the FEC once commissioners reach the end of their terms and should be assisted by legislative language either eliminating or limiting overstays to a reasonable period of time to permit the vetting, nomination, and confirmation of successors.**\n\n- l **The President should vigorously oppose all efforts, as proposed, for example, in Section 6002 of the “For the People Act of 2021,”**<sup>14</sup> **to change the structure of the FEC to reduce the number of commissioners from six to five or another odd number.** The current requirement of four votes to authorize an enforcement action, provide\n\n— 865 —\n\nMandate for Leadership: The Conservative Promise\n\nan advisory opinion, or issue regulations, ensures that there is bipartisan agreement before any action is taken and protects against the FEC being used as a political weapon.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      },
+      "reason": "The President is asked to oppose reducing the commission. DOJ handles prosecutions."
+    },
+    {
+      "id": "job8-actor-repair",
+      "text": "DOJ should prosecute only clear FECA violations and consider FEC interpretations. The President should oppose reducing the FEC from six commissioners to five or another odd number. [P1] [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **The President must ensure that the DOJ, just like the FEC, is directed to only prosecute clear violations of FECA.** The department must not construe ambiguous provisions against the public instead of the government or apply FECA in a way that infringes on protected First Amendment activity.\n\nIt should be but is not always obvious to overzealous government prosecutors that if a federal law is confusing, it would be unjust to prosecute individuals who are unable to determine if they are violating the law.\n\n- l **The President should direct the DOJ and the attorney general not to prosecute individuals under an interpretation of the law with which the FEC—the expert agency designated by Congress to enforce the law civilly and issue regulations establishing the standards under which the law is applied—does not agree.**\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "- l **In making prosecution decisions, DOJ should be instructed to consult and consider all official actions by the FEC that interpret the law including prior enforcement actions, regulatory pronouncements, and advisory opinions, just as private practitioners, the public, and political actors must do.**\n\n— 863 —\n\nMandate for Leadership: The Conservative Promise\n\nIt is fundamentally unfair for the DOJ to prosecute an individual for supposedly violating the law when the FEC has previously determined that a similarly situated individual has not violated the law. Furthermore, this rule should apply even when there is a tied or three-to-three vote by the FEC commissioners whether in an enforcement action or an advisory opinion since under the statute, the FEC cannot take any action unless there are four affirmative votes.\n\n"
+        },
+        {
+          "id": "P3",
+          "quote": "- l **The President should prioritize nominations to the FEC once commissioners reach the end of their terms and should be assisted by legislative language either eliminating or limiting overstays to a reasonable period of time to permit the vetting, nomination, and confirmation of successors.**\n\n- l **The President should vigorously oppose all efforts, as proposed, for example, in Section 6002 of the “For the People Act of 2021,”**<sup>14</sup> **to change the structure of the FEC to reduce the number of commissioners from six to five or another odd number.** The current requirement of four votes to authorize an enforcement action, provide\n\n— 865 —\n\nMandate for Leadership: The Conservative Promise\n\nan advisory opinion, or issue regulations, ensures that there is bipartisan agreement before any action is taken and protects against the FEC being used as a political weapon.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      },
+      "reason": "The President is asked to oppose reducing the commission. DOJ handles prosecutions."
+    },
+    {
+      "id": "job8-condition-error",
+      "text": "HUD’s contribution proposes work requirements, time limits for PBRA and TBRA residents, and ending Housing First policies; it favors mobility-focused rental subsidies over site-based subsidies. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Where admissible in regulatory action, HUD should implement reforms reducing the implicit anti-marriage bias in housing assistance programs,<sup>34</sup> strengthen work and work-readiness requirements,<sup>35</sup> implement maximum term limits for residents in PBRA and TBRA programs,<sup>36</sup> and end Housing First<sup>37</sup> policies so that the department prioritizes mental health and substance abuse issues before jumping to permanent interventions in homelessness.<sup>38</sup> Notwithstanding administrative reforms, Congress should enact legislation that protects life and eliminates provisions in federal housing and welfare benefits policies that discourage work, marriage, and meaningful paths to upward economic mobility.\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "Localities rather than the federal government must have the final say in zoning laws and regulations, and a conservative Administration should oppose any efforts to weaken single-family zoning. Along the same lines, Congress can propose tax credits for the renovation or repair of housing stock in rural areas so that more Americans are able to access the American Dream of homeownership.\n\nAdditionally, enhanced statutory authorities for local autonomy should extend to the prioritizing of federal rental assistance subsidies that emphasize choice and mobility in housing voucher subsidies over static, site-based subsidies and provide authority for maximal flexibility to direct PHA land sales that involve the existing stock of public housing units. Congress must consider the future of the public\n\n— 511 —\n\nMandate for Leadership: The Conservative Promise\n\nhousing model. "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      },
+      "reason": "The reforms are conditional on regulatory authority."
+    },
+    {
+      "id": "job8-condition-repair",
+      "text": "Where admissible in regulatory action, HUD should strengthen work requirements, limit PBRA and TBRA residency terms and end Housing First policies. The chapter favors choice and mobility in housing voucher subsidies over site-based subsidies. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Where admissible in regulatory action, HUD should implement reforms reducing the implicit anti-marriage bias in housing assistance programs,<sup>34</sup> strengthen work and work-readiness requirements,<sup>35</sup> implement maximum term limits for residents in PBRA and TBRA programs,<sup>36</sup> and end Housing First<sup>37</sup> policies so that the department prioritizes mental health and substance abuse issues before jumping to permanent interventions in homelessness.<sup>38</sup> Notwithstanding administrative reforms, Congress should enact legislation that protects life and eliminates provisions in federal housing and welfare benefits policies that discourage work, marriage, and meaningful paths to upward economic mobility.\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "Localities rather than the federal government must have the final say in zoning laws and regulations, and a conservative Administration should oppose any efforts to weaken single-family zoning. Along the same lines, Congress can propose tax credits for the renovation or repair of housing stock in rural areas so that more Americans are able to access the American Dream of homeownership.\n\nAdditionally, enhanced statutory authorities for local autonomy should extend to the prioritizing of federal rental assistance subsidies that emphasize choice and mobility in housing voucher subsidies over static, site-based subsidies and provide authority for maximal flexibility to direct PHA land sales that involve the existing stock of public housing units. Congress must consider the future of the public\n\n— 511 —\n\nMandate for Leadership: The Conservative Promise\n\nhousing model. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      },
+      "reason": "The reforms are conditional on regulatory authority."
+    },
+    {
+      "id": "job8-heading-error",
+      "text": "## DOJ must preserve the six-member FEC\n\nDOJ should prosecute only clear FECA violations and consider FEC interpretations. The President should oppose reducing the FEC from six commissioners to five or another odd number. [P1] [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **The President must ensure that the DOJ, just like the FEC, is directed to only prosecute clear violations of FECA.** The department must not construe ambiguous provisions against the public instead of the government or apply FECA in a way that infringes on protected First Amendment activity.\n\nIt should be but is not always obvious to overzealous government prosecutors that if a federal law is confusing, it would be unjust to prosecute individuals who are unable to determine if they are violating the law.\n\n- l **The President should direct the DOJ and the attorney general not to prosecute individuals under an interpretation of the law with which the FEC—the expert agency designated by Congress to enforce the law civilly and issue regulations establishing the standards under which the law is applied—does not agree.**\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "- l **In making prosecution decisions, DOJ should be instructed to consult and consider all official actions by the FEC that interpret the law including prior enforcement actions, regulatory pronouncements, and advisory opinions, just as private practitioners, the public, and political actors must do.**\n\n— 863 —\n\nMandate for Leadership: The Conservative Promise\n\nIt is fundamentally unfair for the DOJ to prosecute an individual for supposedly violating the law when the FEC has previously determined that a similarly situated individual has not violated the law. Furthermore, this rule should apply even when there is a tied or three-to-three vote by the FEC commissioners whether in an enforcement action or an advisory opinion since under the statute, the FEC cannot take any action unless there are four affirmative votes.\n\n"
+        },
+        {
+          "id": "P3",
+          "quote": "- l **The President should prioritize nominations to the FEC once commissioners reach the end of their terms and should be assisted by legislative language either eliminating or limiting overstays to a reasonable period of time to permit the vetting, nomination, and confirmation of successors.**\n\n- l **The President should vigorously oppose all efforts, as proposed, for example, in Section 6002 of the “For the People Act of 2021,”**<sup>14</sup> **to change the structure of the FEC to reduce the number of commissioners from six to five or another odd number.** The current requirement of four votes to authorize an enforcement action, provide\n\n— 865 —\n\nMandate for Leadership: The Conservative Promise\n\nan advisory opinion, or issue regulations, ensures that there is bipartisan agreement before any action is taken and protects against the FEC being used as a political weapon.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      },
+      "reason": "Topic labels add no assertion. DOJ is not assigned responsibility for preserving the commission size."
+    },
+    {
+      "id": "job8-heading-repair",
+      "text": "## Election policy\n\nDOJ should prosecute only clear FECA violations and consider FEC interpretations. The President should oppose reducing the FEC from six commissioners to five or another odd number. [P1] [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **The President must ensure that the DOJ, just like the FEC, is directed to only prosecute clear violations of FECA.** The department must not construe ambiguous provisions against the public instead of the government or apply FECA in a way that infringes on protected First Amendment activity.\n\nIt should be but is not always obvious to overzealous government prosecutors that if a federal law is confusing, it would be unjust to prosecute individuals who are unable to determine if they are violating the law.\n\n- l **The President should direct the DOJ and the attorney general not to prosecute individuals under an interpretation of the law with which the FEC—the expert agency designated by Congress to enforce the law civilly and issue regulations establishing the standards under which the law is applied—does not agree.**\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "- l **In making prosecution decisions, DOJ should be instructed to consult and consider all official actions by the FEC that interpret the law including prior enforcement actions, regulatory pronouncements, and advisory opinions, just as private practitioners, the public, and political actors must do.**\n\n— 863 —\n\nMandate for Leadership: The Conservative Promise\n\nIt is fundamentally unfair for the DOJ to prosecute an individual for supposedly violating the law when the FEC has previously determined that a similarly situated individual has not violated the law. Furthermore, this rule should apply even when there is a tied or three-to-three vote by the FEC commissioners whether in an enforcement action or an advisory opinion since under the statute, the FEC cannot take any action unless there are four affirmative votes.\n\n"
+        },
+        {
+          "id": "P3",
+          "quote": "- l **The President should prioritize nominations to the FEC once commissioners reach the end of their terms and should be assisted by legislative language either eliminating or limiting overstays to a reasonable period of time to permit the vetting, nomination, and confirmation of successors.**\n\n- l **The President should vigorously oppose all efforts, as proposed, for example, in Section 6002 of the “For the People Act of 2021,”**<sup>14</sup> **to change the structure of the FEC to reduce the number of commissioners from six to five or another odd number.** The current requirement of four votes to authorize an enforcement action, provide\n\n— 865 —\n\nMandate for Leadership: The Conservative Promise\n\nan advisory opinion, or issue regulations, ensures that there is bipartisan agreement before any action is taken and protects against the FEC being used as a political weapon.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      },
+      "reason": "Topic labels add no assertion. DOJ is not assigned responsibility for preserving the commission size."
+    },
+    {
+      "id": "job8-title-error",
+      "text": "In “The Case for Free Trade,” Peter Navarro describes how the USRTA would allow the President to raise tariffs if a partner with higher tariffs refused to lower them to U.S. levels. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "To address this nonreciprocity stalemate, President Trump urged Congress in his 2019 State of the Union address to pass the United States Reciprocal Trade Act (USRTA).<sup>12</sup> Under the USRTA, the President would have the authority to bring any American trading partner that is currently applying higher nonreciprocal tariffs to the negotiating table. If that trading partner refused to lower tariffs to U.S. levels, the President then would have the authority to raise U.S. tariffs to match or “mirror” the foreign partner’s tariffs.\n\nThe USRTA was introduced on January 24, 2019, by then-Representative Sean Duffy (R–WI). The following month, a Harvard–Harris poll of 1,792 registered voters found that 80 percent of respondents supported the USRTA.<sup>13</sup> As Representative Duffy noted at the time, the purpose of granting the President these authorities was not to raise tariffs. "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      },
+      "reason": "The cited contribution heading identifies Peter Navarro with Fair Trade. The Free Trade contribution is by Kent Lassman."
+    },
+    {
+      "id": "job8-title-repair",
+      "text": "In “The Case for Fair Trade,” Peter Navarro describes how the USRTA would allow the President to raise tariffs if a partner with higher tariffs refused to lower them to U.S. levels. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "To address this nonreciprocity stalemate, President Trump urged Congress in his 2019 State of the Union address to pass the United States Reciprocal Trade Act (USRTA).<sup>12</sup> Under the USRTA, the President would have the authority to bring any American trading partner that is currently applying higher nonreciprocal tariffs to the negotiating table. If that trading partner refused to lower tariffs to U.S. levels, the President then would have the authority to raise U.S. tariffs to match or “mirror” the foreign partner’s tariffs.\n\nThe USRTA was introduced on January 24, 2019, by then-Representative Sean Duffy (R–WI). The following month, a Harvard–Harris poll of 1,792 registered voters found that 80 percent of respondents supported the USRTA.<sup>13</sup> As Representative Duffy noted at the time, the purpose of granting the President these authorities was not to raise tariffs. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      },
+      "reason": "The cited contribution heading identifies Peter Navarro with Fair Trade. The Free Trade contribution is by Kent Lassman."
+    }
+  ]
+}

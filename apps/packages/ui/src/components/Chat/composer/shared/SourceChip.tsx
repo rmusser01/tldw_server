@@ -1,3 +1,4 @@
+import { toolbar } from "@/styles/tokens/toolbar"
 import React from "react"
 
 /**
@@ -25,7 +26,7 @@ export const SourceChip: React.FC<SourceChipProps> = ({
   className,
 }) => {
   const cls =
-    "inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full font-mono text-caption " +
+    "inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-lg font-mono text-caption " +
     "text-primary border border-primary/35 bg-primary/10 hover:bg-primary/15 " +
     "transition-colors" +
     (onClick ? " cursor-pointer" : "") +
@@ -43,7 +44,7 @@ export const SourceChip: React.FC<SourceChipProps> = ({
 
   if (onClick) {
     return (
-      <button type="button" className={cls} onClick={onClick}>
+      <button type="button" className={`${cls} ${toolbar.targetHeight} max-w-full [overflow-wrap:anywhere]`} onClick={onClick}>
         {inner}
       </button>
     )

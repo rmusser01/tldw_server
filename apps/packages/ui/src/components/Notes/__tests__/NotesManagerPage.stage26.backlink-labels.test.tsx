@@ -547,9 +547,9 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     renderPage()
 
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
-    // "Open linked conversation" is now inside the overflow menu
+    // "Open linked chat" is now inside the overflow menu
     fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
-    fireEvent.click(await screen.findByText(/open linked conversation/i))
+    fireEvent.click(await screen.findByText(/open linked chat/i))
 
     await waitFor(() => {
       expect(mockNavigate).toHaveBeenCalledWith("/chat?chat=conv-same-tab")
@@ -566,7 +566,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     renderPage()
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
     fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
-    fireEvent.click(await screen.findByText(/open linked conversation/i))
+    fireEvent.click(await screen.findByText(/open linked chat/i))
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat?chat=cedar"))
     expect(atNavigation[0]).toMatchObject({ chat: "cedar", selection: { kind: "character", id: "4", metadata: { selectionMode: "tracked" } } })
     // H1 publishes identity/messages first; metadata admission remains pending at navigation.
@@ -586,7 +586,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     renderPage()
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
     fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
-    fireEvent.click(await screen.findByText(/open linked conversation/i))
+    fireEvent.click(await screen.findByText(/open linked chat/i))
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat?chat=branched"))
     expect(useStoreMessageOption.getState().messages.map((row) => row.serverMessageId)).toEqual(["q", "a-new"])
     expect(useStoreMessageOption.getState().history.map((row) => row.content)).toEqual(["When?", "08:30"])
@@ -605,7 +605,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     render(<QueryClientProvider client={queryClient}><Route /></QueryClientProvider>)
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
     fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
-    fireEvent.click(await screen.findByText(/open linked conversation/i))
+    fireEvent.click(await screen.findByText(/open linked chat/i))
     expect(await screen.findByText("Cedar opens at 08:30.")).toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId("loaded-chat-composer")).toBeInTheDocument())
     expect(useStoreMessageOption.getState()).toMatchObject({ serverChatId: "cedar", serverChatCharacterId: 4 })
@@ -629,7 +629,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     try {
       fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
       fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
-      fireEvent.click(await screen.findByText(/open linked conversation/i))
+      fireEvent.click(await screen.findByText(/open linked chat/i))
       expect(await screen.findByText("An ordinary saved answer")).toBeInTheDocument()
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
       await waitFor(() => expect(screen.getByTestId("loaded-chat-composer")).toHaveAttribute("data-character-workflow", "false"))
@@ -649,7 +649,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     renderPage()
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
     fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
-    fireEvent.click(await screen.findByText(/open linked conversation/i))
+    fireEvent.click(await screen.findByText(/open linked chat/i))
     await waitFor(() => expect(mockListChatMessages).toHaveBeenCalled())
     act(() => {
       if (change === "stream") useStoreMessageOption.setState({ streaming: true })
@@ -679,7 +679,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     renderPage()
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
     fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
-    fireEvent.click(await screen.findByText(/open linked conversation/i))
+    fireEvent.click(await screen.findByText(/open linked chat/i))
     if (kind === "display-error") {
       await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat?chat=normal-saved"))
       expect(useStoreMessageOption.getState().messages).toMatchObject([{ serverMessageId: "server-user" }, { serverMessageId: "server-answer" }])
@@ -698,7 +698,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     renderPage()
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
     fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
-    fireEvent.click(await screen.findByText(/open linked conversation/i))
+    fireEvent.click(await screen.findByText(/open linked chat/i))
     await waitFor(() => expect(mockListChatMessages).toHaveBeenCalled())
     act(() => useStoreMessageOption.setState({ messages: [{ id: "restored-error", role: "assistant", isBot: true, name: "Assistant", message: '__tldw_error__:{"summary":"Provider failed","hint":"Try again"}' , sources: [] }] }))
     await act(async () => { release([{ id: "saved-answer", role: "assistant", content: "Recovered answer" }]); await Promise.resolve(); await Promise.resolve() })
@@ -722,9 +722,9 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     renderPage()
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
     fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
-    fireEvent.click(await screen.findByText(/open linked conversation/i))
+    fireEvent.click(await screen.findByText(/open linked chat/i))
     if (withDraft) {
-      expect(mockMessageWarning).toHaveBeenCalledWith("Finish or save the current chat before opening the linked conversation.")
+      expect(mockMessageWarning).toHaveBeenCalledWith("Finish or save the current chat before opening the linked chat.")
       expect(mockNavigate).not.toHaveBeenCalled()
       expect(mockListChatMessages).not.toHaveBeenCalled()
     } else {
@@ -749,7 +749,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
     try {
       fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
-      fireEvent.click(await screen.findByText(/open linked conversation/i))
+      fireEvent.click(await screen.findByText(/open linked chat/i))
       await waitFor(() => expect(confirm).toHaveBeenCalledOnce())
       expect(useStoreMessageOption.getState()).toBe(source)
       expect(usePlaygroundSessionStore.getState()).toBe(session)
@@ -770,7 +770,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     window.addEventListener("tldw:settings-navigation-request", settings)
     try {
       fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
-      fireEvent.click(await screen.findByText(/open linked conversation/i))
+      fireEvent.click(await screen.findByText(/open linked chat/i))
       await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat?chat=cedar"))
       expect(settings).toHaveBeenCalledOnce()
       expect(confirm).toHaveBeenCalledOnce()
@@ -795,7 +795,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     window.addEventListener("tldw:settings-navigation-request", settings)
     try {
       fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
-      fireEvent.click(await screen.findByText(/open linked conversation/i))
+      fireEvent.click(await screen.findByText(/open linked chat/i))
       expect(useStoreMessageOption.getState()).toBe(source)
       expect(usePlaygroundSessionStore.getState()).toBe(session)
       expect(chatAuthority.selection).toBe(selection)

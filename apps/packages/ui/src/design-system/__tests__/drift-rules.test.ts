@@ -27,6 +27,60 @@ function analyze(source: string, filePath = path, authority = fixtureAuthority()
 }
 
 describe("syntax-aware drift rules", () => {
+  it("reviews named control heights in JSX without treating icons or nested selectors as controls", () => {
+    const source = [
+      'const shared = "h-9"',
+      'const field = { type: "search", className: "min-h-6" }',
+      'const Form = () => <>',
+      '  <div className={shared}><svg className="size-3" /></div>',
+      '  <button className={cn(shared, wide && "md:!size-6", "[&>svg]:size-4")} />',
+      '  <select className="min-h-7 sm:h-8 lg:h-10" />',
+      '  <input {...field} />',
+      '  <input type="checkbox" className="size-4" />',
+      '  <input type={kind} className="h-6" />',
+      '  <input className="h-5" {...unknownProps} />',
+      '  <button className="size-11 min-h-11 h-auto h-full h-0 max-h-6" />',
+      '  <Widget className="h-6" />',
+      '</>'
+    ].join("\n")
+    expect(analyze(source).findings.map(f => [f.rule, f.value, f.line])).toEqual([
+      ["control-height", "h-9", 1],
+      ["control-height", "min-h-6", 2],
+      ["control-height", "md:!size-6", 5]
+    ])
+  })
+
+  it("reports inline control heights alongside layout findings only on control roots", () => {
+    const source = [
+      'const view = <>',
+      '  <button style={{ height: 24 }} />',
+      '  <summary style={{ minHeight: "1.5rem" }} />',
+      '  <span style={{ height: 24 }} />',
+      '  <button className="[&>svg]:[height:16px]" />',
+      '</>'
+    ].join("\n")
+    const findings = analyze(source).findings
+    expect(findings.filter(f => f.rule === "control-height").map(f => [f.value, f.line])).toEqual([
+      ["24px", 2],
+      ["1.5rem", 3]
+    ])
+    expect(findings.filter(f => f.rule === "layout-value").map(f => f.line)).toEqual([2, 3, 4, 5])
+  })
+
+  it("reviews HTML control heights while preserving touch targets and existing layout findings", () => {
+    const html = [
+      '<input class="h-9"><input type="radio" class="size-5">',
+      '<button class="min-h-11 sm:h-8 size-6"><span class="size-4"></span></button>',
+      '<select class="h-[30px]"></select><div class="h-9"></div>'
+    ].join("\n")
+    expect(analyze(html, "apps/extension/index.html").findings.map(f => [f.rule, f.value, f.owner])).toEqual([
+      ["control-height", "h-9", "input"],
+      ["control-height", "size-6", "button"],
+      ["control-height", "h-[30px]", "select"],
+      ["layout-value", "h-[30px]", "select"]
+    ])
+  })
+
   it("locates variants, layout utilities and inline named colors in their nearest owner", () => {
     const source = 'function Notice() {\n  return <div className="dark:hover:bg-red-500/20 sm:w-[44px]" style={{color: "red"}} />\n}'
     const result = analyze(source)
@@ -76,6 +130,38 @@ describe("syntax-aware drift rules", () => {
     expect(analyze(source, cssPath, authority).findings).toEqual([
       expect.objectContaining({ rule: "arbitrary-font-size", value: "text-[length:13px]", owner: ".notice", line: 2 })
     ])
+  })
+
+  it("reports raw CSS sizes outside token definitions with the value location", () => {
+    const definition = ".theme { font-size: 11px }"
+    const authority = fixtureAuthority()
+    authority.definitionScopes = [{ path: cssPath, start: 0, end: definition.length, owner: ".theme", kind: "css" }]
+    const source = [
+      definition,
+      ".notice { font-size: 12.5px !important; }",
+      ".copy { font-size: var(--size); line-height: 22px; --example: 10px }",
+      ".other { font-size: 1rem; content: 'font-size: 18px' }"
+    ].join("\n")
+    expect(analyze(source, cssPath, authority).findings).toEqual([
+      expect.objectContaining({ rule: "arbitrary-font-size", value: "12.5px", owner: ".notice", line: 2, column: 22 })
+    ])
+  })
+
+  it("recognizes inline React pixels and arbitrary font-size properties without counting overridden styles", () => {
+    const source = [
+      "function Notice() {",
+      "  const base = { fontSize: 99 }",
+      '  return <span className="sm:[font-size:15px] text-body"',
+      '    style={{ ...base, fontSize: small ? 12 : "13px", lineHeight: 1.5 }}>14px</span>',
+      "}"
+    ].join("\n")
+    const findings = analyze(source).findings
+    expect(findings.map(f => [f.rule, f.value, f.owner, f.line, f.column])).toEqual([
+      ["arbitrary-font-size", "sm:[font-size:15px]", "Notice", 3, source.split("\n")[2].indexOf("sm:") + 1],
+      ["arbitrary-font-size", "12px", "Notice", 4, source.split("\n")[3].indexOf("12") + 1],
+      ["arbitrary-font-size", "13px", "Notice", 4, source.split("\n")[3].indexOf("13") + 1]
+    ])
+    expect(analyze('<div style={{fontSize: "inherit"}}><span style={{fontSize: "var(--size)"}} /></div>').findings).toEqual([])
   })
 
   it("uses separate admin vocabulary and preserves each product surface", () => {
@@ -426,6 +512,7 @@ function Badge({active}) { return <div className={cn(styles.base, styles.sizes.s
 
   it("reports coverage for dynamic local class-map keys instead of silently omitting styles", () => {
     const result = analyze('const styles = {error: "bg-red-500", ready: "bg-danger"}; const View = ({state}) => <div className={styles[state]} />')
+    expect(result.findings.map(f => f.value)).toEqual(["bg-red-500"])
     expect(result.diagnostics).toEqual([expect.objectContaining({severity: "coverage", code: "dynamic-styling"})])
   })
 
@@ -596,4 +683,49 @@ const badge = cva('', {...{...replaced}})`
     expect(result.findings.map(f => f.value)).toEqual(["bg-red-500"])
     expect(result.diagnostics).toEqual([expect.objectContaining({severity: "coverage", code: "dynamic-styling"})])
   })
+})
+
+it("reports type drift on nested styling props while respecting JSX overrides", () => {
+  const result = analyze([
+    'const props = { panelClassName: "text-[17px]", label: "text-[22px]" }',
+    'const view = <Panel {...props} panelClassName="text-body" iconClassName="sm:text-[14px]" />'
+  ].join("\n"))
+  expect(result.findings.map(f => [f.rule, f.value])).toEqual([
+    ["arbitrary-font-size", "sm:text-[14px]"]
+  ])
+})
+
+it("checks concatenated class strings without treating dynamic fragments as complete utilities", () => {
+  const source = [
+    'const size = compact ? "size-6" : "size-8"',
+    'const button = `inline-flex ${size} ` +',
+    '  "text-" + "[13px] " + prefix + "bg-black " +',
+    '  ("min-h-9 " + "text-white")',
+    'const view = <button className={button} />'
+  ]
+  const result = analyze(source.join("\n"))
+  expect(result.findings.map(f => [f.value, f.line, f.column])).toEqual([
+    ["size-6", 1, source[0].indexOf("size-6") + 1],
+    ["text-[13px]", 3, source[2].indexOf("text-") + 1],
+    ["min-h-9", 4, source[3].indexOf("min-h-9") + 1],
+    ["text-white", 4, source[3].indexOf("text-white") + 1]
+  ])
+  expect(result.diagnostics.map(d => d.code)).toEqual(["dynamic-styling"])
+})
+
+it("distinguishes fixed control corners from general radius drift", () => {
+  const source = [
+    'const view = <>',
+    '<button style={{ borderRadius: "0 0 / 0 0" }} />',
+    '<summary style={{ borderBottomLeftRadius: " 6px " }} />',
+    '<div style={{ borderRadius: 13 }} />',
+    '<button className="[border-top-left-radius:0] before:[border-radius:2px]" />',
+    '<button style={{ borderRadius: "var(--radius, 8px)" }} />',
+    '</>'
+  ].join("\n")
+  expect(analyze(source).findings.map(f => [f.rule, f.value, f.line])).toEqual([
+    ["control-radius", "0 0 / 0 0", 2],
+    ["control-radius", "6px", 3],
+    ["custom-radius", "13px", 4]
+  ])
 })

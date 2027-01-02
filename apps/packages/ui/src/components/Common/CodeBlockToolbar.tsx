@@ -34,8 +34,8 @@ export const CodeBlockToolbar: FC<Props> = ({ language, value }) => {
   const { t } = useTranslation("common")
 
   return (
-    <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-0.5">
-      <span className="font-mono text-[11px] text-text-muted">
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-0.5">
+      <span className="min-w-0 font-mono text-caption [overflow-wrap:anywhere] text-text-muted">
         {resolveCodeBlockLanguageLabel(language)}
       </span>
       <CodeCopyButton

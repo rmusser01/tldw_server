@@ -74,6 +74,23 @@ describe("retained composer recovery choices", () => {
     )
     expect(view.listDrafts).toHaveBeenCalledTimes(2)
   })
+  it("previews Markdown without changing the draft selected for recovery", async () => {
+    const view = mount()
+    const original = { ...draft, content: "# Plan\n- [x] **Read** [[Guide|the guide]]" }
+    view.listDrafts.mockResolvedValue({ drafts: [original], unavailable: false })
+    fireEvent.click(screen.getByRole("button", { name: "Recover drafts" }))
+    const choice = await screen.findByRole("button", { name: /Temporary draft.*Plan Read the guide/ })
+    fireEvent.click(choice)
+    await waitFor(() => expect(view.onRestore).toHaveBeenCalledWith(original, expect.any(Function)))
+  })
+
+  it("keeps a markup-only draft identifiable", async () => {
+    const view = mount()
+    view.listDrafts.mockResolvedValue({ drafts: [{ ...draft, content: "---" }], unavailable: false })
+    fireEvent.click(screen.getByRole("button", { name: "Recover drafts" }))
+    expect(await screen.findByRole("button", { name: /Temporary draft.*---/ })).toBeInTheDocument()
+  })
+
   it("retains the current view when a listed record is no longer available", async () => {
     const view = mount()
     fireEvent.click(screen.getByRole("button", { name: "Recover drafts" }))
@@ -185,7 +202,7 @@ describe("retained composer recovery choices", () => {
 })
 
 
-it("shows active unknown creation without requiring a nonempty draft and offers Find conversations", async () => {
+it("shows active unknown creation without requiring a nonempty draft and offers Find chats", async () => {
   const onFind = vi.fn()
   render(<ChatDraftRecovery listDrafts={vi.fn().mockResolvedValue({ drafts: [], unavailable: false })} copyDraft={vi.fn()}
     onRestore={vi.fn()} onFindConversations={onFind} creationRecovery={{ unavailable: false, active: {
@@ -194,7 +211,7 @@ it("shows active unknown creation without requiring a nonempty draft and offers 
     } }} />)
   expect(screen.getByText("Server save unconfirmed")).toBeInTheDocument()
   expect(screen.getByText(/another chat may create a duplicate/)).toBeInTheDocument()
-  fireEvent.click(screen.getByRole("button", { name: "Find conversations" }))
+  fireEvent.click(screen.getByRole("button", { name: "Find chats" }))
   expect(onFind).toHaveBeenCalledOnce()
   expect(screen.queryByRole("button", { name: "Review created chat" })).not.toBeInTheDocument()
 })

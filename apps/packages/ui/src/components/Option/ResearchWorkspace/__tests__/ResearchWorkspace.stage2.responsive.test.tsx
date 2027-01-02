@@ -27,7 +27,10 @@ vi.mock("@/services/service-prompts", async original => ({
   ...(await original<typeof import("@/services/service-prompts")>()),
   loadServicePromptSnapshot: mockLoadArtifactScope,
 }))
-vi.mock("@/services/workspace-artifact-persistence", () => ({ persistWorkspaceArtifact: mockArtifactSave, hasCanonicalArtifactWorkspace: () => false }))
+vi.mock("@/services/workspace-artifact-persistence", async original => ({
+  WORKSPACE_ARTIFACT_SAVE_TIMEOUT_MS: (await original<typeof import("@/services/workspace-artifact-persistence")>()).WORKSPACE_ARTIFACT_SAVE_TIMEOUT_MS,
+  persistWorkspaceArtifact: mockArtifactSave, hasCanonicalArtifactWorkspace: () => false
+}))
 
 const ONBOARDING_KEY = "tldw:research-workspace:onboarding-dismissed:v1"
 const {
@@ -110,6 +113,7 @@ const mockMessageApi = {
 const testState = {
   migrated: false,
   updateArtifactStatus: vi.fn(),
+  importing: false,
   storeHydrated: true,
   leftPaneCollapsed: false,
   rightPaneCollapsed: false,
@@ -229,9 +233,9 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
 vi.mock("@/utils/use-research-workspace-prefill", () => ({
   useResearchWorkspacePrefill: () => ({
     attached: 0,
-    pending: 0,
+    pending: testState.importing ? 1 : 0,
     failed: 0,
-    importing: false,
+    importing: testState.importing,
     error: null,
     retry: vi.fn(),
   }),
@@ -342,6 +346,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
     })
     onboardingStorageState.value = "1"
     setViewportWidth(1024)
+    testState.importing = false
     testState.storeHydrated = true
     testState.leftPaneCollapsed = false
     testState.rightPaneCollapsed = false
@@ -546,6 +551,28 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
 
     expect(screen.queryByTestId("workspace-status-bar")).not.toBeInTheDocument()
     expect(screen.getByTestId("workspace-mobile-tabs")).toHaveAttribute("role", "tablist")
+  })
+
+  it("starts mobile workspace controls closed while keeping tabs and status outside", () => {
+    setViewportWidth(767)
+    testState.importing = true
+    render(<ResearchWorkspace />)
+    const controls = screen.getByText("Workspace controls").closest("details")
+    expect(controls).not.toHaveAttribute("open")
+    expect(controls).toContainElement(screen.getByTestId("workspace-header"))
+    expect(controls).not.toContainElement(screen.getByTestId("workspace-mobile-tabs"))
+    const status = screen.getByText(/Knowledge evidence:/).closest<HTMLElement>('[role="status"]')
+    expect(status).toBeVisible()
+    expect(controls).not.toContainElement(status)
+  })
+
+  it("opens the captured Note draft in mobile Studio and requests content focus", async () => {
+    setViewportWidth(767)
+    render(<ResearchWorkspace />)
+    await waitFor(() => expect(mockChatPaneProps.at(-1)?.onOpenNoteDraft).toBeTypeOf("function"))
+    act(() => mockChatPaneProps.at(-1)?.onOpenNoteDraft())
+    expect(screen.getByTestId("workspace-mobile-tabs")).toHaveAttribute("data-active-key", "studio")
+    await waitFor(() => expect(testState.focusWorkspaceNote).toHaveBeenCalledWith("content"))
   })
 
   it("opens Studio from the mobile ?tab=studio route state", () => {

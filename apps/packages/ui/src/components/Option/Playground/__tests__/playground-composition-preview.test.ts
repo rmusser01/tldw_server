@@ -46,7 +46,7 @@ describe("playground composition preview summary", () => {
       ["model", "unavailable", "No model selected"],
       ["settings", "disabled", "Default model settings"],
       ["context", "disabled", "No extra context"],
-      ["tools", "disabled", "MCP tools managed from composer"],
+      ["tools", "disabled", "Model tools managed from composer"],
     ]);
     expect(summary.settingsScopeLabel).toBeNull();
     expect(summary.contextStack).toEqual([]);
@@ -89,7 +89,7 @@ describe("playground composition preview summary", () => {
         ],
         toolSummary: {
           state: "available",
-          label: "MCP tools",
+          label: "Model tools",
           detail: "2 chat tools available",
         },
         compositionStatus: "ready",
@@ -140,7 +140,7 @@ describe("playground composition preview summary", () => {
       ["model", "active", "gpt-4.1-mini (OpenAI)"],
       ["settings", "active", "gpt-4.1-mini (OpenAI)"],
       ["context", "active", "1 selected source"],
-      ["tools", "active", "MCP tools"],
+      ["tools", "active", "Model tools"],
     ]);
     expect(
       summary.contextStack.map((entry) => [
@@ -152,7 +152,7 @@ describe("playground composition preview summary", () => {
       ["prompt", "active", "Research brief"],
       ["assistant", "active", "Research Persona"],
       ["knowledge", "active", "Launch notes"],
-      ["tools", "active", "MCP tools"],
+      ["tools", "active", "Model tools"],
     ]);
     expect(summary.footprint).toEqual({
       providerMessageCount: 1,
@@ -325,8 +325,8 @@ describe("playground composition preview summary", () => {
         ],
         toolSummary: {
           state: "unavailable",
-          label: "MCP unavailable",
-          detail: "MCP tools unavailable",
+          label: "Tools unavailable",
+          detail: "Model tools unavailable",
         },
       }),
     );
@@ -336,8 +336,8 @@ describe("playground composition preview summary", () => {
       summary.entries.find((entry) => entry.kind === "tools"),
     ).toMatchObject({
       state: "unavailable",
-      title: "MCP unavailable",
-      detail: "MCP tools unavailable",
+      title: "Tools unavailable",
+      detail: "Model tools unavailable",
     });
     expect(
       summary.contextStack.map((entry) => [
@@ -347,7 +347,7 @@ describe("playground composition preview summary", () => {
       ]),
     ).toEqual([
       ["assistant", "active", "Ada"],
-      ["tools", "unavailable", "MCP unavailable"],
+      ["tools", "unavailable", "Tools unavailable"],
     ]);
   });
 
@@ -379,8 +379,8 @@ describe("playground composition preview summary", () => {
         ],
         toolSummary: {
           state: "degraded",
-          label: "MCP tools",
-          detail: "MCP tools are offline",
+          label: "Model tools",
+          detail: "Model tools are offline",
         },
         compositionStatus: "error",
       }),
@@ -397,7 +397,7 @@ describe("playground composition preview summary", () => {
       summary.entries.find((entry) => entry.kind === "tools"),
     ).toMatchObject({
       state: "degraded",
-      title: "MCP tools",
+      title: "Model tools",
     });
     expect(
       summary.entries.find((entry) => entry.kind === "composition"),

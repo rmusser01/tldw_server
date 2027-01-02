@@ -459,6 +459,24 @@ describe("sidepanel chat handoff import", () => {
     expect(displayed.importedContext).toBe(importedPageContext)
   })
 
+  it("clips literal page selections at a complete character", () => {
+    const prefix = "<div> **literal** ".padEnd(119, "x")
+    const context: SidepanelChatHandoffPageContext = {
+      snippets: [{ kind: "selection", text: prefix + "👩🏽‍💻more" }]
+    }
+    render(<SidepanelImportedContextBanner context={context} onRemove={vi.fn()} />)
+    expect(screen.getByRole("region")).toHaveTextContent(prefix + "👩🏽‍💻…")
+    expect(context.snippets[0].text).toBe(prefix + "👩🏽‍💻more")
+  })
+
+  it("marks a short selection already truncated during capture", () => {
+    const context: SidepanelChatHandoffPageContext = {
+      snippets: [{ kind: "selection", text: "Partial selection", truncated: true }]
+    }
+    render(<SidepanelImportedContextBanner context={context} onRemove={vi.fn()} />)
+    expect(screen.getByRole("region")).toHaveTextContent("Partial selection…")
+  })
+
   it("removes imported context from the banner and keeps the copied draft", async () => {
     const user = userEvent.setup()
     let displayed!: ReturnType<typeof useSidepanelChatHandoffImport>
@@ -492,11 +510,11 @@ describe("sidepanel chat handoff import", () => {
       selectedQuickPrompt: "literal", selectedSystemPrompt: "unqualified-prompt", historyId: "foreign-history", chatDocumentDraftId: "foreign-document", ragMediaIds: [1], fileRetrievalEnabled: false })
     renderWithRoute(<HookHarness initialDraft="KEEP  " onImportChange={value => { displayed = value }} />, `/chat#handoff=${encoded}`)
     await screen.findByRole("button", { name: "Replace" })
-    expect(displayed.skippedFeedback).toMatch(/Settings.*Conversation history.*Attachments/)
+    expect(displayed.skippedFeedback).toMatch(/Settings.*Chat history.*Attachments/)
     expect(displayed.importReceipt).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Replace" }))
     await waitFor(() => expect(screen.getByLabelText("Composer")).toHaveValue(text))
-    expect(displayed.importReceipt?.description).toMatch(/Draft text imported.*Settings.*Conversation history.*Attachments/)
+    expect(displayed.importReceipt?.description).toMatch(/Draft text imported.*Settings.*Chat history.*Attachments/)
     expect(serviceMocks.readSidepanelChatHandoff).not.toHaveBeenCalled()
     expect(serviceMocks.consumeSidepanelChatHandoff).not.toHaveBeenCalled()
   })

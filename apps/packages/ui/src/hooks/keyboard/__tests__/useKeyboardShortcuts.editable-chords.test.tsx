@@ -5,6 +5,7 @@ import { useRouteTransitionStore } from "@/store/route-transition"
 import {
   executeKeyboardShortcuts,
   useChatModeShortcuts,
+  useFocusShortcuts,
   useModeNavigationShortcuts,
   useSidebarShortcuts,
   useWebSearchShortcuts
@@ -36,6 +37,34 @@ describe("shortcuts pressed while typing", () => {
   })
   afterEach(() => {
     document.body.innerHTML = ""
+  })
+
+  it.each(["dialog", "alertdialog"])("keeps Shift+Escape inside the active %s", role => {
+    const composer = typeInto()
+    renderHook(() => useFocusShortcuts({ current: composer }))
+    const dialog = document.createElement("div")
+    dialog.setAttribute("role", role)
+    document.body.appendChild(dialog)
+    const editor = dialog.appendChild(document.createElement("textarea"))
+    editor.focus()
+    const shortcut = { key: "Escape", shiftKey: true }
+
+    expect(pressFrom(editor, shortcut).defaultPrevented).toBe(false)
+    expect(editor).toHaveFocus()
+    dialog.remove()
+    expect(pressFrom(document.body, shortcut).defaultPrevented).toBe(true)
+    expect(composer).toHaveFocus()
+  })
+
+  it("allows the composer shortcut within its own native dialog", () => {
+    const dialog = document.body.appendChild(document.createElement("dialog"))
+    dialog.open = true
+    const composer = dialog.appendChild(document.createElement("textarea"))
+    const button = dialog.appendChild(document.createElement("button"))
+    renderHook(() => useFocusShortcuts({ current: composer }))
+    button.focus()
+    pressFrom(button, { key: "Escape", shiftKey: true })
+    expect(composer).toHaveFocus()
   })
 
   it("leaves Ctrl+E to the text field instead of switching to chat with the current page (XS-08)", () => {

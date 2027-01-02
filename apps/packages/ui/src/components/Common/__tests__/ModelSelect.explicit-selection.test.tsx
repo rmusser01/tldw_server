@@ -1,3 +1,4 @@
+import { toolbar } from "@/styles/tokens/toolbar"
 import { validateNativeCharacterConfiguration } from "@/hooks/chat/native-character-preflight"
 import { useStoreChatModelSettings } from "@/store/model"
 import { useConnectionStore } from "@/store/connection"
@@ -51,7 +52,7 @@ vi.mock("@tanstack/react-query", async (original) => {
     useQueryClient: () => queryClient,
     useQuery: () => ({
       data: discovery.failed ? undefined : [
-        { model: "tldw:Gemma:Q4", provider: "openai", nickname: "Hosted Gemma" },
+        { model: "tldw:Gemma:Q4", provider: "openai", nickname: "Hosted Gemma", details: { capabilities: ["vision"] } },
         { model: "tldw:Gemma:Q4", provider: "local-llm", nickname: "Local Gemma" },
         { model: "tldw:llama3.2:3b", provider: "ollama", provider_health: "unreachable" }
       ],
@@ -159,6 +160,12 @@ describe("compact explicit model selection", () => {
     const hosted = screen.getByRole("menuitem", { name: /hosted gemma/i })
     expect(hosted.textContent ?? "").toMatch(/^Hosted Gemma/)
     expect(hosted).toHaveTextContent("OpenAI")
+    expect(screen.getByText("Vision").parentElement).toHaveClass("flex-wrap", "text-caption")
+    expect(screen.getByText("Vision").parentElement).toHaveClass("whitespace-normal", "[overflow-wrap:anywhere]")
+    const favorite = screen.getAllByRole("button", { name: "Add to favorites" })[0]
+    expect(favorite).toHaveClass(toolbar.iconButton)
+    fireEvent.click(favorite)
+    expect(selection).not.toHaveBeenCalled()
     expect(hosted.textContent).not.toContain(" - ")
   })
 

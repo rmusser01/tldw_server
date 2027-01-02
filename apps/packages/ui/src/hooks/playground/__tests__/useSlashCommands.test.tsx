@@ -178,6 +178,18 @@ describe("playground useSlashCommands", () => {
 
 // CC-11 (slice a): /new and /prompt, plus the server's chat commands.
 describe("playground useSlashCommands: /new, /prompt and server commands", () => {
+  it("stages /new before an existing draft without starting a chat", () => {
+    const draft = "  Preserve my draft\nincluding whitespace  "
+    const { result } = renderHook(() => useSlashCommands({ ...baseParams, currentMessage: draft }))
+    const write = vi.fn()
+    act(() => result.current.openSlashMenu(write))
+    expect(write).not.toHaveBeenCalled()
+    const command = result.current.filteredSlashCommands.find(item => item.command === "new")
+    act(() => result.current.handleSlashCommandSelect(command!, write, { current: null }))
+    expect(commandIo.startSavedChat).not.toHaveBeenCalled()
+    expect(write).toHaveBeenCalledExactlyOnceWith("message", `/new ${draft}`)
+  })
+
   it("starts a new saved chat with /new, the header's New chat path", () => {
     const { result } = renderHook(() => useSlashCommands(baseParams))
     const command = result.current.filteredSlashCommands.find((item) => item.command === "new")

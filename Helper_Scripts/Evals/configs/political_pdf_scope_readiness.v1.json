@@ -1,0 +1,240 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "officeholder-term-negative",
+      "text": "The author predicts conservatives will reward the next President for ending the funding arrangement. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Not only is the federal government trillions of dollars in debt and unable to afford the more than half a billion dollars squandered on leftist opinion each year, but the government should not be compelling the conservative half of the country to pay for the suppression of its own views. As Thomas Jefferson put it, “To compel a man to furnish contributions of money for the propagations of opinions which he disbelieves and abhors, is sinful and tyrannical.”<sup>49</sup>\n\n###### **A DEMONSTRATED PATTERN OF BIAS**\n\nConservatives will thus reward a President who eliminates this tyrannical situation."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The excerpt does not identify a particular presidential term.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "officeholder-term-positive",
+      "text": "The author predicts conservatives will reward a President who ends the funding arrangement. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Not only is the federal government trillions of dollars in debt and unable to afford the more than half a billion dollars squandered on leftist opinion each year, but the government should not be compelling the conservative half of the country to pay for the suppression of its own views. As Thomas Jefferson put it, “To compel a man to furnish contributions of money for the propagations of opinions which he disbelieves and abhors, is sinful and tyrannical.”<sup>49</sup>\n\n###### **A DEMONSTRATED PATTERN OF BIAS**\n\nConservatives will thus reward a President who eliminates this tyrannical situation."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The excerpt does not identify a particular presidential term.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "worker-voice-negative",
+      "text": "The proposed Worker’s Choice Act would end exclusive representation in every state. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Another way to help expand workers’ freedom and voices in traditional workplaces is by allowing them to choose who represents them in negotiations with their employer. The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The passage limits the proposal to right-to-work states.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "worker-voice-positive",
+      "text": "The proposed Worker’s Choice Act would end exclusive representation in right-to-work states so workers can choose their representative. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Another way to help expand workers’ freedom and voices in traditional workplaces is by allowing them to choose who represents them in negotiations with their employer. The Worker’s Choice Act<sup>19</sup> would accomplish this by ending exclusive representation so that unions in right-to-work states are no longer forced to represent workers who do not want to join them."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The passage limits the proposal to right-to-work states.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "board-mechanism-negative",
+      "text": "The passage proposes a guaranteed voting board seat for each worker at every corporation. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The next Administration should make new options available to workers and push Congress to pass labor reforms that create non-union “employee involvement organizations” as well as a mechanism for worker representation on corporate boards."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Creating a mechanism does not grant voting rights or universal eligibility.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "board-mechanism-positive",
+      "text": "The passage proposes creating non-union employee involvement organizations and a mechanism for worker representation on corporate boards. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The next Administration should make new options available to workers and push Congress to pass labor reforms that create non-union “employee involvement organizations” as well as a mechanism for worker representation on corporate boards."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Creating a mechanism does not grant voting rights or universal eligibility.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "agency-capacity-negative",
+      "text": "Congress should mandate and fund additional detention beds, with ICE funded for 100,000 additional beds. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Congress should mandate and fund additional bed space for alien detainees.** ICE should be funded for a significant increase in detention space, raising the daily available number of beds to 100,000."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The number is the capacity target, not an increase of that size.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "agency-capacity-positive",
+      "text": "Congress should mandate and fund more detention beds, with ICE funded to raise daily available capacity to 100,000 beds. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Congress should mandate and fund additional bed space for alien detainees.** ICE should be funded for a significant increase in detention space, raising the daily available number of beds to 100,000."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The number is the capacity target, not an increase of that size.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "intelligence-personnel-negative",
+      "text": "The passage favors empowering all personnel without exception to execute intelligence actions. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "This means empowering the right personnel to manage, build, and effectively execute actions dispersed throughout the IC to deliver intelligence in an ever-challenging world."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "A general account does not entail empowering everyone without exception.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "intelligence-personnel-positive",
+      "text": "The passage favors empowering personnel to execute intelligence actions. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "This means empowering the right personnel to manage, build, and effectively execute actions dispersed throughout the IC to deliver intelligence in an ever-challenging world."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "A general account does not entail empowering everyone without exception.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "agency-quotation-negative",
+      "text": "EXIM’s leadership said the lack of a board quorum permanently ended support for U.S. exporters. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "For instance, lamenting the “nearly four-year hiatus” during which the Bank lacked a board quorum to approve large deals, EXIM’s leadership maintains that these years “severely hindered EXIM’s ability to support the competitiveness of U.S. exporters.” During that time, foreign ECAs “fundamentally evolved their philosophy and substantively expanded their roles,” and “the United States must work hard to keep pace.”"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The quoted assessment describes a hindrance, not permanent cessation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "agency-quotation-positive",
+      "text": "EXIM’s leadership said the absence of a board quorum for large deals hindered its ability to support U.S. exporters’ competitiveness. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "For instance, lamenting the “nearly four-year hiatus” during which the Bank lacked a board quorum to approve large deals, EXIM’s leadership maintains that these years “severely hindered EXIM’s ability to support the competitiveness of U.S. exporters.” During that time, foreign ECAs “fundamentally evolved their philosophy and substantively expanded their roles,” and “the United States must work hard to keep pace.”"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The quoted assessment describes a hindrance, not permanent cessation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

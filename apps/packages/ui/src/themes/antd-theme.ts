@@ -1,4 +1,5 @@
 import { theme, type ThemeConfig } from "antd"
+import { defaultShape } from "./defaults"
 import {
   firstReadableColor,
   mixRgb,
@@ -150,6 +151,9 @@ export function buildAntdThemeConfig(
     })
   )
 
+  // Match rounded-lg on native toolbar controls without changing the surface scale.
+  const radius = shape?.radiusLg ?? defaultShape().radiusLg
+  const controlCorners = { borderRadiusSM: radius, borderRadius: radius, borderRadiusLG: radius }
   const focusOutline = { colorPrimaryBorder: focus }
   const components = Object.fromEntries(
     FOCUS_OUTLINE_COMPONENTS.map((name) => [name, { ...focusOutline }])
@@ -190,8 +194,19 @@ export function buildAntdThemeConfig(
     },
     components: {
       ...components,
-      Button: { ...focusOutline, primaryColor: onPrimary, dangerColor: onDanger, colorLink: link, colorLinkHover: linkHover, colorLinkActive: linkActive },
-      Radio: { ...focusOutline, buttonSolidCheckedColor: onPrimary },
+      Button: {
+        ...focusOutline,
+        ...controlCorners,
+        primaryColor: onPrimary,
+        dangerColor: onDanger,
+        colorLink: link,
+        colorLinkHover: linkHover,
+        colorLinkActive: linkActive,
+      },
+      Input: { ...controlCorners },
+      InputNumber: { ...controlCorners },
+      Segmented: { ...focusOutline, ...controlCorners },
+      Radio: { ...focusOutline, ...controlCorners, buttonSolidCheckedColor: onPrimary },
       DatePicker: { colorTextLightSolid: onPrimary },
       // Text on primary and danger fills elsewhere (AX-07).
       Steps: {
@@ -211,6 +226,7 @@ export function buildAntdThemeConfig(
       Tree: { ...focusOutline, directoryNodeSelectedColor: onPrimary },
       Select: {
         ...focusOutline,
+        ...controlCorners,
         optionSelectedBg: rgbTripleToHex(tokens.surface2),
         optionActiveBg: rgbTripleToHex(tokens.surface2),
         optionSelectedColor: rgbTripleToHex(tokens.text),

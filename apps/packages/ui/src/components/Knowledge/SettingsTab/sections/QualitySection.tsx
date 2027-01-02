@@ -94,7 +94,7 @@ export const QualitySection: React.FC<QualitySectionProps> = ({
     "Enable reranking"
   )
   const rerankStrategyLabel = t("sidepanel:rag.rerankStrategy", "Strategy")
-  const rerankTopKLabel = t("sidepanel:rag.rerankTopK", "Rerank top_k")
+  const rerankTopKLabel = t("sidepanel:rag.rerankTopK", "Results to rerank")
   const rerankingModelLabel = t(
     "sidepanel:rag.rerankingModel",
     "Reranking model"

@@ -1,6 +1,7 @@
 import React from "react"
 import type { TFunction } from "i18next"
-import { message } from "antd"
+import { message as staticMessage } from "antd"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { describeChatDeleteRequestErrors } from "@/utils/server-error-message"
 
 type UseBulkChatOperationsParams = {
@@ -17,6 +18,7 @@ export type BulkDeleteResult = {
 }
 
 type RunBulkDeleteParams = {
+  message?: Pick<typeof staticMessage, "success" | "warning" | "error">
   selectedConversationIds: string[]
   deleteConversation: (conversationId: string) => Promise<void>
   t: TFunction
@@ -27,6 +29,7 @@ type RunBulkDeleteParams = {
 }
 
 export const runBulkDelete = async ({
+  message = staticMessage,
   selectedConversationIds,
   deleteConversation,
   t,
@@ -85,6 +88,7 @@ export const useBulkChatOperations = ({
   setBulkFolderPickerOpen,
   setBulkTagPickerOpen
 }: UseBulkChatOperationsParams) => {
+  const message = useAnnouncingMessage(staticMessage)
   const openBulkFolderPicker = React.useCallback(() => {
     if (folderApiAvailable === false) {
       message.error(
@@ -105,7 +109,7 @@ export const useBulkChatOperations = ({
       return
     }
     setBulkFolderPickerOpen(true)
-  }, [folderApiAvailable, selectedConversationIds, setBulkFolderPickerOpen, t])
+  }, [folderApiAvailable, message, selectedConversationIds, setBulkFolderPickerOpen, t])
 
   const openBulkTagPicker = React.useCallback(() => {
     if (folderApiAvailable === false) {
@@ -127,7 +131,7 @@ export const useBulkChatOperations = ({
       return
     }
     setBulkTagPickerOpen(true)
-  }, [folderApiAvailable, selectedConversationIds, setBulkTagPickerOpen, t])
+  }, [folderApiAvailable, message, selectedConversationIds, setBulkTagPickerOpen, t])
 
   return {
     openBulkFolderPicker,

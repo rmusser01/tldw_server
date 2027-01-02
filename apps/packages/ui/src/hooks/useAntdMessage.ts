@@ -2,6 +2,7 @@ import * as antd from "antd"
 import type { ArgsProps, MessageInstance, MessageType, NoticeType, TypeOpen } from "antd/es/message/interface"
 import { useMemo, type ReactNode } from "react"
 import { useAnnounce } from "./useAnnounce"
+import { toastErrorCopy } from "@/utils/toast-error-copy"
 
 export type AnnouncedMessageOptions = ArgsProps & {
   /** Spoken text for rich content. Use an empty string when inline status announces the result. */
@@ -15,12 +16,15 @@ type OutcomeOpen = (content: ReactNode | AnnouncedMessageOptions, ...args: [
 type AnnouncingMessageInstance = Omit<MessageInstance, Outcome | "open"> &
   Record<Outcome, OutcomeOpen> & { open(options: AnnouncedMessageOptions): MessageType }
 
-const separateAnnouncement = ({ announcement, ...options }: AnnouncedMessageOptions) => ({
-  options,
-  spoken: announcement ?? options.content
-})
+const separateAnnouncement = ({ announcement, ...options }: AnnouncedMessageOptions, kind = options.type) => {
+  if (kind === "error") {
+    options.content = toastErrorCopy(options.content)
+    announcement = toastErrorCopy(announcement)
+  }
+  return { options, spoken: announcement ?? options.content }
+}
 
-export const useAnnouncingMessage = (base: MessageInstance): AnnouncingMessageInstance => {
+export const useAnnouncingMessage = (base: MessageInstance = resolveStaticMessage()): AnnouncingMessageInstance => {
   const announce = useAnnounce()
 
   return useMemo(() => {
@@ -31,9 +35,10 @@ export const useAnnouncingMessage = (base: MessageInstance): AnnouncingMessageIn
     }
 
     const outcome = (kind: Outcome): OutcomeOpen => (content, ...args) => {
-      const { options, spoken } = content && typeof content === "object" && "content" in content
-        ? separateAnnouncement(content)
-        : { options: content, spoken: content }
+      const display = kind === "error" ? toastErrorCopy(content) : content
+      const { options, spoken } = display && typeof display === "object" && "content" in display
+        ? separateAnnouncement(display, kind)
+        : { options: display, spoken: display }
       const handle = base[kind](options, ...args)
       speak(kind, spoken)
       return handle

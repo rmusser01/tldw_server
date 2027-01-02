@@ -1,3 +1,4 @@
+import { useAvatarError } from "./useAvatarError"
 import React from "react"
 import { Button, Modal, Tooltip } from "antd"
 import { Info } from "lucide-react"
@@ -24,7 +25,7 @@ import { SpriteFrameRenderer } from "./SpriteFrameRenderer"
 import { buddyConversationLabels } from "./buddy-conversation-labels"
 
 const fieldClass =
-  "block w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+  "block w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
 const StarterChoice = ({
   starter,
   selected,
@@ -58,10 +59,10 @@ const StarterChoice = ({
               <Tooltip title={starter.license_label} trigger={["hover", "focus", "click"]}>
                 {/* The Tooltip clears aria-describedby on its own child while
                     closed, so it wraps the button rather than being it. */}
-                <span className="inline-flex">
+                <span className="inline-flex shrink-0">
                   <button
                     type="button"
-                    className="inline-flex size-6 items-center justify-center rounded text-text-muted hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                    className="inline-flex size-7 items-center justify-center rounded-lg [@media(pointer:coarse)]:size-11 text-text-muted hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
                     aria-label={`${t("buddyManagement.licenceInfo", { defaultValue: "Artwork licence" })}: ${starter.title}`}
                     aria-describedby={licenceId}
                   >
@@ -184,7 +185,7 @@ export const BuddyManagementModal = ({
     applyAttempt.target?.scope_type === target?.scope_type &&
     applyAttempt.target?.scope_id === target?.scope_id
   const [loading, setLoading] = React.useState(true)
-  const [error, setError] = React.useState<string | null>(null)
+  const [error, setError] = useAvatarError()
   const [notice, setNotice] = React.useState<string | null>(null)
   const targetScope = target?.scope_type
   const targetId = target?.scope_id
@@ -212,7 +213,7 @@ export const BuddyManagementModal = ({
       .catch((e) => {
         if (active) {
           setScopeId("")
-          setError(e.message)
+          setError("targetFailed", e)
         }
       })
       .finally(() => {
@@ -221,7 +222,7 @@ export const BuddyManagementModal = ({
     return () => {
       active = false
     }
-  }, [targetScope, targetId])
+  }, [targetScope, targetId, setError])
   React.useEffect(() => {
     let active = true
     setLoading(true)
@@ -251,7 +252,7 @@ export const BuddyManagementModal = ({
         )
       })
       .catch((e) => {
-        if (active) setError(e.message)
+        if (active) setError("choicesFailed", e)
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -259,7 +260,7 @@ export const BuddyManagementModal = ({
     return () => {
       active = false
     }
-  }, [])
+  }, [setError])
   React.useEffect(() => {
     let active = true
     setLoadingChats(true)
@@ -289,7 +290,7 @@ export const BuddyManagementModal = ({
         setHasMoreChats(value.length === 100)
       })
       .catch((e) => {
-        if (active) setError(e.message)
+        if (active) setError("chatsFailed", e)
       })
       .finally(() => {
         if (active) setLoadingChats(false)
@@ -297,7 +298,7 @@ export const BuddyManagementModal = ({
     return () => {
       active = false
     }
-  }, [location, resolvedTarget, chatOffset])
+  }, [location, resolvedTarget, chatOffset, setError])
   React.useEffect(() => {
     let active = true
     setWorkspace(null)
@@ -315,12 +316,12 @@ export const BuddyManagementModal = ({
         )
       })
       .catch((e) => {
-        if (active) setError(e.message)
+        if (active) setError("workspaceFailed", e)
       })
     return () => {
       active = false
     }
-  }, [scope, scopeId])
+  }, [scope, scopeId, setError])
   const reviewArchive = async (file: File) => {
     setReviewedArchive(null)
     setReviewingArchive(true)
@@ -335,7 +336,7 @@ export const BuddyManagementModal = ({
       setSearch("")
     } catch (e) {
       if (mounted.current) {
-        setError(e instanceof Error ? e.message : label("reviewFailed", "Could not review the avatar pack."))
+        setError("reviewFailed", e)
       }
     } finally {
       if (mounted.current) setReviewingArchive(false)
@@ -452,21 +453,11 @@ export const BuddyManagementModal = ({
       if (reviewedArchive && artworkSaved && !attachmentSaved) {
         onRetryCollections?.()
       }
-      const savedMessage = attachmentSaved
-        ? label("attachmentSaved", "Avatar attachment saved. Refresh failed: ")
-        : defaultSaved
-          ? label(
-              "defaultSaved",
-              "Workspace default saved. Avatar attachment was not confirmed: "
-            )
-          : artworkSaved
-            ? label(
-                "artworkSavedRetry",
-                "Avatar saved to Your avatars. Refresh and try attaching it again. "
-              )
-            : ""
       setError(
-        `${savedMessage}${e instanceof Error ? e.message : label("saveFailed", "Could not apply. Your selection is retained; refresh and retry.")}`
+        attachmentSaved ? "attachmentSaved" :
+          defaultSaved ? "defaultSaved" :
+            artworkSaved ? "artworkSavedRetry" : "saveFailed",
+        e
       )
     } finally {
       if (mounted.current) setApplyAttempt(null)
@@ -535,17 +526,17 @@ export const BuddyManagementModal = ({
         <p className="text-sm text-text-muted">
           {label(
             "intro",
-            "Choose an avatar and where it belongs. The avatar’s artwork doesn’t change the conversation’s Persona."
+            "Choose where to show the avatar. Changing the artwork doesn’t change who replies."
           )}
         </p>
         {onConversationSettings &&
         (!scopeId || scopeId === target?.scope_id) ? (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
             <p className="text-sm">
-              {label("currentPersona", "Conversation Persona")}:{" "}
+              {label("currentPersona", "Chat character")}:{" "}
               {resolvedTarget?.assistant_name ??
                 (resolvedTarget?.assistant_kind === "persona"
-                  ? label("personaUnavailable", "Persona unavailable")
+                  ? label("personaUnavailable", "Character unavailable")
                   : label("none", "None"))}
             </p>
             <Button
@@ -554,7 +545,7 @@ export const BuddyManagementModal = ({
                 stagedChanges
                   ? label(
                       "finishSelection",
-                      "Apply or cancel your avatar changes before editing conversation settings."
+                      "Apply or cancel your avatar changes before editing chat settings."
                     )
                   : undefined
               }
@@ -565,7 +556,7 @@ export const BuddyManagementModal = ({
             >
               {label(
                 "editConversation",
-                "Edit conversation Persona & behavior"
+                "Edit chat character and behavior"
               )}
             </Button>
           </div>
@@ -621,7 +612,7 @@ export const BuddyManagementModal = ({
                     setStarter(null)
                     setReviewedArchive(null)
                   }}
-                  className={`min-w-0 rounded-md border p-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${selected === p.id && !starter ? "border-primary bg-primary/10" : "border-border bg-surface"}`}
+                  className={`min-w-0 rounded-lg border p-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${selected === p.id && !starter ? "border-primary bg-primary/10" : "border-border bg-surface"}`}
                 >
                   <div className="flex h-32 items-center justify-center overflow-hidden">
                     <SpriteFrameRenderer
@@ -749,9 +740,9 @@ export const BuddyManagementModal = ({
             {label("attachment", "Attach to")}
           </h3>
           <label className="block text-sm">
-            {label("scope", "Scope")}
+            {label("scope", "Use avatar in")}
             <select
-              aria-label={label("scope", "Scope")}
+              aria-label={label("scope", "Use avatar in")}
               disabled={draftLocked}
               className={fieldClass}
               value={scope}
@@ -761,7 +752,7 @@ export const BuddyManagementModal = ({
               }}
             >
               <option value="conversation">
-                {label("oneConversation", "One conversation")}
+                {label("oneConversation", "One chat")}
               </option>
               <option value="workspace">
                 {label("workspace", "Workspace")}
@@ -771,9 +762,9 @@ export const BuddyManagementModal = ({
           {scope === "conversation" ? (
             <>
               <label className="block text-sm">
-                {label("location", "Conversation location")}
+                {label("location", "Chat location")}
                 <select
-                  aria-label={label("location", "Conversation location")}
+                  aria-label={label("location", "Chat location")}
                   disabled={draftLocked}
                   className={fieldClass}
                   value={location}
@@ -795,16 +786,16 @@ export const BuddyManagementModal = ({
                 </select>
               </label>
               <label className="block text-sm">
-                {label("conversation", "Conversation")}
+                {label("conversation", "Chat")}
                 <select
-                  aria-label={label("conversation", "Conversation")}
+                  aria-label={label("conversation", "Chat")}
                   disabled={draftLocked || loadingChats}
                   className={fieldClass}
                   value={scopeId}
                   onChange={(e) => setScopeId(e.target.value)}
                 >
                   <option value="">
-                    {label("chooseConversation", "Choose a conversation")}
+                    {label("chooseConversation", "Choose a chat")}
                   </option>
                   {chats.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -819,7 +810,7 @@ export const BuddyManagementModal = ({
                   loading={loadingChats}
                   onClick={() => setChatOffset((offset) => offset + 100)}
                 >
-                  {label("moreConversations", "Load more conversations")}
+                  {label("moreConversations", "Load more chats")}
                 </Button>
               ) : null}
               {!loadingChats && !chats.length ? (
@@ -833,7 +824,7 @@ export const BuddyManagementModal = ({
               <p className="text-sm text-text-muted">
                 {label(
                   "conversationPersona",
-                  "The conversation keeps its current Persona. Use conversation settings to change its identity or behavior."
+                  "This chat keeps its character. To change who replies or how they respond, open chat settings."
                 )}
               </p>
             </>
@@ -863,12 +854,12 @@ export const BuddyManagementModal = ({
                   <label className="block text-sm">
                     {label(
                       "defaultPersona",
-                      "Default Persona for new conversations"
+                      "Default character for new chats"
                     )}
                     <select
                       aria-label={label(
                         "defaultPersona",
-                        "Default Persona for new conversations"
+                        "Default character for new chats"
                       )}
                       className={fieldClass}
                       disabled={draftLocked}
@@ -884,7 +875,7 @@ export const BuddyManagementModal = ({
                         <option value={defaultPersona}>
                           {label(
                             "unavailablePersona",
-                            "Saved Persona unavailable"
+                            "Saved character unavailable"
                           )}
                         </option>
                       ) : null}
@@ -898,7 +889,7 @@ export const BuddyManagementModal = ({
                   <p className="text-sm text-text-muted">
                     {label(
                       "newOnly",
-                      "Applies to new conversations only. Existing conversations and explicit choices keep their identity. Changed defaults use read-only memory; advanced memory settings remain in workspace settings."
+                      "Only new chats use this default. Existing chats and characters you choose stay the same. A new default can read memory but can’t update it. You can change this in workspace settings."
                     )}
                   </p>
                 </>
@@ -906,7 +897,7 @@ export const BuddyManagementModal = ({
               <p className="text-sm text-text-muted">
                 {label(
                   "workspaceVoice",
-                  "Workspace mode names each conversation and can read responses aloud. Microphone input is available only for a single conversation."
+                  "The avatar names each chat and can read replies aloud. To use the microphone, attach the avatar to one chat."
                 )}
               </p>
             </>

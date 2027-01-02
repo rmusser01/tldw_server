@@ -518,8 +518,8 @@ describe("richEditKeepsMarkdown (ADR-031 lossless guard)", () => {
     expect(richEditKeepsMarkdown(" \r\n\nHello\n")).toBe(true)
   })
 
-  it("rejects a table, whose rows a Rich edit would split apart", () => {
-    expect(richEditKeepsMarkdown("| a | b |\n| --- | --- |\n| 1 | 2 |")).toBe(false)
+  it("accepts a table, now that the bridge keeps its rows (TASK-16452)", () => {
+    expect(richEditKeepsMarkdown("| a | b |\n| --- | --- |\n| 1 | 2 |")).toBe(true)
   })
 
   it("still rejects a changed trailing space inside a code fence", () => {
@@ -528,11 +528,224 @@ describe("richEditKeepsMarkdown (ADR-031 lossless guard)", () => {
     )
   })
 
-  it("rejects a fenced code block, whose spacing a Rich edit would change", () => {
-    expect(richEditKeepsMarkdown("```python\nprint(1)  \n```")).toBe(false)
+  it("accepts a fenced code block, now that the bridge keeps its spacing (TASK-16452)", () => {
+    expect(richEditKeepsMarkdown("```python\nprint(1)  \n```")).toBe(true)
   })
 
-  it("rejects a hard line break, which a Rich edit turns into a new paragraph", () => {
-    expect(richEditKeepsMarkdown("first line  \nsecond line")).toBe(false)
+  it("accepts a hard line break, now that the bridge keeps it (TASK-16452)", () => {
+    expect(richEditKeepsMarkdown("first line  \nsecond line")).toBe(true)
+  })
+
+  it.each(["- item\n  continued on an indented line", "- [X] upper-case check"])(
+    "keeps %j in Markdown, which the bridge does not reproduce yet",
+    (source) => {
+      expect(richEditKeepsMarkdown(source)).toBe(false)
+    }
+  )
+})
+
+// TASK-16452 / R2-WRI-01: a Rich edit re-serializes the whole note, so the bridge
+// must reproduce the Markdown byte for byte (ADR-031).
+const AUDIT_LOSSLESS_NOTE = [
+  "# Heading", "", "Text with **bold**, _italic_, `code` and a [[Long-form manuscript draft (10k words)]] link.", "",
+  "- [ ] open task", "- [x] done task", "  - nested item", "", "1. one", "2. two", "",
+  "| a | b |", "| --- | --- |", "| 1 | 2 |", "", "```python", "print(\"hi\")  # trailing  ", "```", "",
+  "> quote", "", "Line with trailing spaces  ", "next line", "", "$E=mc^2$", ""
+].join("\n")
+
+const richRoundTrip = (markdown: string) => wysiwygHtmlToMarkdown(markdownToWysiwygHtml(markdown))
+
+describe("Rich bridge round trip (TASK-16452)", () => {
+  it.each([
+    ["padded table", "| a | b |\n| --- | --- |\n| 1 | 2 |"],
+    ["unpadded aligned table", "|a|b|\n|:-|-:|\n|1|2|"],
+    ["table without outer pipes", "a | b\n--- | ---\n1 | 2"],
+    ["table with uneven padding", "| Name  | Qty |\n| :---- | --: |\n| apple |   3 |"],
+    ["table with escaped pipe and inline marks", "| `x\\|y` | **b** |\n| --- | --- |\n| [[Note]] | 2 |"],
+    ["header-only table", "| a | b |\n| - | - |"]
+  ])("keeps a %s", (_name, markdown) => {
+    expect(richRoundTrip(markdown)).toBe(markdown)
+  })
+
+  it.each([
+    ["trailing spaces inside a fence", "```python\nprint(1)  \n```"],
+    ["blank lines inside a fence", "```\na\n\n\nb\n```"],
+    ["a tilde fence", "~~~\nx\n~~~"],
+    ["an empty fence", "```\n```"],
+    ["a fence holding one blank line", "```\n\n```"],
+    ["a longer fence around backticks", "````md\n```\ninner\n```\n````"],
+    ["an info string with attributes", "```js title=\"x\"\nlet a = 1\n```"],
+    ["HTML inside a fence", "```html\n<div>&amp; <b>x</b></div>\n```"],
+    ["markup inside a fence", "```\n# not a heading\n- not a list\n| a | b |\n```"]
+  ])("keeps %s", (_name, markdown) => {
+    expect(richRoundTrip(markdown)).toBe(markdown)
+  })
+
+  it.each([
+    ["a two-space hard break", "first line  \nsecond line"],
+    ["a backslash hard break", "first line\\\nsecond line"],
+    ["a soft line break", "first line\nsecond line"],
+    ["mixed breaks in one paragraph", "one\ntwo   \nthree\\\nfour"]
+  ])("keeps %s", (_name, markdown) => {
+    expect(richRoundTrip(markdown)).toBe(markdown)
+  })
+
+  it.each([
+    ["two-space nesting", "- a\n  - b\n    - c"],
+    ["four-space nesting", "- a\n    - b"],
+    ["tab nesting", "- a\n\t- b"],
+    ["star markers", "* a\n* b"],
+    ["plus markers", "+ a\n  + b"],
+    ["a list nested under a numbered item", "1. one\n   - sub\n2. two"],
+    ["a checklist with a nested item", "- [ ] open\n- [x] done\n  - nested"]
+  ])("keeps %s", (_name, markdown) => {
+    expect(richRoundTrip(markdown)).toBe(markdown)
+  })
+
+  it.each([
+    ["a list right under a paragraph", "Intro:\n- a\n- b"],
+    ["a fence right under a paragraph", "Text\n```\ncode\n```"],
+    ["text right under headings", "# A\n## B\nbody"],
+    ["two blank lines between paragraphs", "a\n\n\nb"],
+    ["a final newline", "x\n"],
+    ["two final newlines", "x\n\n"]
+  ])("keeps %s", (_name, markdown) => {
+    expect(richRoundTrip(markdown)).toBe(markdown)
+  })
+
+  it("keeps the audit's table-and-code note (08-lossless)", () => {
+    expect(richRoundTrip(AUDIT_LOSSLESS_NOTE)).toBe(AUDIT_LOSSLESS_NOTE)
+  })
+
+  it.each(NOTE_TEMPLATES.map((template) => [template.id, template.content]))(
+    "keeps the %s template",
+    (_id, content) => {
+      expect(richRoundTrip(content)).toBe(content)
+    }
+  )
+
+  const editAndSave = (markdown: string, edit: (editor: HTMLDivElement) => void) => {
+    const editor = mountEditor(markdownToWysiwygHtml(markdown))
+    edit(editor)
+    const saved = wysiwygHtmlToMarkdown(editor.innerHTML)
+    editor.remove()
+    return saved
+  }
+  const lastText = (root: Node): Text => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    let last: Text | null = null
+    while (walker.nextNode()) last = walker.currentNode as Text
+    return last as Text
+  }
+
+  it("changes only the typed character when the audit note gets one at its end", () => {
+    const saved = editAndSave(AUDIT_LOSSLESS_NOTE, (editor) => { lastText(editor).appendData("Z") })
+    expect(saved).toBe(AUDIT_LOSSLESS_NOTE.replace(/\n$/, "Z\n"))
+  })
+
+  it("changes only the edited table cell", () => {
+    const saved = editAndSave(AUDIT_LOSSLESS_NOTE, (editor) => {
+      firstText(editor.querySelector("tbody td")).appendData("0")
+    })
+    expect(saved).toBe(AUDIT_LOSSLESS_NOTE.replace("| 1 | 2 |", "| 10 | 2 |"))
+  })
+
+  it("changes only the edited line inside a code fence", () => {
+    const saved = editAndSave(AUDIT_LOSSLESS_NOTE, (editor) => {
+      firstText(editor.querySelector("pre")).insertData(0, "#")
+    })
+    expect(saved).toBe(AUDIT_LOSSLESS_NOTE.replace('print("hi")', '#print("hi")'))
+  })
+
+  it("keeps a table row whole when a cell gains a pipe or a line break", () => {
+    const saved = editAndSave("| a | b |\n| --- | --- |\n| 1 | 2 |", (editor) => {
+      const cell = editor.querySelector("tbody td") as HTMLElement
+      cell.innerHTML = "x|y<br>z"
+    })
+    expect(saved).toBe("| a | b |\n| --- | --- |\n| x\\|y z | 2 |")
+  })
+
+  it.each([
+    ["a line split by Enter", "one<div>two</div><div>three</div>", "one two three"],
+    ["nested blocks", "<div>one<p>two</p></div>three", "one two three"],
+    ["a list", "<ul><li>one</li><li>two</li></ul>", "one two"],
+    ["blocks inside bold", "<b><div>one</div><div>two</div></b>", "**one two**"],
+    ["an empty line", "<div>one</div><div><br></div>", "one"]
+  ])("keeps the words of %s apart in a table cell", (_name, html, text) => {
+    const saved = editAndSave("| a | b |\n| --- | --- |\n| 1 | 2 |", (editor) => {
+      editor.querySelector("tbody td")!.innerHTML = html
+    })
+    expect(saved).toBe(`| a | b |\n| --- | --- |\n| ${text} | 2 |`)
+  })
+
+  it.each(["th", "td"])("preserves an unpadded %s ending in a backslash", (selector) => {
+    const saved = editAndSave("|a|b|\n|---|---|\n|1|2|", (editor) => {
+      firstText(editor.querySelector(selector)).appendData("\\")
+    })
+    const reopened = mountEditor(markdownToWysiwygHtml(saved))
+    expect(Array.from(reopened.querySelectorAll(selector), cell => cell.textContent))
+      .toEqual(selector === "th" ? ["a\\", "b"] : ["1\\", "2"])
+    reopened.remove()
+    expect(richRoundTrip(saved)).toBe(saved)
+  })
+
+  it.each([0, 1, 2, 3])("keeps a typed pipe inside a cell after %i backslashes", (count) => {
+    const saved = editAndSave("a|b\n---|---\n1|2", (editor) => {
+      firstText(editor.querySelector("td")).appendData("\\".repeat(count) + "|x")
+    })
+    expect(saved).toBe("a|b\n---|---\n1" + "\\".repeat(count % 2 ? count : count + 1) + "|x|2")
+    expect(richRoundTrip(saved)).toBe(saved)
+  })
+
+  it.each(["td:first-child", "td:last-child"])("retains an emptied %s without outer pipes", (selector) => {
+    const saved = editAndSave("a|b\n---|---\n1|2", (editor) => {
+      firstText(editor.querySelector(selector)).data = ""
+    })
+    const reopened = mountEditor(markdownToWysiwygHtml(saved))
+    expect(Array.from(reopened.querySelectorAll("td"), cell => cell.textContent))
+      .toEqual(selector === "td:first-child" ? ["", "2"] : ["1", ""])
+    reopened.remove()
+    expect(richRoundTrip(saved)).toBe(saved)
+  })
+
+  it.each(["~~~", "```"])("keeps a typed %s closing line inside the code", (marker) => {
+    const saved = editAndSave("  " + marker + "md\nx\nnext\n " + marker + "  \n\nafter", (editor) => {
+      firstText(editor.querySelector("pre")).replaceData(0, 1, " " + marker + marker + " ")
+    })
+    const longer = marker.repeat(2) + marker[0]
+    expect(saved).toBe("  " + longer + "md\n " + marker + marker + " \nnext\n " + longer + "  \n\nafter")
+    expect(richRoundTrip(saved)).toBe(saved)
+  })
+
+  it("reads a line break the browser put inside a code block as a newline", () => {
+    const saved = editAndSave("```\nab\n```", (editor) => {
+      const code = editor.querySelector("pre code") as HTMLElement
+      code.innerHTML = "a<br>b\n"
+    })
+    expect(saved).toBe("```\na\nb\n```")
+  })
+
+  it("keeps a code block closed when the edit removed its last newline", () => {
+    const saved = editAndSave("```\nab\n```", (editor) => {
+      const code = editor.querySelector("pre code") as HTMLElement
+      code.textContent = "ab"
+    })
+    expect(saved).toBe("```\nab\n```")
+  })
+
+  it("still saves paragraphs typed in Rich as separate Markdown paragraphs", () => {
+    expect(wysiwygHtmlToMarkdown("<p>one</p><p>two</p>")).toBe("one\n\ntwo")
+  })
+
+  it("does not join a paragraph split by Enter to the one it came from", () => {
+    // Pressing Enter clones the paragraph's attributes onto the new paragraph.
+    const html = markdownToWysiwygHtml("# A\nbody")
+    const editor = mountEditor(html)
+    const body = editor.querySelector("p") as HTMLParagraphElement
+    const clone = body.cloneNode(false) as HTMLParagraphElement
+    clone.textContent = "new paragraph"
+    body.after(clone)
+    expect(wysiwygHtmlToMarkdown(editor.innerHTML)).toBe("# A\nbody\n\nnew paragraph")
+    editor.remove()
   })
 })

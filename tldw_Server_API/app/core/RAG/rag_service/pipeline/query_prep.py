@@ -23,7 +23,7 @@ async def clarify_and_spellcheck(rcfg: RagRunConfig, state: "PipelineState") -> 
     effective_pre_clarify = (
         rcfg.query_prep.enable_pre_retrieval_clarification
         if rcfg.query_prep.enable_pre_retrieval_clarification is not None
-        else state.effective_enable_generation
+        else state.effective_enable_generation and not (rcfg.scope.include_media_ids or rcfg.scope.include_note_ids)
     )
     if effective_pre_clarify and up.assess_query_for_clarification is not None:
         clarification_start = time.time()

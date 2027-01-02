@@ -158,7 +158,7 @@ async function prepareChat(page: Page, mode: CapabilityMode = 'supported') {
 async function openComposerRecipe(page: Page, via: 'improve' | 'attach-menu') {
   if (via === 'attach-menu') {
     await page.getByRole('button', { name: 'More attachments' }).first().click();
-    await page.getByRole('button', { name: 'Build from recipe…' }).click();
+    await page.getByRole('menuitem', { name: 'Build from recipe…' }).click();
   } else {
     const trigger = page.getByRole('button', { name: 'Improve prompt' }).first();
     await trigger.click();
@@ -551,9 +551,14 @@ test.describe('WebUI single-text structured recipes', () => {
       const trigger = page.getByRole('button', { name: 'More attachments' }).first();
       await trigger.focus();
       await trigger.press('Enter');
-      const action = page.getByRole('button', { name: 'Build from recipe…' });
-      await action.focus();
-      await action.press('Enter');
+      const action = page.getByRole('menuitem', { name: 'Build from recipe…' });
+      const attachments = page.getByRole('menu', { name: 'More attachments' });
+      await expect(attachments.getByRole('menuitem').first()).toBeFocused();
+      await page.keyboard.press('End');
+      await expect(attachments.getByRole('menuitem').last()).toBeFocused();
+      await page.keyboard.press('ArrowUp');
+      await expect(action).toBeFocused();
+      await page.keyboard.press('Enter');
       const builder = page.getByRole('region', {
         name: 'Structured recipe builder',
       });

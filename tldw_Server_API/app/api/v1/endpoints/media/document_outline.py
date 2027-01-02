@@ -3,7 +3,8 @@
 #
 from __future__ import annotations
 
-from typing import Any, BinaryIO
+import asyncio
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from loguru import logger
@@ -12,74 +13,16 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.document_outline import (
     DocumentOutlineResponse,
-    OutlineEntry,
 )
+from tldw_Server_API.app.core.Media.document_outline import (
+    MAX_OUTLINE_FILE_SIZE,
+    _check_pymupdf_available,
+    _extract_pdf_outline,
+)
+from tldw_Server_API.app.core.Media.pdf_original import OriginalLookupError, OriginalTooLarge, load_pdf_original
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
-from tldw_Server_API.app.services.media_pdf_original import MAX_PDF_FILE_SIZE as MAX_OUTLINE_FILE_SIZE
-from tldw_Server_API.app.services.media_pdf_original import (
-    OriginalLookupError,
-    OriginalTooLarge,
-    load_pdf_original,
-)
-from tldw_Server_API.app.services.media_pdf_original import pymupdf_available as _check_pymupdf_available
 
 router = APIRouter(tags=["Document Workspace"])
-
-
-def _extract_pdf_outline(pdf_data: bytes | BinaryIO) -> tuple[list[OutlineEntry], int]:
-    """
-    Extract table of contents from PDF using PyMuPDF.
-
-    Args:
-        pdf_data: Raw PDF file content as bytes, or a file-like object (BinaryIO).
-                  If a BinaryIO is passed, its contents will be read into memory.
-
-    Returns:
-        Tuple of (list of outline entries, total page count)
-
-    Raises:
-        RuntimeError: If PyMuPDF is not installed
-    """
-    try:
-        import pymupdf
-    except ImportError as exc:
-        raise RuntimeError("PyMuPDF is not installed") from exc
-
-    # Handle both bytes and file-like objects
-    pdf_bytes = pdf_data.read() if hasattr(pdf_data, "read") else pdf_data
-
-    entries: list[OutlineEntry] = []
-
-    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-    try:
-        total_pages = doc.page_count
-
-        # get_toc returns list of [level, title, page_number, ...]
-        # page_number is 1-indexed
-        toc = doc.get_toc()
-
-        for item in toc:
-            if len(item) >= 3:
-                level, title, page = item[0], item[1], item[2]
-                # Validate and clamp values
-                if isinstance(level, int) and isinstance(title, str) and isinstance(page, int):
-                    # Clamp level to 1-6 range
-                    level = max(1, min(6, level))
-                    # Ensure page is within valid range (some PDFs have invalid page refs)
-                    page = max(1, min(total_pages, page)) if total_pages > 0 else max(1, page)
-                    # Filter out entries with empty titles
-                    title_stripped = title.strip()
-                    if title_stripped:
-                        entries.append(OutlineEntry(level=level, title=title_stripped, page=page))
-
-        logger.debug(
-            "Extracted {} outline entries from PDF with {} pages",
-            len(entries),
-            total_pages,
-        )
-        return entries, total_pages
-    finally:
-        doc.close()
 
 
 @router.get(
@@ -192,7 +135,7 @@ async def get_document_outline(
 
     try:
         with pdf_file:
-            entries, total_pages = _extract_pdf_outline(pdf_file)
+            entries, total_pages = await asyncio.to_thread(_extract_pdf_outline, pdf_file)
 
         return DocumentOutlineResponse(
             media_id=media_id,

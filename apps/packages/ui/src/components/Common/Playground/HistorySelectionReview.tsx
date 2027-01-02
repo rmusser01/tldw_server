@@ -1,3 +1,5 @@
+import { describeChatRetryRefusal } from "@/utils/server-error-message"
+import type { SavedQuestionReview } from "@/services/history-turn-retry"
 import { captureSavedComposerInput } from "@/services/chat-composer-settlement"
 import { usePageAssist } from "@/context"
 import { useStoreMessageOption } from "@/store/option"
@@ -34,15 +36,6 @@ import { newestLeafPath } from "@/utils/newest-leaf-path"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import React from "react"
 import { useTranslation } from "react-i18next"
-
-// Never expose arbitrary provider/transport exception text in recovery details.
-const retryRefusalCodes = new Set([
-  "retry_context_changed", "retry_prompt_unavailable", "retry_context_review_required",
-  "history_retry_in_progress", "history_recovery_not_retryable", "history_selection_not_ready",
-  "request_config_scope_changed", "owner_conversation_mismatch", "history_selection_changed",
-  "history_recovery_changed", "invalid_history_retry", "history_retry_input_changed",
-  "history_recovery_retry_not_submitted", "history_recovery_retry_failed"
-])
 
 const forkCopy = {
   prepared: [
@@ -109,8 +102,8 @@ export function HistorySelectionReview({
   hideRecovery?: (
     entry: NonNullable<HistorySelectionController["recoveries"]>[number]
   ) => boolean
-  getSavedQuestionReview?: () => Promise<import("@/services/history-turn-retry").SavedQuestionReview>
-  onRetrySavedQuestion?: (review: import("@/services/history-turn-retry").SavedQuestionReview) => Promise<ChatSubmitResult>
+  getSavedQuestionReview?: () => Promise<SavedQuestionReview>
+  onRetrySavedQuestion?: (review: SavedQuestionReview) => Promise<ChatSubmitResult>
   getRetryContext?: () => Promise<HistoryRecoveryRetryContext>
   onRetryRecovery?: (
     entry: NonNullable<HistorySelectionController["recoveries"]>[number],
@@ -435,11 +428,6 @@ export function HistorySelectionReview({
       setOpenRecoveryError(null)
     }
   })
-  const [savedQuestionReview, setSavedQuestionReview] = React.useState<import("@/services/history-turn-retry").SavedQuestionReview | null>(null)
-  const [savedQuestionBusy, setSavedQuestionBusy] = React.useState(false)
-  // Why the last saved-question review or Retry failed ("" when unknown), or null.
-  const [savedQuestionError, setSavedQuestionError] = React.useState<string | null>(null)
-  const savedQuestionIds = React.useId()
   // The open chat's kind decides whether the server can answer its saved question (8B).
   const savedQuestionKind = useStoreMessageOption((state) => selection.owner?.kind === "native"
     ? savedQuestionChatKindOf(state, selection.owner.conversation_id) : null)
@@ -449,12 +437,18 @@ export function HistorySelectionReview({
     selection.status === "ready" && selection.owner?.kind === "native" && Boolean(selection.settingsQualified) &&
     selection.capture?.status === "captured" && selection.capture.rows.at(-1)?.role === "user" &&
     savedQuestionReviewOffered(savedQuestionKind, selection.capture)
-  // An older server can't carry a plain Retry's instructions (decision 22): refuse before sending.
-  const savedQuestionInstructionsRefused =
-    Boolean(savedQuestionReview?.instructions?.length) && savedQuestionReview?.instructionsSupported !== true
-  const savedQuestionFailure = (code: string) =>
-    (savedQuestionKind === "plain" ? plainSavedQuestionRefusalMessage(code, t, surface) : null) ??
-    text("savedQuestionRefused", "Could not retry. Review the saved question again after checking the model, connection and conversation.")
+  const retryDetails = (error: unknown) => {
+    const code = error instanceof Error ? error.message : error
+    switch (code) {
+      case "history_retry_input_changed":
+      case "retry_context_changed":
+      case "retry_prompt_unavailable":
+      case "history_retry_in_progress":
+        return plainSavedQuestionRefusalMessage(code, t, surface)
+      default:
+        return describeChatRetryRefusal(error, t)
+    }
+  }
   const [expanded, setExpanded] = React.useState(false)
   const [included, setIncluded] = React.useState<string[]>([])
   const [cursor, setCursor] = React.useState<HistoryCursorV1>({ kind: "empty" })
@@ -464,6 +458,8 @@ export function HistorySelectionReview({
   const [failedRetry, setFailedRetry] = React.useState<string | null>(null)
   const [retryRefusal, setRetryRefusal] = React.useState<string | null>(null)
   const trigger = React.useRef<HTMLButtonElement>(null)
+  const historyRegion = React.useRef<HTMLElement>(null)
+  const checkAction = React.useRef<HTMLButtonElement>(null)
   // "Start fresh" moves focus to "Restore all", which is its undo (CC-04):
   // it returns to the choice Start fresh replaced, on the same branch.
   const restoreAction = React.useRef<HTMLButtonElement>(null)
@@ -589,15 +585,25 @@ export function HistorySelectionReview({
   }, [reviewOwner])
   React.useEffect(() => {
     setRetryReview(null)
-    setSavedQuestionReview(null)
-    setSavedQuestionError(null)
     setFailedRetry(null)
     setRetryRefusal(null)
   }, [reviewOwner, selection.view?.view_session_id, selection.view?.selection_revision])
-  React.useEffect(() => {
-    if (stale && expanded && !selection.freshnessConflict)
+  // The check button disappears and the confirm button becomes disabled during a save.
+  // Only hand focus back if the user stayed on this chat's history region.
+  React.useLayoutEffect(() => {
+    const region = historyRegion.current
+    if (!region || previousReviewOwner.current !== reviewOwner || !region.contains(document.activeElement)) return
+    if (stale && !selection.freshnessConflict && (expanded || document.activeElement === region)) {
       errorRegion.current?.focus()
-  }, [stale, expanded, selection.freshnessConflict])
+    } else if (document.activeElement === region && selection.status !== "loading") {
+      (checkAction.current ?? trigger.current)?.focus()
+    }
+  }, [stale, expanded, selection.freshnessConflict, selection.status, reviewOwner])
+
+  const confirmSelection = (button: HTMLButtonElement | null, ids: string[], boundary: HistoryCursorV1) => {
+    if (button && document.activeElement === button) historyRegion.current?.focus()
+    void selection.confirm(ids, boundary)
+  }
   // A new chat's first load is quiet; any other load shows only when slow (CM-14).
   const showLoading = useShowAfterDelay(
     selection.status === "loading" && !selection.quietLoad,
@@ -742,7 +748,7 @@ export function HistorySelectionReview({
             : entry.turn.roleplay_resume.append ? text("roleplayReplyUnconfirmedTitle", "Reply save unconfirmed")
             : text("roleplayInputUnconfirmedTitle", "Message save unconfirmed")}</p>
           <p>{entry.turn.roleplay_resume.completion?.saved
-            ? text("savedRoleplayReplyMessage", "This reply is saved in the original conversation. Open it when you are ready.")
+            ? text("savedRoleplayReplyMessage", "This reply is saved in the original chat. Open it when you are ready.")
             : entry.turn.state === "refused" ? text("roleplayMessageRefused", "The server refused this request before adding your message. Your input is retained here.")
             : entry.turn.roleplay_resume.completion && entry.turn.state !== "unknown" ? text("roleplayReplyUnsaved", "Your message is saved. The reply was generated but could not be saved. Copy it or explicitly retry the original request; earlier replies will remain available.")
             : entry.turn.roleplay_resume.append
@@ -828,7 +834,7 @@ export function HistorySelectionReview({
           <p>
             {text(
               "sendRefusedMessage",
-              "Your original input is kept here; copy it and review the conversation before trying again. It will not be sent again automatically."
+              "Your original input is kept here. Copy it and review the chat before trying again. It will not be sent again automatically."
             )}
           </p>
         </>
@@ -874,7 +880,7 @@ export function HistorySelectionReview({
               : text(
                   entry.turn.persistence === 'server' ? 'nativeRecoveryMessage' : 'recoveryMessage',
                   entry.turn.persistence === 'server'
-                    ? 'The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review conversation history before trying again. Nothing is sent again automatically.'
+                    ? 'The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review chat history before trying again. Nothing is sent again automatically.'
                     : 'Your message is kept. Nothing is sent again unless you choose to retry.'
                 )}
           </p>
@@ -997,10 +1003,11 @@ export function HistorySelectionReview({
                   const result = await onRetryRecovery(entry, { contextReviewed: true, context: retryReview.context })
                   if (result.status !== "submitted") {
                     setFailedRetry(entry.turn.operation_id)
-                    setRetryRefusal(result.status === "failed" && retryRefusalCodes.has(result.errorMessage || "") ? result.errorMessage! : null)
+                    setRetryRefusal(result.status === "failed" ? retryDetails(result.errorMessage) : null)
                   }
                   setRetryReview(null)
-                } catch {
+                } catch (error) {
+                  setRetryRefusal(retryDetails(error))
                   setFailedRetry(entry.turn.operation_id)
                 } finally {
                   setRetrying(null)
@@ -1091,53 +1098,23 @@ export function HistorySelectionReview({
   if (selection.status === "idle") return null
   return (
     <section
-      className="w-full min-w-0 px-3 py-2"
-      aria-label={text("region", "Conversation history selection")}>
+      ref={historyRegion}
+      tabIndex={-1}
+      className="w-full min-w-0 px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
+      aria-label={text("region", "Chat history selection")}>
       {savedSetup && savedChatId === selection.view?.conversation_id && (
         <p className="mb-2 text-sm text-text-muted">{text("savedRoleplaySetup", "Saved roleplay setup")}: {savedSetup.name}
           {savedSetup.provider && savedSetup.model ? ` · ${savedSetup.provider} / ${savedSetup.model}` : ""}.
-          {" "}{text("savedRoleplaySetupHelp", "This conversation keeps its saved character and settings.")}</p>
+          {" "}{text("savedRoleplaySetupHelp", "This chat keeps its saved character and settings.")}</p>
       )}
       {savedQuestionOffered && getSavedQuestionReview && onRetrySavedQuestion && (
-        <div className="mb-3 rounded border p-3">
-          <Button disabled={savedQuestionBusy} onClick={async () => {
-            setSavedQuestionBusy(true)
-            setSavedQuestionError(null)
-            try { setSavedQuestionReview(await getSavedQuestionReview()) }
-            catch (error) { setSavedQuestionError(error instanceof Error ? error.message : "") }
-            finally { setSavedQuestionBusy(false) }
-          }}>{text("reviewSavedQuestion", "Review saved question")}</Button>
-          {savedQuestionReview && <div role="group" aria-label={text("savedQuestionReview", "Saved question review")}>
-            <p>{savedQuestionReview.instructions
-              ? text("savedQuestionPlainExplanation", "Answer this saved question using the selected model and the System/Prompt instructions shown below. This does not send another copy of your question. Earlier uncertain attempts remain available for inspection.")
-              : text("savedQuestionExplanation", "Answer this saved question using the selected model and saved character context. This does not send another copy of your question. Earlier uncertain attempts remain available for inspection.")}</p>
-            <pre className="whitespace-pre-wrap break-words">{savedQuestionReview.text}</pre>
-            <p>{savedQuestionReview.model}</p>
-            {/* A plain chat's Retry carries its current instructions (decision 22). */}
-            {savedQuestionReview.instructions && <>
-              <h3 id={`${savedQuestionIds}-instructions`} className="text-sm font-medium">{text("retryCurrentPrompt", "Current System/Prompt instructions")}</h3>
-              {savedQuestionReview.instructions.length
-                ? <ul aria-labelledby={`${savedQuestionIds}-instructions`}>{savedQuestionReview.instructions.map((prompt, index) =>
-                    <li key={index}><pre className="whitespace-pre-wrap break-words">{prompt}</pre></li>)}</ul>
-                : <p>{text("retryNoPrompt", "No System/Prompt instruction is currently applied.")}</p>}
-            </>}
-            {/* A standing reason (it describes the disabled Retry), so the error below keeps the only alert. */}
-            {savedQuestionInstructionsRefused && <p id={`${savedQuestionIds}-refused`}>{savedQuestionFailure(INSTRUCTIONS_UNSUPPORTED)}</p>}
-            <Button disabled={savedQuestionBusy || savedQuestionInstructionsRefused}
-              aria-describedby={savedQuestionInstructionsRefused ? `${savedQuestionIds}-refused` : undefined} onClick={async () => {
-              if (!savedQuestionReview.isCurrent()) { setSavedQuestionError("history_selection_changed"); return }
-              setSavedQuestionBusy(true)
-              setSavedQuestionError(null)
-              try {
-                const result = await onRetrySavedQuestion(savedQuestionReview)
-                if (result.status !== "submitted") setSavedQuestionError(result.status === "failed" ? result.errorMessage : "")
-                else setSavedQuestionReview(null)
-              } catch (error) { setSavedQuestionError(error instanceof Error ? error.message : "") }
-              finally { setSavedQuestionBusy(false) }
-            }}>{text("retrySavedQuestion", "Retry saved question")}</Button>
-          </div>}
-          {savedQuestionError !== null && <p role="alert">{savedQuestionFailure(savedQuestionError)}</p>}
-        </div>
+        <SavedQuestionPanel
+          key={JSON.stringify([reviewOwner, selection.view?.view_session_id, selection.view?.selection_revision])}
+          plain={savedQuestionKind === "plain"}
+          surface={surface}
+          getSavedQuestionReview={getSavedQuestionReview}
+          onRetrySavedQuestion={onRetrySavedQuestion}
+        />
       )}
       {selection.forkOperationsError && (
         <p role="alert">
@@ -1207,25 +1184,31 @@ export function HistorySelectionReview({
           aria-live="polite"
         />
       )}
-      {pending && (
+      {selection.status === "pending" && (
         <StatePanel
           state="loading"
-          title={text("pending", "History confirmation pending")}
+          role="status"
+          title={text("pending", "Saving your message selection")}
           message={text(
             "pendingMessage",
-            "The original choices are retained. Check the same confirmation before creating another interpretation."
+            "Wait for the save to finish before changing which messages the AI can see."
           )}
-          primaryAction={
-            selection.status === "pending_unknown"
-              ? {
-                  label: text(
-                    "checkConfirmation",
-                    "Check original confirmation"
-                  ),
-                  onClick: () => void selection.confirm([], { kind: "empty" })
-                }
-              : undefined
-          }
+        />
+      )}
+      {selection.status === "pending_unknown" && (
+        <RecoveryCallout
+          state="blocked"
+          role="alert"
+          title={text("unconfirmed", "Check your message selection")}
+          message={text(
+            "unconfirmedMessage",
+            "We couldn't confirm whether your selection was saved. Check your original choices before selecting other messages."
+          )}
+          primaryAction={{
+            label: text("checkConfirmation", "Check selection"),
+            ref: checkAction,
+            onClick: () => confirmSelection(checkAction.current, [], { kind: "empty" })
+          }}
         />
       )}
       {selection.branchPending && (
@@ -1233,7 +1216,7 @@ export function HistorySelectionReview({
           <p>
             {text(
               "branchPending",
-              "Your next message will branch from this point. The existing conversation is kept."
+              "Your next message will branch from this point. The existing chat is kept."
             )}
           </p>
           <Button
@@ -1260,7 +1243,7 @@ export function HistorySelectionReview({
               selection.freshnessConflict
                 ? text(
                     "freshnessConflictMessage",
-                    "This conversation changed. Your draft and the messages shown here are kept. Load the latest messages to continue, or branch from this point."
+                    "This chat changed. Your draft and the messages shown here are kept. Load the latest messages to continue, or branch from this point."
                   )
                 : text(
                     "sendConflictMessage",
@@ -1286,11 +1269,11 @@ export function HistorySelectionReview({
           <div ref={errorRegion} tabIndex={-1}>
             <RecoveryCallout
               state="blocked"
-              title={text("changed", "Conversation history changed")}
+              title={text("changed", "Chat history changed")}
               role="alert"
               message={text(
                 "changedMessage",
-                "Your choices are retained. Refresh the source, then review missing messages or choose a new boundary."
+                "Your choices are still here. Refresh history to review missing messages and choose where to continue."
               )}
               diagnostics={
                 selection.error
@@ -1309,9 +1292,9 @@ export function HistorySelectionReview({
         <RecoveryCallout
           state="unavailable"
           title={text("unavailable", "Selected history unavailable")}
-          message={selection.error === "unbound_local_history" ? text("localBindingMessage", "This imported local conversation has no trusted owner. Use it on this browser to connect it to this browser profile, then review its history before continuing.") : text(
+          message={selection.error === "unbound_local_history" ? text("localBindingMessage", "This imported local chat has no trusted owner. Use it on this browser to connect it to this browser profile, then review its history before continuing.") : text(
             "unavailableMessage",
-            "You can still read this conversation. A supported, verified history owner is required to continue from a selection."
+            "You can still read this chat. To continue from a selection, the app needs to verify who owns the chat."
           )}
           diagnostics={
             selection.error
@@ -1321,7 +1304,7 @@ export function HistorySelectionReview({
           primaryAction={
             (selection.error === "unbound_server_mirror" || selection.error === "unbound_local_history") && selection.canBindUnavailable && onBind
               ? {
-                  label: selection.error === "unbound_local_history" ? text("bindLocal", "Use this local conversation") : text("bind", "Connect this conversation"),
+                  label: selection.error === "unbound_local_history" ? text("bindLocal", "Use this local chat") : text("bind", "Connect this chat"),
                   onClick: onBind
                 }
               : undefined
@@ -1398,7 +1381,7 @@ export function HistorySelectionReview({
                 ).map((node) => (
                   <li key={node.id} className="truncate">
                     {`${roleLabel(node.role)} · ${
-                      plainHistoryPreview(node.preview) ||
+                      plainHistoryPreview(node.preview, node.role) ||
                       (node.assets?.length
                         ? text("imageOnly", "Image or attachment only")
                         : text("emptyMessage", "Empty message"))
@@ -1441,7 +1424,7 @@ export function HistorySelectionReview({
             variant="text"
             onClick={beginReview}
             disabled={pending}>
-            {text("review", "Review conversation history")}
+            {text("review", "Review chat history")}
           </Button>
         )}
         {onExpand && (
@@ -1453,7 +1436,7 @@ export function HistorySelectionReview({
       {expanded && (
         <div className="mt-2 border-t border-border pt-3">
           <h3 className="text-base font-semibold">
-            {text("review", "Review conversation history")}
+            {text("review", "Review chat history")}
           </h3>
           <p className="text-sm text-text-muted">
             {fill(text("includedCount", "{{included}} of {{total}} messages included"), {
@@ -1503,7 +1486,7 @@ export function HistorySelectionReview({
                 const node = nodes[item.index]
                 const position = included.indexOf(node.id)
                 const preview =
-                  plainHistoryPreview(node.preview) ||
+                  plainHistoryPreview(node.preview, node.role) ||
                   (node.assets?.length
                     ? text("imageOnly", "Image or attachment only")
                     : text("emptyMessage", "Empty message"))
@@ -1626,14 +1609,15 @@ export function HistorySelectionReview({
           <div className="flex flex-wrap gap-2">
             <Button
               disabled={pending || selection.status === "loading"}
-              onClick={() => void selection.confirm(included, cursor)}>
+              onClick={(event) => confirmSelection(event.currentTarget, included, cursor)}>
               {text("confirm", "Confirm selected history")}
             </Button>
             <Button
               variant="ghost"
               onClick={() => {
                 setExpanded(false)
-                trigger.current?.focus()
+                const target = checkAction.current ?? (pending ? historyRegion.current : trigger.current)
+                target?.focus()
               }}>
               {text("cancel", "Cancel review")}
             </Button>
@@ -1641,5 +1625,72 @@ export function HistorySelectionReview({
         </div>
       )}
     </section>
+  )
+}
+
+// A new view gets independent state even if an earlier review or retry is still running.
+function SavedQuestionPanel({
+  plain, surface, getSavedQuestionReview, onRetrySavedQuestion
+}: {
+  plain: boolean
+  surface: SavedQuestionSurface
+  getSavedQuestionReview: () => Promise<SavedQuestionReview>
+  onRetrySavedQuestion: (review: SavedQuestionReview) => Promise<ChatSubmitResult>
+}) {
+  const { t } = useTranslation("playground")
+  const text = (key: string, fallback: string) => t(`historySelection.${key}`, fallback)
+  const [savedQuestionReview, setSavedQuestionReview] = React.useState<SavedQuestionReview | null>(null)
+  const [savedQuestionBusy, setSavedQuestionBusy] = React.useState(false)
+  const [savedQuestionError, setSavedQuestionError] = React.useState<string | null>(null)
+  const savedQuestionIds = React.useId()
+  // An older server can't carry a plain Retry's instructions (decision 22): refuse before sending.
+  const savedQuestionInstructionsRefused =
+    Boolean(savedQuestionReview?.instructions?.length) && savedQuestionReview?.instructionsSupported !== true
+  const savedQuestionFailure = (error: unknown) => {
+    const code = error instanceof Error ? error.message : error
+    return describeChatRetryRefusal(error, t) ??
+      (plain && typeof code === "string" ? plainSavedQuestionRefusalMessage(code, t, surface) : null) ??
+      text("savedQuestionRefused", "Could not retry. Review the saved question again after checking the model, connection and chat.")
+  }
+  return (
+    <div className="mb-3 rounded border p-3">
+      <Button disabled={savedQuestionBusy} onClick={async () => {
+        setSavedQuestionBusy(true)
+        setSavedQuestionError(null)
+        try { setSavedQuestionReview(await getSavedQuestionReview()) }
+        catch (error) { setSavedQuestionError(savedQuestionFailure(error)) }
+        finally { setSavedQuestionBusy(false) }
+      }}>{text("reviewSavedQuestion", "Review saved question")}</Button>
+      {savedQuestionReview && <div role="group" aria-label={text("savedQuestionReview", "Saved question review")}>
+        <p>{savedQuestionReview.instructions
+          ? text("savedQuestionPlainExplanation", "Answer this saved question using the selected model and the System/Prompt instructions shown below. This does not send another copy of your question. Earlier uncertain attempts remain available for inspection.")
+          : text("savedQuestionExplanation", "Answer this saved question using the selected model and saved character context. This does not send another copy of your question. Earlier uncertain attempts remain available for inspection.")}</p>
+        <pre className="whitespace-pre-wrap break-words">{savedQuestionReview.text}</pre>
+        <p>{savedQuestionReview.model}</p>
+        {/* A plain chat's Retry carries its current instructions (decision 22). */}
+        {savedQuestionReview.instructions && <>
+          <h3 id={`${savedQuestionIds}-instructions`} className="text-sm font-medium">{text("retryCurrentPrompt", "Current System/Prompt instructions")}</h3>
+          {savedQuestionReview.instructions.length
+            ? <ul aria-labelledby={`${savedQuestionIds}-instructions`}>{savedQuestionReview.instructions.map((prompt, index) =>
+                <li key={index}><pre className="whitespace-pre-wrap break-words">{prompt}</pre></li>)}</ul>
+            : <p>{text("retryNoPrompt", "No System/Prompt instruction is currently applied.")}</p>}
+        </>}
+        {/* A standing reason (it describes the disabled Retry), so the error below keeps the only alert. */}
+        {savedQuestionInstructionsRefused && <p id={`${savedQuestionIds}-refused`}>{savedQuestionFailure(INSTRUCTIONS_UNSUPPORTED)}</p>}
+        <Button disabled={savedQuestionBusy || savedQuestionInstructionsRefused}
+          aria-describedby={savedQuestionInstructionsRefused ? `${savedQuestionIds}-refused` : undefined} onClick={async () => {
+          if (!savedQuestionReview.isCurrent()) { setSavedQuestionError(savedQuestionFailure("history_selection_changed")); return }
+          setSavedQuestionBusy(true)
+          setSavedQuestionError(null)
+          try {
+            const result = await onRetrySavedQuestion(savedQuestionReview)
+            if (result.status !== "submitted") setSavedQuestionError(savedQuestionFailure(result.status === "failed" ? result.errorMessage : ""))
+            else setSavedQuestionReview(null)
+          } catch (error) { setSavedQuestionError(savedQuestionFailure(error)) }
+          finally { setSavedQuestionBusy(false) }
+        }}>{text("retrySavedQuestion", "Retry saved question")}</Button>
+      </div>}
+      {savedQuestionError !== null && <p role="alert">{savedQuestionError}</p>}
+    </div>
   )
 }

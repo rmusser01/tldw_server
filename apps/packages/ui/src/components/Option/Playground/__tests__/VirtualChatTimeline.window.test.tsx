@@ -21,13 +21,25 @@ const scrollDescriptor = Object.getOwnPropertyDescriptor(
   "scrollTo"
 )
 
+const resize = new WeakMap<Element, () => void>()
+
 beforeAll(() => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
+      private targets = new Set<Element>()
+      constructor(private callback: () => void) {}
+      observe(target: Element) {
+        this.targets.add(target)
+        resize.set(target, this.callback)
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target)
+        resize.delete(target)
+      }
+      disconnect() {
+        this.targets.forEach(target => this.unobserve(target))
+      }
     }
   )
   Object.defineProperty(HTMLElement.prototype, "scrollTo", {
@@ -84,13 +96,13 @@ type Harness = {
   unmount: () => void
   parent: HTMLElement
   renderedIndexes: Set<number>
-  refreshMessages: () => void
+  refreshMessages: (busy?: boolean) => void
 }
 
 const renderTimeline = (count = MESSAGE_COUNT): Harness => {
   applyLayoutStubs()
   const renderedIndexes = new Set<number>()
-  function Case() {
+  function Case({ busy = false }: { busy?: boolean }) {
     const parent = React.useRef<HTMLDivElement>(null)
     const blocks = React.useMemo(
       () => Array.from({ length: count }, (_unused, index) => `row-${index}`),
@@ -107,7 +119,7 @@ const renderTimeline = (count = MESSAGE_COUNT): Harness => {
             scrollParentRef={parent}
             log={{
               label: "Chat messages",
-              busy: false,
+              busy,
               formatTurnLabel: (position: number) => `Chat turn ${position} of ${count}`
             }}
             renderBlock={(block, index) => {
@@ -133,21 +145,29 @@ const renderTimeline = (count = MESSAGE_COUNT): Harness => {
     )
   }
   const page = render(<Case />)
-  // The scroll parent's ref belongs to an ancestor fiber: it attaches after
-  // the timeline's first layout effects, so the virtualizer observes the
-  // element only from the next render on (in the app, the parent re-renders
-  // on every store update; mirror that with one rerender).
-  page.rerender(<Case />)
   return {
     unmount: page.unmount,
     parent: page.getByTestId("timeline-parent"),
     renderedIndexes,
-    refreshMessages: () => page.rerender(<Case />)
+    refreshMessages: busy => page.rerender(<Case busy={busy} />)
   }
 }
 
 describe("VirtualChatTimeline windowed rendering (Stage 3, WP-03)", () => {
-  it("mounts a bounded window for a 1,000-block transcript", async () => {
+  it("keeps the streaming turn through settlement while the reader stays at the start", () => {
+    const { parent, refreshMessages, renderedIndexes } = renderTimeline()
+    const first = screen.getByText("row-0")
+    first.focus()
+    refreshMessages(true)
+    const answer = screen.getByText("row-999")
+    refreshMessages(false)
+    expect(screen.getByText("row-999")).toBe(answer)
+    expect(first).toHaveFocus()
+    expect(parent.scrollTop).toBe(0)
+    expect(renderedIndexes.size).toBeLessThan(60)
+  })
+
+  it("mounts a bounded window for a 1,000-block transcript without a parent update", async () => {
     const { parent, renderedIndexes } = renderTimeline()
 
     await vi.waitFor(() => {
@@ -193,6 +213,38 @@ describe("VirtualChatTimeline windowed rendering (Stage 3, WP-03)", () => {
 })
 
 describe("Chat turn keyboard navigation", () => {
+  it("focuses the named reply when a macro card follows it", () => {
+    render(
+      <VirtualChatTimeline
+        blocks={["Reply"]}
+        getKey={() => "reply"}
+        messageBlocks={new Map([[0, 0]])}
+        log={{
+          label: "Chat messages",
+          busy: false,
+          formatTurnLabel: () => "Chat item 1 of 1"
+        }}
+        renderBlock={() => (
+          <>
+            <article tabIndex={0} aria-label="Assistant message 1 of 1, model Atlas">Reply</article>
+            <div><button>View macro run</button></div>
+          </>
+        )}
+      />
+    )
+    const log = screen.getByRole("log")
+    log.focus()
+    fireEvent.keyDown(log, { altKey: true, key: "ArrowUp" })
+    expect(within(log).getByRole("article", { name: /model Atlas/ })).toHaveFocus()
+  })
+
+  it("leaves Alt+Arrow available when there are no turns", () => {
+    renderTimeline(0)
+    const log = screen.getByRole("log")
+    expect(log).not.toHaveAttribute("aria-keyshortcuts")
+    expect(fireEvent.keyDown(log, { altKey: true, key: "ArrowDown" })).toBe(true)
+  })
+
   it("keeps a rendered reply navigable when search maps it to a later Compare group", () => {
     const blocks = ["Earlier Compare reply", "Compare group"]
     render(
@@ -222,6 +274,7 @@ describe("Chat turn keyboard navigation", () => {
     const log = screen.getByRole("log", { name: "Chat messages" })
     log.focus()
     expect(log).toHaveFocus()
+    expect(log).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown")
 
     const [first, second, last] = within(log).getAllByRole("group")
     const firstMessage = within(first).getByRole("article")
@@ -242,6 +295,45 @@ describe("Chat turn keyboard navigation", () => {
     expect(second).toHaveFocus()
   })
 
+  it("visits visible Compare messages in both directions without entering the card controls or a nested log", () => {
+    render(
+      <VirtualChatTimeline
+        blocks={["before", "compare", "after"]}
+        getKey={String}
+        messageBlocks={new Map()}
+        log={{ label: "Transcript", busy: false, formatTurnLabel: String }}
+        renderBlock={block => block === "compare" ? (
+          <div>
+            <div role="article" data-transcript-message="" tabIndex={-1}>Question</div>
+            <div role="article" aria-label="Model card">
+              <button>Choose this answer</button>
+              <article data-transcript-message="" tabIndex={0}>Atlas</article>
+            </div>
+            <div role="log">
+              <article data-transcript-message="" tabIndex={-1}>Embedded</article>
+            </div>
+            <div><article data-transcript-message="" tabIndex={0}>Iris</article></div>
+          </div>
+        ) : <article tabIndex={-1}>{block}</article>}
+      />
+    )
+    const log = screen.getByRole("log", { name: "Transcript" })
+    const order = ["before", "Question", "Atlas", "Iris", "after"]
+    for (const key of ["ArrowDown", "ArrowUp"]) {
+      log.focus()
+      for (const text of key === "ArrowDown" ? order : [...order].reverse()) {
+        fireEvent.keyDown(document.activeElement!, { altKey: true, key })
+        expect(screen.getByText(text)).toHaveFocus()
+      }
+    }
+    for (const text of ["Choose this answer", "Embedded"]) {
+      const control = screen.getByText(text)
+      control.focus()
+      expect(fireEvent.keyDown(control, { altKey: true, key: "ArrowDown" })).toBe(true)
+      expect(control).toHaveFocus()
+    }
+  })
+
   it("leaves inline controls and other keyboard chords alone", () => {
     renderTimeline(3)
     const editor = screen.getByRole("textbox", { name: "Edit message" })
@@ -256,6 +348,7 @@ describe("Chat turn keyboard navigation", () => {
 
     const turn = screen.getByRole("group", { name: "Chat turn 1 of 3" })
     turn.focus()
+    expect(fireEvent.keyDown(turn, { altKey: true, keyCode: 229, key: "ArrowDown" })).toBe(true)
     expect(fireEvent.keyDown(turn, { altKey: true, shiftKey: true, key: "ArrowDown" })).toBe(true)
     expect(turn).toHaveFocus()
   })
@@ -272,6 +365,47 @@ describe("Chat turn keyboard navigation", () => {
     const lastTurn = await within(log).findByRole("group", last)
     await waitFor(() => expect(within(lastTurn).getByRole("article")).toHaveFocus())
     expect(renderedIndexes.size).toBeLessThan(60)
+  })
+
+  it.each(["article", "action"])("keeps the focused %s mounted while scrolling, then releases it", async (target) => {
+    const { parent, refreshMessages } = renderTimeline()
+    const log = screen.getByRole("log")
+    const focused = target === "article"
+      ? within(log).getByText("row-0")
+      : within(log).getByRole("button", { name: "Reply to this model" })
+    focused.focus()
+    parent.scrollTop = 10_000_000
+    fireEvent.scroll(parent)
+
+    await within(log).findByText("row-999")
+    expect(focused).toHaveFocus()
+    expect(within(log).getAllByRole("group").length).toBeLessThan(60)
+    screen.getByRole("button", { name: "Outside transcript" }).focus()
+    refreshMessages()
+    await waitFor(() => expect(focused).not.toBeInTheDocument())
+  })
+
+  it.each(["reading", "left", "scrolled"])("checks late row measurements only for the current reader (%s)", async state => {
+    const { parent } = renderTimeline()
+    const log = screen.getByRole("log")
+    log.focus()
+    fireEvent.keyDown(log, { altKey: true, key: "ArrowUp" })
+    fireEvent.scroll(parent)
+    const article = await within(log).findByText("row-999")
+    await waitFor(() => expect(article).toHaveFocus())
+    const align = vi.fn()
+    article.scrollIntoView = align
+    resize.get(log)?.()
+    expect(align).not.toHaveBeenCalled()
+    if (state === "left") screen.getByRole("button", { name: "Outside transcript" }).focus()
+    if (state === "scrolled") parent.scrollTop -= 500
+    // Preceding rows can grow after focus, shifting the destination below the viewport.
+    article.getBoundingClientRect = () => new DOMRect(0, 500, 800, 160)
+    resize.get(log)?.()
+    if (state === "reading") expect(align).toHaveBeenCalledWith({ block: "nearest" })
+    else expect(align).not.toHaveBeenCalled()
+    resize.get(log)?.()
+    expect(align).toHaveBeenCalledTimes(state === "reading" ? 1 : 0)
   })
 
   it("keeps outside focus if the reader leaves before the destination mounts", async () => {

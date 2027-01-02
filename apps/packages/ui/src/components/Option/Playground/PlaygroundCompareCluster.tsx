@@ -2,12 +2,17 @@ import type { ChatMessageView } from "@/services/settings/ui-settings"
 import type { ForkResultV1 } from "@/types/history-selection"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import React from "react"
+import { useChatTurnSizes } from "@/hooks/useChatTurnSizes"
 import { useTranslation } from "react-i18next"
 import { Clock, DollarSign, Hash } from "lucide-react"
 import { PlaygroundMessage } from "@/components/Common/Playground/Message"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
-import { decodeChatErrorPayload } from "@/utils/chat-error-message"
+import { describeChatBranchFailure } from "@/utils/server-error-message"
+import { removeReasoning } from "@/libs/reasoning"
+import { formatChatMessageAuthorName } from "@/utils/chat-model-label"
+import { toChatTurnPreview } from "@/utils/plain-text-preview"
+import { isChatErrorRecord } from "@/utils/chat-error-payload"
 import { humanizeMilliseconds } from "@/utils/humanize-milliseconds"
 import { resolveMessageCostUsd } from "@/components/Common/Playground/message-usage"
 import { formatCost } from "@/utils/model-pricing"
@@ -19,6 +24,11 @@ import {
 } from "./compare-normalized-preview"
 import { computeResponseDiffPreview } from "./compare-response-diff"
 import type { DynamicUISurface } from "@/types/dynamic-ui"
+
+const Markdown = React.lazy(() => import("@/components/Common/Markdown"))
+
+const compareControlClass =
+  "min-h-7 max-w-full rounded-lg text-control [overflow-wrap:anywhere] [@media(pointer:coarse)]:min-h-11"
 
 type CompareBlock = {
   kind: "compare"
@@ -148,13 +158,14 @@ const PerModelMiniComposer: React.FC<{
   }
 
   return (
-    <div className="mt-2 space-y-1 text-[11px]">
-      <form onSubmit={handleSubmit} className="flex items-center gap-2">
+    <div className="mt-2 space-y-1 text-caption">
+      <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-2">
         <input
-          className="flex-1 rounded border border-border bg-surface px-2 py-1 text-[11px] text-text placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+          className="min-h-8 min-w-0 flex-1 basis-36 rounded-lg [@media(pointer:coarse)]:min-h-11 border border-border bg-surface px-2 py-1 text-control text-text placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
           type="text"
           value={value}
           onChange={(e) => setValue(e.target.value)}
+          aria-label={placeholder}
           placeholder={placeholder}
           disabled={disabled}
         />
@@ -162,12 +173,12 @@ const PerModelMiniComposer: React.FC<{
           type="submit"
           disabled={disabled || value.trim().length === 0}
           title={t("common:send", "Send") as string}
-          className="rounded bg-primary px-2 py-1 text-[11px] font-medium text-surface disabled:cursor-not-allowed disabled:opacity-60 hover:bg-primaryStrong">
+          className={`${compareControlClass} bg-primary px-2 py-1 font-medium text-primary-foreground disabled:cursor-not-allowed disabled:opacity-60 hover:bg-primaryStrong`}>
           {t("common:send", "Send")}
         </button>
       </form>
       {helperText ? (
-        <div className="text-[10px] text-text-subtle">{helperText}</div>
+        <div className="text-caption text-text-subtle">{helperText}</div>
       ) : null}
     </div>
   )
@@ -244,6 +255,7 @@ export const PlaygroundCompareCluster = ({
   createCompareBranch
 }: PlaygroundCompareClusterProps) => {
   const { t } = useTranslation(["playground", "common"])
+  const sizes = useChatTurnSizes()
   const tr = React.useCallback(
     (key: string, fallback: string, options?: Record<string, unknown>) =>
       t(key, fallback, options as any) as string,
@@ -268,15 +280,20 @@ export const PlaygroundCompareCluster = ({
       modelKey
     }
   })
-  const clusterSelection = compareSelectionByCluster[block.clusterId] || []
-  const clusterActiveModels =
-    compareActiveModelsByCluster[block.clusterId] || clusterSelection
+  // A saved model choice can outlive its answer or survive a failed retry.
+  // Derive the available choices so recovery can restore the original selection.
+  const availableModels = new Set<string>()
   const modelLabels = new Map<string, string>()
   replyItems.forEach(({ message, modelKey }) => {
+    if (!isChatErrorRecord(message.message ?? "")) availableModels.add(modelKey)
     if (!modelLabels.has(modelKey)) {
       modelLabels.set(modelKey, message?.modelName || message.name || modelKey)
     }
   })
+  const clusterSelection = (compareSelectionByCluster[block.clusterId] || [])
+    .filter(key => availableModels.has(key))
+  const clusterActiveModels = (compareActiveModelsByCluster[block.clusterId] || clusterSelection)
+    .filter(key => availableModels.has(key))
   const getModelLabel = (modelKey: string) =>
     modelMetaById.get(modelKey)?.label || modelLabels.get(modelKey) || modelKey
   const getModelProvider = (modelKey: string) =>
@@ -291,6 +308,15 @@ export const PlaygroundCompareCluster = ({
     hiddenModels.length > 0
       ? replyItems.filter((item) => !hiddenModels.includes(item.modelKey))
       : replyItems
+  const normalizedPreviewBudget = normalizedPreviewEnabled
+    ? computeNormalizedPreviewBudget(
+        filteredReplyItems.map((item) =>
+          typeof item.message?.message === "string"
+            ? item.message.message
+            : ""
+        )
+      )
+    : 0
   const chosenItem = selectedModelKey
     ? replyItems.find((item) => item.modelKey === selectedModelKey) || null
     : null
@@ -343,7 +369,7 @@ export const PlaygroundCompareCluster = ({
     notification.success({
       message: tr(
         "playground:composer.compareContinueContract",
-        "Next turns continue with {{model}} only. Re-enable Compare to send to multiple models again.",
+        "Only {{model}} will receive your next messages. Turn Compare back on to use multiple models.",
         { model: getModelLabel(modelKey) }
       )
     })
@@ -364,7 +390,7 @@ export const PlaygroundCompareCluster = ({
     notification.info({
       message: t(
         "playground:composer.compareResumeContract",
-        "Compare mode resumed. Next turn will fan out to selected models."
+        "Compare is back on. Your next message will go to the selected models."
       )
     })
   }
@@ -374,51 +400,48 @@ export const PlaygroundCompareCluster = ({
     if (!compareFeatureEnabled) {
       return
     }
-    const createdIds: string[] = []
-    const failedModels: string[] = []
+    let saved = 0
+    const failures: { state: string; code: unknown }[] = []
     for (const modelKey of clusterSelection) {
+      if (!current()) return
       try {
-        const forkResult = await createCompareBranch({
+        const result = await createCompareBranch({
           clusterId: block.clusterId,
           modelId: modelKey,
           open: false
         })
-        const newHistoryId = forkResult.state === "committed" || forkResult.state === "legacy_completed" ? forkResult.child_id : null
-        if (newHistoryId && historyId && current()) {
-          setCompareParentForHistory(newHistoryId, {
-            parentHistoryId: historyId,
-            clusterId: block.clusterId
-          })
-          setCompareSplitChat(block.clusterId, modelKey, newHistoryId)
-          createdIds.push(newHistoryId)
+        if (!current()) return
+        if (result.state === "committed" || result.state === "legacy_completed") {
+          saved++
+          if (historyId) {
+            setCompareParentForHistory(result.child_id, {
+              parentHistoryId: historyId,
+              clusterId: block.clusterId
+            })
+            setCompareSplitChat(block.clusterId, modelKey, result.child_id)
+          }
         } else {
-          failedModels.push(modelKey)
+          failures.push(result)
         }
       } catch (error) {
-        console.error(`Failed to create branch for ${modelKey}:`, error)
-        failedModels.push(modelKey)
+        failures.push({ state: "unknown", code: error })
       }
     }
-    if (createdIds.length > 0) {
-      void trackCompareMetric({
-        type: "split_bulk",
-        count: createdIds.length
-      })
-      notification.success({
-        message: t(
-          "playground:composer.compareBulkSplitSuccess",
-          "Created {{count}} chats",
-          { count: createdIds.length }
-        )
-      })
+    if (!current()) return
+    if (saved > 0) {
+      void trackCompareMetric({ type: "split_bulk", count: saved })
     }
-    if (failedModels.length > 0) {
+    if (failures.length > 0) {
+      const { description } = describeChatBranchFailure(failures, t)
       notification.warning({
-        message: t(
-          "playground:composer.compareBulkSplitPartialFail",
-          "Failed to create {{count}} chats",
-          { count: failedModels.length }
-        )
+        message: tr("playground:composer.compareBulkSplitConfirmed", "Confirmed {{saved}} of {{total}} new chats", {
+          saved, total: clusterSelection.length
+        }),
+        description
+      })
+    } else {
+      notification.success({
+        message: tr("playground:composer.compareBulkSplitSuccess", "Created {{count}} chats", { count: saved })
       })
     }
   }
@@ -529,7 +552,7 @@ export const PlaygroundCompareCluster = ({
       />
       <div className="ml-0 space-y-2 border-l border-dashed border-border pl-2 sm:ml-10 sm:pl-4">
         <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-caption text-text-muted">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center rounded-full bg-surface2 px-2 py-0.5 font-medium text-text">
               {t("playground:composer.compareClusterLabel", "Multi-model answers")}
             </span>
@@ -542,6 +565,7 @@ export const PlaygroundCompareCluster = ({
           {isChosenState && alternativeCount > 0 ? (
             <button
               type="button"
+              aria-expanded={!collapsed}
               onClick={() => setCollapsed(!collapsed)}
               title={
                 collapsed
@@ -554,7 +578,7 @@ export const PlaygroundCompareCluster = ({
                       "Collapse all alternatives"
                     ) as string)
               }
-              className="font-medium text-primary hover:underline">
+              className={`${compareControlClass} font-medium text-primary hover:underline`}>
               {collapsed
                 ? t(
                     "common:timeline.expandAllAlternatives",
@@ -581,9 +605,10 @@ export const PlaygroundCompareCluster = ({
                   <button
                     key={`filter-${block.clusterId}-${modelKey}`}
                     type="button"
+                    aria-pressed={!isHidden}
                     onClick={() => toggleModelFilter(modelKey)}
                     title={getModelLabel(modelKey)}
-                    className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 font-medium transition ${
+                    className={`inline-flex min-w-0 items-center gap-1 ${compareControlClass} border px-2 py-0.5 font-medium transition ${
                       isHidden
                         ? "border-border bg-surface text-text-subtle"
                         : "border-primary bg-surface2 text-primaryStrong"
@@ -606,7 +631,7 @@ export const PlaygroundCompareCluster = ({
                     "Show all"
                   ) as string
                 }
-                className="font-medium text-primary hover:underline">
+                className={`${compareControlClass} font-medium text-primary hover:underline`}>
                 {t("playground:composer.compareFilterClear", "Show all")}
               </button>
             ) : null}
@@ -618,6 +643,7 @@ export const PlaygroundCompareCluster = ({
             </span>
             <button
               type="button"
+              aria-pressed={normalizedPreviewEnabled}
               onClick={() => setNormalizedPreviewEnabled(!normalizedPreviewEnabled)}
               title={
                 normalizedPreviewEnabled
@@ -630,7 +656,7 @@ export const PlaygroundCompareCluster = ({
                       "Switch to normalized previews"
                     ) as string)
               }
-              className={`rounded-full border px-2 py-0.5 font-medium transition ${
+              className={`${compareControlClass} border px-2 py-0.5 font-medium transition ${
                 normalizedPreviewEnabled
                   ? "border-primary bg-primary/10 text-primaryStrong"
                   : "border-border bg-surface text-text-muted hover:bg-surface2 hover:text-text"
@@ -645,6 +671,7 @@ export const PlaygroundCompareCluster = ({
             <button
               type="button"
               data-testid={`compare-diff-toggle-${block.clusterId}`}
+              aria-pressed={diffPreviewEnabled}
               onClick={() => setDiffPreviewEnabled(!diffPreviewEnabled)}
               title={
                 diffPreviewEnabled
@@ -657,7 +684,7 @@ export const PlaygroundCompareCluster = ({
                       "Show response differences"
                     ) as string)
               }
-              className={`rounded-full border px-2 py-0.5 font-medium transition ${
+              className={`${compareControlClass} border px-2 py-0.5 font-medium transition ${
                 diffPreviewEnabled
                   ? "border-primary bg-primary/10 text-primaryStrong"
                   : "border-border bg-surface text-text-muted hover:bg-surface2 hover:text-text"
@@ -669,7 +696,7 @@ export const PlaygroundCompareCluster = ({
           </div>
         ) : null}
         {compareFeatureEnabled && clusterSelection.length > 1 ? (
-          <div className="mb-2 flex items-center justify-between text-caption text-text-muted">
+          <div className="mb-2 flex flex-wrap items-center justify-between text-caption text-text-muted">
             <span>
               {t("playground:composer.compareBulkSplitHint", "Selected models: {{count}}", {
                 count: clusterSelection.length
@@ -687,7 +714,7 @@ export const PlaygroundCompareCluster = ({
                   "Open each selected answer as its own chat"
                 ) as string
               }
-              className={`rounded border border-border bg-surface px-2 py-0.5 font-medium text-text hover:bg-surface2 ${
+              className={`${compareControlClass} border border-border bg-surface px-2 py-0.5 font-medium text-text hover:bg-surface2 ${
                 !compareFeatureEnabled ? "cursor-not-allowed opacity-50" : ""
               }`}>
               {t(
@@ -699,10 +726,9 @@ export const PlaygroundCompareCluster = ({
         ) : null}
         {visibleReplyItems.map(({ index, message, modelKey }) => {
           const isSelected = clusterSelection.includes(modelKey)
-          const errorPayload = decodeChatErrorPayload(message.message)
-          const hasError = Boolean(errorPayload)
+          const hasError = isChatErrorRecord(message.message ?? "")
           const isSelectable = compareFeatureEnabled && !hasError
-          const isChosenCard = isChosenState && selectedModelKey === modelKey
+          const isChosenCard = !hasError && isChosenState && selectedModelKey === modelKey
           const latencyLabel =
             typeof message?.reasoning_time_taken === "number" &&
             message.reasoning_time_taken > 0
@@ -721,15 +747,6 @@ export const PlaygroundCompareCluster = ({
           const costLabel = costUsd != null ? formatCost(costUsd) : null
           const splitMap = compareSplitChats[block.clusterId] || {}
           const spawnedHistoryId = splitMap[modelKey]
-          const normalizedPreviewBudget = normalizedPreviewEnabled
-            ? computeNormalizedPreviewBudget(
-                filteredReplyItems.map((item) =>
-                  typeof item.message?.message === "string"
-                    ? item.message.message
-                    : ""
-                )
-              )
-            : 0
           const normalizedPreviewText = normalizedPreviewEnabled
             ? buildNormalizedPreview(
                 typeof message?.message === "string" ? message.message : "",
@@ -739,7 +756,7 @@ export const PlaygroundCompareCluster = ({
           const isDiffBaselineCard =
             Boolean(diffBaselineModelKey) && modelKey === diffBaselineModelKey
           const diffPreview =
-            diffPreviewEnabled && diffBaselineItem
+            diffPreviewEnabled && diffBaselineItem && !hasError && !isChatErrorRecord(diffBaselineText)
               ? computeResponseDiffPreview({
                   baseline: diffBaselineText,
                   candidate:
@@ -768,7 +785,7 @@ export const PlaygroundCompareCluster = ({
                 ),
                 description: t(
                   "playground:composer.compareMaxModels",
-                  "You can compare up to {{limit}} models per turn.",
+                  "You can compare up to {{limit}} models per message.",
                   { count: compareMaxModels, limit: compareMaxModels }
                 )
               })
@@ -852,21 +869,21 @@ export const PlaygroundCompareCluster = ({
                     )
                 }
               )}
-              className={`rounded-md border border-border bg-surface p-2 shadow-sm ${
+              className={`min-w-0 rounded-lg [overflow-wrap:anywhere] border border-border bg-surface p-2 shadow-sm ${
                 isChosenCard ? "ring-1 ring-success" : ""
               }`}>
               <div
                 data-testid={`compare-model-identity-${block.clusterId}-${modelKey}`}
-                className="mb-2 flex items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-2 py-1 text-[11px]">
-                <div className="flex min-w-0 items-center gap-1.5">
+                className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-2 py-1 text-caption">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <ProviderIcons
                     provider={providerKey}
                     className="h-3.5 w-3.5 flex-shrink-0 text-text-subtle"
                   />
-                  <span className="truncate font-semibold text-text">
+                  <span className="text-control font-semibold text-text">
                     {getModelLabel(modelKey)}
                   </span>
-                  <span className="truncate text-[10px] text-text-subtle">
+                  <span className="text-caption text-text-subtle">
                     {providerLabel ||
                       tr(
                         "playground:composer.compareProviderCustom",
@@ -874,28 +891,28 @@ export const PlaygroundCompareCluster = ({
                       )}
                   </span>
                 </div>
-                <span className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-[9px] font-medium text-text-muted">
+                <span className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-caption font-medium text-text-muted">
                   {t("playground:composer.compareModelIdentityTag", "Model")}
                 </span>
               </div>
               {normalizedPreviewEnabled ? (
                 <div
                   data-testid={`compare-normalized-preview-${block.clusterId}-${modelKey}`}
-                  className="mb-2 rounded-md border border-primary/30 bg-primary/5 px-2 py-1.5 text-[11px] text-primaryStrong">
-                  <div className="mb-1 flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-semibold uppercase tracking-wide">
+                  className="mb-2 rounded-md border border-primary/30 bg-primary/5 px-2 py-1.5 text-caption text-primaryStrong">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-label font-semibold uppercase tracking-wide">
                       {t(
                         "playground:composer.comparePreviewLabel",
                         "Normalized preview"
                       )}
                     </span>
-                    <span className="text-[10px] text-primaryStrong/80">
+                    <span className="text-caption text-primaryStrong/80">
                       {tr("playground:composer.comparePreviewBudget", "~{{count}} chars", {
                         count: normalizedPreviewBudget
                       })}
                     </span>
                   </div>
-                  <p className="whitespace-pre-wrap">
+                  <p className={`whitespace-pre-wrap ${normalizedPreviewText ? sizes.assistant : "text-caption"}`}>
                     {normalizedPreviewText ||
                       tr(
                         "playground:composer.comparePreviewEmpty",
@@ -907,9 +924,9 @@ export const PlaygroundCompareCluster = ({
               {diffPreview ? (
                 <div
                   data-testid={`compare-diff-preview-${block.clusterId}-${modelKey}`}
-                  className="mb-2 rounded-md border border-accent/35 bg-accent/5 px-2 py-1.5 text-[11px] text-text">
-                  <div className="mb-1 flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-semibold uppercase tracking-wide text-text">
+                  className="mb-2 rounded-md border border-accent/35 bg-accent/5 px-2 py-1.5 text-caption text-text">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-label font-semibold uppercase tracking-wide text-text">
                       {isDiffBaselineCard
                         ? tr(
                             "playground:composer.compareDiffBaselineLabel",
@@ -923,14 +940,14 @@ export const PlaygroundCompareCluster = ({
                             }
                           )}
                     </span>
-                    <span className="text-[10px] text-text-subtle">
+                    <span className="text-caption text-text-subtle">
                       {tr("playground:composer.compareDiffOverlap", "{{percent}}% overlap", {
                         percent: Math.round(diffPreview.overlapRatio * 100)
                       })}
                     </span>
                   </div>
                   {isDiffBaselineCard ? (
-                    <p className="text-[10px] text-text-subtle">
+                    <p className="text-caption text-text-subtle">
                       {tr(
                         "playground:composer.compareDiffBaselineHint",
                         "Other responses are compared against this card."
@@ -940,13 +957,13 @@ export const PlaygroundCompareCluster = ({
                     <div className="space-y-1">
                       {diffPreview.addedHighlights.length > 0 ? (
                         <div className="rounded border border-success/30 bg-success/10 px-2 py-1">
-                          <div className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-success">
+                          <div className="mb-0.5 text-label font-medium uppercase tracking-wide text-success">
                             {t("playground:composer.compareDiffAddedLabel", "Added")}
                           </div>
                           {diffPreview.addedHighlights.map((entry) => (
                             <p
                               key={`diff-add-${block.clusterId}-${modelKey}-${entry}`}
-                              className="line-clamp-2 text-[11px] text-success">
+                              className={`line-clamp-2 ${sizes.assistant} text-success`}>
                               + {entry}
                             </p>
                           ))}
@@ -954,7 +971,7 @@ export const PlaygroundCompareCluster = ({
                       ) : null}
                       {diffPreview.removedHighlights.length > 0 ? (
                         <div className="rounded border border-warn/30 bg-warn/10 px-2 py-1">
-                          <div className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-warn">
+                          <div className="mb-0.5 text-label font-medium uppercase tracking-wide text-warn">
                             {t(
                               "playground:composer.compareDiffRemovedLabel",
                               "Removed"
@@ -963,7 +980,7 @@ export const PlaygroundCompareCluster = ({
                           {diffPreview.removedHighlights.map((entry) => (
                             <p
                               key={`diff-remove-${block.clusterId}-${modelKey}-${entry}`}
-                              className="line-clamp-2 text-[11px] text-warn">
+                              className={`line-clamp-2 ${sizes.assistant} text-warn`}>
                               - {entry}
                             </p>
                           ))}
@@ -971,7 +988,7 @@ export const PlaygroundCompareCluster = ({
                       ) : null}
                     </div>
                   ) : (
-                    <p className="text-[10px] text-text-subtle">
+                    <p className="text-caption text-text-subtle">
                       {t(
                         "playground:composer.compareDiffNoChanges",
                         "No meaningful differences in previewed segments."
@@ -1098,15 +1115,15 @@ export const PlaygroundCompareCluster = ({
               />
 
               {threadPreviewItems.length > 1 ? (
-                <div className="mt-2 space-y-1 rounded-md bg-surface2 p-2 text-[11px] text-text">
-                  <div className="mb-0.5 text-[11px] font-medium tracking-wide text-text-subtle">
-                    {t("playground:composer.compareThreadLabel", "Per-model thread")}
+                <div className="mt-2 space-y-1 rounded-md bg-surface2 p-2 text-caption text-text">
+                  <div className="mb-0.5 text-caption font-medium tracking-wide text-text-subtle">
+                    {t("playground:composer.compareThreadLabel", "Chat with this model")}
                   </div>
                   {threadPreviewItems.map(({ m, idx: threadIndex }) => (
                     <div
                       key={`thread-${block.clusterId}-${modelKey}-${threadIndex}`}
-                      className="flex gap-1">
-                      <span className="font-semibold">
+                      className="flex flex-wrap gap-1">
+                      <span className="min-w-0 font-semibold">
                         {m.isBot
                           ? m.modelName || m.name
                           : m.messageType === "compare:user"
@@ -1117,7 +1134,12 @@ export const PlaygroundCompareCluster = ({
                             : t("playground:composer.compareThreadYou", "You")}
                         :
                       </span>
-                      <span className="line-clamp-2">{m.message}</span>
+                      <span className={`line-clamp-2 min-w-0 ${m.isBot ? sizes.assistant : sizes.user}`}>
+                        {toChatTurnPreview(
+                          typeof m.message === "string" ? m.message : "",
+                          m.isBot ? "assistant" : "user"
+                        )}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -1130,8 +1152,8 @@ export const PlaygroundCompareCluster = ({
                 onSend={handlePerModelSend}
               />
 
-              <div className="mt-1 flex items-center justify-between text-[11px] text-text-muted">
-                <div className="flex items-center gap-2">
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-caption text-text-muted">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -1144,7 +1166,7 @@ export const PlaygroundCompareCluster = ({
                         "Open as full chat"
                       ) as string
                     }
-                    className={`text-primary hover:underline ${
+                    className={`${compareControlClass} text-primary hover:underline ${
                       !compareFeatureEnabled
                         ? "cursor-not-allowed opacity-50 no-underline"
                         : ""
@@ -1153,7 +1175,7 @@ export const PlaygroundCompareCluster = ({
                   </button>
                   {tokenLabel ? (
                     <span
-                      className="inline-flex items-center gap-1 text-[10px] text-text-subtle"
+                      className="inline-flex items-center gap-1 text-caption text-text-subtle"
                       aria-label={tokenLabel}>
                       <Hash className="h-3 w-3" aria-hidden="true" />
                       {tokenLabel}
@@ -1161,7 +1183,7 @@ export const PlaygroundCompareCluster = ({
                   ) : null}
                   {costLabel ? (
                     <span
-                      className="inline-flex items-center gap-1 text-[10px] text-text-subtle"
+                      className="inline-flex items-center gap-1 text-caption text-text-subtle"
                       aria-label={tr("playground:composer.compareCost", "Cost: {{cost}}", {
                         cost: costLabel
                       })}>
@@ -1171,14 +1193,14 @@ export const PlaygroundCompareCluster = ({
                   ) : null}
                   {latencyLabel ? (
                     <span
-                      className="inline-flex items-center gap-1 text-[10px] text-text-subtle"
+                      className="inline-flex items-center gap-1 text-caption text-text-subtle"
                       aria-label={t("playground:composer.compareLatency", "Latency")}>
                       <Clock className="h-3 w-3" aria-hidden="true" />
                       {latencyLabel}
                     </span>
                   ) : null}
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {spawnedHistoryId ? (
                     <button
                       type="button"
@@ -1195,13 +1217,14 @@ export const PlaygroundCompareCluster = ({
                           "Open split chat"
                         ) as string
                       }
-                      className="text-[10px] text-text-muted hover:text-text underline">
+                      className={`${compareControlClass} text-text-muted hover:text-text underline`}>
                       {t("playground:composer.compareSpawnedChat", "Open split chat")}
                     </button>
                   ) : null}
-                  {message.id ? (
+                  {message.id && !hasError ? (
                     <button
                       type="button"
+                      aria-pressed={compareCanonicalByCluster[block.clusterId] === message.id}
                       onClick={() => {
                         const currentCanonical =
                           compareCanonicalByCluster[block.clusterId] || null
@@ -1219,10 +1242,10 @@ export const PlaygroundCompareCluster = ({
                               "Choose as answer"
                             ) as string)
                       }
-                      className={`rounded px-2 py-0.5 text-[10px] font-medium border transition ${
+                      className={`${compareControlClass} px-2 py-0.5 font-medium border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
                         compareCanonicalByCluster[block.clusterId] === message.id
-                          ? "border-success bg-success text-white"
-                          : "border-success/40 bg-success/10 text-success"
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-primary bg-surface text-primary hover:bg-surface2"
                       }`}>
                       {compareCanonicalByCluster[block.clusterId] === message.id
                         ? t("playground:composer.compareCanonicalOn", "Chosen")
@@ -1239,24 +1262,24 @@ export const PlaygroundCompareCluster = ({
         })}
 
         {clusterSelection.length > 0 ? (
-          <div className="mt-2 rounded-md border border-border bg-surface2 px-3 py-2 text-[11px] text-text-muted">
+          <div className="mt-2 rounded-lg [overflow-wrap:anywhere] border border-border bg-surface2 px-3 py-2 text-caption text-text-muted">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-medium">
-                {t("playground:composer.compareSelectedLabel", "Chosen answer:")}
+                {t("playground:composer.compareSelectedLabel", "Selected models:")}
               </span>
               <div className="flex flex-wrap gap-1">
                 {clusterSelection.map((modelKey) => (
                   <span
                     key={`selected-${block.clusterId}-${modelKey}`}
-                    className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-text shadow-sm">
+                    className="rounded-full bg-surface px-2 py-0.5 text-caption font-medium text-text shadow-sm">
                     {getModelLabel(modelKey)}
                   </span>
                 ))}
               </div>
             </div>
             {clusterActiveModels.length === 1 ? (
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <span className="text-[10px] text-text-muted">
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-caption text-text-muted">
                   {compareModeActive
                     ? t(
                         "playground:composer.compareContinueHint",
@@ -1277,7 +1300,7 @@ export const PlaygroundCompareCluster = ({
                         "Continue with winner"
                       ) as string
                     }
-                    className="rounded border border-primary bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground">
+                    className={`${compareControlClass} border border-primary bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground`}>
                     {t("playground:composer.compareContinueWinner", "Continue with winner")}
                   </button>
                 ) : (
@@ -1291,7 +1314,7 @@ export const PlaygroundCompareCluster = ({
                         "Keep comparing"
                       ) as string
                     }
-                    className={`rounded border border-primary px-2 py-0.5 text-[10px] font-medium ${
+                    className={`${compareControlClass} border border-primary px-2 py-0.5 font-medium ${
                       compareFeatureEnabled
                         ? "border-primary bg-surface text-primary hover:bg-surface2"
                         : "border-primary/40 bg-surface text-text-subtle cursor-not-allowed opacity-60"
@@ -1301,14 +1324,14 @@ export const PlaygroundCompareCluster = ({
                 )}
               </div>
             ) : (
-              <div className="mt-2 text-[10px] text-text-muted">
+              <div className="mt-2 text-caption text-text-muted">
                 {t(
                   "playground:composer.compareActiveModelsHint",
                   "Your next message will be sent to each active model."
                 )}
               </div>
             )}
-            <div className="mt-2 flex items-center gap-2 text-[10px] text-text-subtle">
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-caption text-text-subtle">
               <span className="font-medium">
                 {t(
                   "playground:composer.compareContinuationLabel",
@@ -1335,22 +1358,48 @@ export const PlaygroundCompareCluster = ({
           if (!canonicalId) {
             return null
           }
-          const canonical = (messages as any[]).find((m) => m.id && m.id === canonicalId)
-          if (!canonical) {
+          const item = replyItems.find(({ message }) => message.id === canonicalId)
+          if (!item) return null
+          const canonical = item.message
+          if (isChatErrorRecord(canonical.message ?? "")) return null
+          const answer = typeof canonical.message === "string" ? removeReasoning(canonical.message) : ""
+          if (!answer) {
             return null
           }
+          const label = tr("playground:composer.compareCanonicalLabel", "Chosen answer")
+          const model = formatChatMessageAuthorName(getModelLabel(item.modelKey)) ||
+            tr("common:message.role.assistant", "Assistant")
+          const position = tr("playground:aria.chatTurnPosition", "Chat item {{current}} of {{total}}", {
+            current: item.index + 1,
+            total: messages.length
+          })
+          // Only substitute this copy in turn navigation when the original card is hidden.
+          const originalHidden = !visibleReplyItems.includes(item)
           return (
-            <div className="mt-3 rounded-md border border-success bg-success/10 px-3 py-2 text-[13px] text-success">
-              <div className="mb-1 flex items-center gap-2 text-[11px] font-medium">
-                <span className="uppercase tracking-wide">
-                  {t("playground:composer.compareCanonicalLabel", "Chosen answer")}
-                </span>
+            <article
+              aria-label={`${label} ${model}, ${position}`}
+              data-transcript-message={originalHidden ? "" : undefined}
+              tabIndex={originalHidden ? -1 : undefined}
+              className="mt-3 rounded-lg focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus [overflow-wrap:anywhere] border border-success bg-success/10 px-3 py-2 text-control text-success">
+              <h2 className="mb-1 flex flex-wrap items-center gap-2 text-caption font-medium">
+                <span className="text-label uppercase tracking-wide">
+                  {label}
+                </span>{" "}
                 <span className="text-success/80">
-                  {canonical.modelName || canonical.name}
+                  {model}
                 </span>
-              </div>
-              <div className="whitespace-pre-wrap">{canonical.message}</div>
-            </div>
+              </h2>
+              <React.Suspense fallback={t("common:loading.content", "Loading content…")}>
+                <Markdown
+                  variant="compact"
+                  message={answer}
+                  nestHeadings
+                  className={`prose max-w-none break-words ${sizes.assistant} text-text dark:prose-invert`}
+                  enableCodeArtifactActions={false}
+                  enableTableArtifactActions={false}
+                />
+              </React.Suspense>
+            </article>
           )
         })()}
       </div>

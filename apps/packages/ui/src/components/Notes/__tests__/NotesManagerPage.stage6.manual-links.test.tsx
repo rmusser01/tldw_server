@@ -1,6 +1,6 @@
 import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NotesManagerPage from '../NotesManagerPage'
 
@@ -213,9 +213,12 @@ describe('NotesManagerPage stage 6 manual link management', () => {
         return {
           items: [
             { id: 'note-a', title: 'Seed note', content: 'Seed content', version: 1 },
+            { id: 'note-e', title: 'Untitled note (1)', content: '', version: 1 },
+            { id: 'note-c', title: '   ', content: '', version: 1 },
+            { id: 'note-d', title: '', content: '', version: 1 },
             { id: 'note-b', title: 'Target note', content: 'Target content', version: 1 }
           ],
-          pagination: { total_items: 2, total_pages: 1 }
+          pagination: { total_items: 5, total_pages: 1 }
         }
       }
       if (path === '/api/v1/notes/' && method === 'POST') {
@@ -234,12 +237,12 @@ describe('NotesManagerPage stage 6 manual link management', () => {
       if (path.startsWith('/api/v1/notes/note-a/neighbors')) {
         const edges =
           relationMode === 'linked'
-            ? [{ id: 'e:link1', source: 'note-a', target: 'note-b', type: 'manual', directed: false }]
+            ? [{ id: 'e:link1', source: 'note-a', target: 'note-d', type: 'manual', directed: false }]
             : []
         return {
           nodes: [
             { id: 'note-a', type: 'note', label: 'Seed note' },
-            { id: 'note-b', type: 'note', label: 'Target note' }
+            { id: 'note-d', type: 'note', label: '  ' }
           ],
           edges
         }
@@ -248,7 +251,7 @@ describe('NotesManagerPage stage 6 manual link management', () => {
         relationMode = 'linked'
         return {
           status: 'created',
-          edge: { edge_id: 'link1', from_note_id: 'note-a', to_note_id: 'note-b' }
+          edge: { edge_id: 'link1', from_note_id: 'note-a', to_note_id: 'note-d' }
         }
       }
       if (path === '/api/v1/notes/links/e%3Alink1' && method === 'DELETE') {
@@ -260,32 +263,41 @@ describe('NotesManagerPage stage 6 manual link management', () => {
 
     renderPage()
     await saveSeedNote()
+    mockMessageSuccess.mockClear()
     await openConnections()
 
     const targetContainer = screen.getByTestId('notes-manual-link-target-select')
+    expect(within(targetContainer).getByRole('combobox', { name: 'Select a note to link' })).toBeEnabled()
     const targetContent = targetContainer.querySelector('.ant-select-content') || targetContainer
     fireEvent.mouseDown(targetContent)
     await waitFor(() => {
-      const options = document.querySelectorAll('.ant-select-item-option')
-      const match = Array.from(options).find(el => el.textContent === 'Target note')
-      if (!match) throw new Error('Option "Target note" not found')
-      fireEvent.click(match)
+      const options = within(screen.getByRole('listbox')).getAllByRole('option')
+      expect(options.map(el => el.textContent)).toEqual([
+        'Target note', 'Untitled note (2)', 'Untitled note (3)', 'Untitled note (1)'
+      ])
+      fireEvent.click(screen.getByRole('option', { name: 'Untitled note (3)' }))
     })
-    fireEvent.click(screen.getByTestId('notes-manual-link-add'))
+    const add = screen.getByTestId('notes-manual-link-add')
+    add.focus()
+    fireEvent.click(add)
 
     await waitFor(() => {
       const called = mockBgRequest.mock.calls.some(([request]) => {
         const path = String(request?.path || '')
         const method = String(request?.method || '').toUpperCase()
-        return path === '/api/v1/notes/note-a/links' && method === 'POST'
+        return path === '/api/v1/notes/note-a/links' && method === 'POST' && request.body.to_note_id === 'note-d'
       })
       expect(called).toBe(true)
     })
-    expect(mockMessageSuccess).toHaveBeenCalledWith('Manual link created')
+    expect(mockMessageSuccess).toHaveBeenCalledWith('Manual link created.')
 
-    expect(await screen.findByTestId('notes-manual-links-list')).toHaveTextContent('Target note')
+    expect(await screen.findByTestId('notes-manual-links-list')).toHaveTextContent('Untitled note')
 
-    fireEvent.click(screen.getByTestId('notes-manual-link-remove-e_link1'))
+    const toggle = screen.getByTestId('notes-section-connections-toggle')
+    expect(toggle).toHaveFocus()
+    const remove = screen.getByTestId('notes-manual-link-remove-e_link1')
+    remove.focus()
+    fireEvent.click(remove)
 
     await waitFor(() => {
       const called = mockBgRequest.mock.calls.some(([request]) => {
@@ -295,10 +307,18 @@ describe('NotesManagerPage stage 6 manual link management', () => {
       })
       expect(called).toBe(true)
     })
-    expect(mockMessageSuccess).toHaveBeenCalledWith('Manual link removed')
+    expect(mockMessageSuccess).toHaveBeenCalledWith('Manual link removed.')
+    const changes = mockBgRequest.mock.calls.map(([req]) => req).filter(req =>
+      req.path.includes('/links') && ['GET', 'POST', 'DELETE'].includes(req.method))
+    expect(changes.map(req => req.method)).toEqual(['POST', 'GET', 'DELETE'])
+    for (const req of changes) expect(req.abortSignal).toBeInstanceOf(AbortSignal)
+    expect(changes[1].abortSignal).toBe(changes[2].abortSignal)
+    expect(mockMessageSuccess).toHaveBeenCalledTimes(2)
+    expect(mockConfirmDanger).toHaveBeenCalledWith(expect.objectContaining({ waitForClose: true }))
     expect(await screen.findByTestId('notes-manual-links-empty')).toHaveTextContent(
       'No manual links yet.'
     )
+    expect(toggle).toHaveFocus()
   })
 
   it.each([
@@ -348,6 +368,7 @@ describe('NotesManagerPage stage 6 manual link management', () => {
 
     renderPage()
     await saveSeedNote()
+    mockMessageSuccess.mockClear()
     await openConnections()
 
     const targetContainer2 = screen.getByTestId('notes-manual-link-target-select')
@@ -367,7 +388,7 @@ describe('NotesManagerPage stage 6 manual link management', () => {
     expect(screen.getByTestId('notes-manual-links-empty')).toHaveTextContent('No manual links yet.')
   })
 
-  it('marks manual links with unavailable targets instead of opening placeholder notes', async () => {
+  const openUnavailableLink = async () => {
     mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
       const path = String(request.path || '')
       const method = String(request.method || 'GET').toUpperCase()
@@ -414,8 +435,73 @@ describe('NotesManagerPage stage 6 manual link management', () => {
 
     renderPage()
     await saveSeedNote()
+    mockMessageSuccess.mockClear()
     await openConnections()
 
+    return screen.findByTestId('notes-manual-link-remove-e_missing-link')
+  }
+
+  it('keeps the action focused and retryable on cancellation or failure', async () => {
+    const remove = await openUnavailableLink()
+    mockConfirmDanger.mockResolvedValueOnce(false)
+    remove.focus()
+    await act(async () => { fireEvent.click(remove) })
+    expect(remove).toHaveFocus()
+    expect(mockBgRequest.mock.calls.some(([req]) => req.method === 'DELETE')).toBe(false)
+
+    mockBgRequest.mockResolvedValueOnce({}).mockRejectedValueOnce({ status: 403, message: 'private' })
+    fireEvent.click(remove)
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith(
+      'Could not remove the manual link. Your account does not have permission for this action.'
+    ))
+    expect(remove).toHaveFocus()
+    expect(remove).not.toHaveAttribute('aria-disabled', 'true')
+    expect(mockMessageSuccess).not.toHaveBeenCalled()
+  })
+
+  it('leaves newer focus alone when a delayed removal succeeds', async () => {
+    const remove = await openUnavailableLink()
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    mockBgRequest.mockResolvedValueOnce({}).mockReturnValueOnce(pending)
+    remove.focus()
+    fireEvent.click(remove)
+    await waitFor(() => expect(remove).toHaveAttribute('aria-busy', 'true'))
+    expect(remove).toHaveFocus()
+    const title = screen.getByPlaceholderText('Title')
+    title.focus()
+    await act(async () => finish())
+    await waitFor(() => expect(mockMessageSuccess).toHaveBeenCalledWith('Manual link removed.'))
+    expect(title).toHaveFocus()
+  })
+
+  it('discards confirmation after leaving the editor', async () => {
+    const remove = await openUnavailableLink()
+    let confirm!: (ok: boolean) => void
+    mockConfirmDanger.mockReturnValueOnce(new Promise<boolean>(resolve => { confirm = resolve }))
+    fireEvent.click(remove)
+    cleanup()
+    await act(async () => confirm(true))
+    expect(mockBgRequest.mock.calls.some(([req]) => req.method === 'DELETE')).toBe(false)
+  })
+
+  it('does not send a delete after leaving during the link version lookup', async () => {
+    const remove = await openUnavailableLink()
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    mockBgRequest.mockReturnValueOnce(pending)
+    fireEvent.click(remove)
+    await waitFor(() => expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/api/v1/notes/links/e%3Amissing-link', method: 'GET'
+    })))
+    cleanup()
+    await act(async () => finish())
+    expect(mockBgRequest.mock.calls.some(([req]) => req.method === 'DELETE')).toBe(false)
+    expect(mockMessageSuccess).not.toHaveBeenCalled()
+  })
+
+  it('marks manual links with unavailable targets instead of opening placeholder notes', async () => {
+    await openUnavailableLink()
     const unavailableLink = await screen.findByTestId('notes-manual-link-e_missing-link')
     expect(unavailableLink).toHaveTextContent('Unavailable note')
     expect(screen.queryByRole('button', { name: 'Note note-missing' })).not.toBeInTheDocument()

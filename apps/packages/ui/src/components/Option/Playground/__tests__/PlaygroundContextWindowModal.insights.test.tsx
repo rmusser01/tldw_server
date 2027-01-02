@@ -38,16 +38,32 @@ const props = (overrides: Partial<React.ComponentProps<typeof PlaygroundContextW
   ...overrides
 })
 
+const renderModal = (overrides: Parameters<typeof props>[0] = {}) =>
+  render(<PlaygroundContextWindowModal {...props(overrides)} />)
+
 describe("Context window", () => {
-  it("opens Session insights from the context window", () => {
+  it("names the token limit and explains how to restore the model default", () => {
+    renderModal()
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("Context window size")
+    const field = screen.getByRole("spinbutton", { name: "Context window size" })
+    expect(field).toHaveAccessibleDescription("Set the token limit for this chat. Leave it blank to use the model default.")
+    expect(field).toHaveAttribute("placeholder", "e.g. 4096")
+  })
+
+  it("names the insights dialog after the chat", () => {
+    renderModal({ contextWindowModalOpen: false, sessionInsightsOpen: true })
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("Chat insights")
+  })
+
+  it("opens Chat insights from the context window", () => {
     const onOpenSessionInsights = vi.fn()
-    render(<PlaygroundContextWindowModal {...props({ onOpenSessionInsights })} />)
-    fireEvent.click(screen.getByRole("button", { name: "Session insights" }))
+    renderModal({ onOpenSessionInsights })
+    fireEvent.click(screen.getByRole("button", { name: "Chat insights" }))
     expect(onOpenSessionInsights).toHaveBeenCalledOnce()
   })
 
-  it("offers no Session insights button without the handler", () => {
-    render(<PlaygroundContextWindowModal {...props()} />)
-    expect(screen.queryByRole("button", { name: "Session insights" })).toBeNull()
+  it("offers no Chat insights button without the handler", () => {
+    renderModal()
+    expect(screen.queryByRole("button", { name: "Chat insights" })).toBeNull()
   })
 })

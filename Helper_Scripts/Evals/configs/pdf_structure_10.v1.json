@@ -1,0 +1,260 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "flocks",
+      "url": "https://release.nass.usda.gov/reports/shep0125.pdf",
+      "source_sha256": "94d6a799290572994bc6e7dcfe9fd7bb79d5e7f8726a76c17c20ec8820b45637",
+      "pdf_pages": 21,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "From the Wool Production, Price, and Value table, compare 2023 and 2024 US figures for sheep shorn, weight per fleece, production, price per pound and value. State the units and explain notes 1 and 2. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "0de954cc1425d03d3e9261792856310fccdc3407d76296d4d8992ec8c214e6b6"
+            }
+          ],
+          "expected_source_facts": [
+            "2023 to 2024 in thousands of head: 3,222 to 3,170. Fleece weight remained 7.1 pounds. Production in thousands of pounds: 22,740 to 22,480.",
+            "Price per pound $1.56 to $1.43. Value in thousands of dollars: 35,387 to 32,097.",
+            "Includes commercial feeding yard shearing. Production times marketing year average price, national value sums state values."
+          ],
+          "evidence_anchors": [
+            "3,222",
+            "3,170",
+            "22,480",
+            "32,097",
+            "feeding yards",
+            "marketing year"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the January 1, 2025 US sheep and goat inventories in 110–160 words for a general reader. Compare the total, breeding and market counts and changes from a year earlier for each species. Contrast the 2024 lamb and kid crops. Cite the release.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "a5a24afd18140f5ef5b7c9cf8cea4f785fcfab77e7d064b9bab302245e565870"
+            }
+          ],
+          "expected_source_facts": [
+            "Sheep and lambs 5.05 million, breeding 3.68 million, both up slightly. Market 1.37 million up 1%.",
+            "Goats and kids 2.51 million and breeding goats 2.07 million, both up 1%. Market 442,000 up 2%.",
+            "3.04 million lambs up slightly, 1.52 million kids down 1%."
+          ],
+          "evidence_anchors": [
+            "3.68",
+            "442,000",
+            "3.04",
+            "1.52",
+            "2.07"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "survey",
+      "url": "https://www.cdc.gov/nchs/data/databriefs/db559.pdf",
+      "source_sha256": "e6f4bd6580862c406fa1d0f555b39150811d214b1947aab27e4b432f6e846f2b",
+      "pdf_pages": 12,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In the data table for Figure 2, compare men and women who woke up well-rested most days or every day. Give both percentages and their 95% confidence intervals, and explain notes 1 and 2. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "af2659f6983e91cf4b8f8e7f2aa1fddcd924c7c8caa8b1de5dffe19d0dafc66b"
+            }
+          ],
+          "expected_source_facts": [
+            "Men 58.2% (57.2–59.3), women 51.7% (50.7–52.6).",
+            "Difference from women and quadratic trend by age both significant at p < 0.05."
+          ],
+          "evidence_anchors": [
+            "58.2",
+            "51.7",
+            "57.2",
+            "52.6",
+            "quadratic trend",
+            "different from women"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the 2024 adult sleep findings in 110–160 words for a general reader. Report the overall percentages for short sleep, waking well-rested, trouble falling asleep and trouble staying asleep. Compare women and men for each, and explain the age trend for trouble falling asleep. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 5,
+              "extracted_page_sha256": "a09ee5d48745ec0ada32df9edac20c0af4c7509f4dcc629bfcbbdbd05f6e4b0e"
+            }
+          ],
+          "expected_source_facts": [
+            "30.5% short sleep, 54.8% woke well-rested, 15.4% trouble falling asleep, 18.1% staying asleep.",
+            "Short sleep similar, women less often rested and more often had both difficulties. Trouble falling asleep declined with age."
+          ],
+          "evidence_anchors": [
+            "30.5",
+            "54.8",
+            "15.4",
+            "18.1",
+            "similar"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "quake",
+      "url": "https://pubs.usgs.gov/fs/2023/3033/fs20233033.pdf",
+      "source_sha256": "a8327fbbdd3b03f6370e9c5b6631f069111a3eb352e50f1809b7b424bfff47ac",
+      "pdf_pages": 4,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Using Table 1, compare EEW and NVEWS on warning timescales, seismic station locations, earthquake magnitudes of interest and types of ground-based sensors. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "e58c84918fe9a209dd332ebfe9a8ec1830276d855fa80767df5c2a486dce33fd"
+            }
+          ],
+          "expected_source_facts": [
+            "EEW seconds to tens of seconds, regional spacing 12–18 miles, >M4.0 felt. NVEWS minutes to months, multiple sites within 12 miles of summit, <M4.0 rarely felt.",
+            "Strong-motion vs broadband seismometers, both GPS. NVEWS also gas, pressure, tilt and visible and infrared cameras."
+          ],
+          "evidence_anchors": [
+            "tens of seconds",
+            "Minutes to months",
+            "12 mi",
+            "gas sensors",
+            "M4.0"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize why the earthquake and volcano warning systems operate independently yet share data in 110–160 words for a general reader. Compare their missions and timing, how an earthquake site can support volcano monitoring, and who receives the tsunami-related data. Cite the fact sheet.",
+          "source_pages": [
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "e58c84918fe9a209dd332ebfe9a8ec1830276d855fa80767df5c2a486dce33fd"
+            }
+          ],
+          "expected_source_facts": [
+            "Different hazards, missions, technical requirements and warning times. Operate independently and share real-time seismic data.",
+            "Add broadband seismometers and webcams at select earthquake sites. Both systems share data with NOAA tsunami warning centers in Hawaii and Alaska."
+          ],
+          "evidence_anchors": [
+            "independently",
+            "webcams",
+            "Hawaii",
+            "Alaska",
+            "real-time"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "courts",
+      "url": "https://www.uscourts.gov/sites/default/files/understanding-federal-courts.pdf",
+      "source_sha256": "5d8bb2274baa4697e203b3f5a1940ebbda8eea7089bad64f691128ec6ce908e5",
+      "pdf_pages": 50,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare how Congress and the executive branch shape the federal courts. Explain who controls court creation, jurisdiction, staffing, appointments and funding. Include the roles of the Justice Department and Marshals Service. Cite the guide.",
+          "source_pages": [
+            {
+              "pdf_page": 6,
+              "extracted_page_sha256": "b448c6a0b0b53c3a60df260b1672277a402498d14a482ac0ec2d0cbfb6ec1b0e"
+            }
+          ],
+          "expected_source_facts": [
+            "Congress can create lower federal courts, determine jurisdiction, set judge numbers and locations, confirm nominees and approve and fund the budget.",
+            "President appoints judges with Senate advice and consent. Justice prosecutes federal crimes and represents the government in civil matters. Marshals secure federal courthouses and judges."
+          ],
+          "evidence_anchors": [
+            "jurisdiction",
+            "how many judges",
+            "appropriates",
+            "advice and consent",
+            "Marshals Service"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the structure of US federal courts in 110–160 words for a general reader. Compare district courts, regional appeals courts and the Federal Circuit, including the case types and geographical reach of each. Explain how the Supreme Court selects cases. Cite the guide.",
+          "source_pages": [
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "46a1046439bf589d02fcc6cfd8c39dd44ead888fcce87b0c5e5b71da5b365e7c"
+            }
+          ],
+          "expected_source_facts": [
+            "District courts hear civil and criminal trials across 94 districts. Regional appeals courts in 12 circuits review district judgments in their circuit and agency decisions.",
+            "Federal Circuit nationwide specialty appeals such as patents. Supreme Court has discretion within congressional limits and commonly chooses splits or important constitutional or federal law questions."
+          ],
+          "evidence_anchors": [
+            "94",
+            "12 regional",
+            "administrative agencies",
+            "nationwide",
+            "discretion"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "orchards",
+      "url": "https://release.nass.usda.gov/reports/ncit0526.pdf",
+      "source_sha256": "8770a3d3db79ed9c1a1942cdcbb7a4bac10d9319626dd5ac31e68463d2638576",
+      "pdf_pages": 83,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Use the Cherry, Sweet Utilization, Price, and Value by Utilization table to compare Washington with the United States in 2025. Give the utilized production in tons under both Fresh and Processed and explain the Michigan footnote. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 28,
+              "extracted_page_sha256": "d765ea7c23a4741b475493d4629be09dbd08359e6be5996b94db1b2d999b5144"
+            }
+          ],
+          "expected_source_facts": [
+            "Fresh: Washington 201,750 and US 286,800 tons. Processed: Washington 58,990 and US 85,060 tons.",
+            "Michigan estimates began in 2024."
+          ],
+          "evidence_anchors": [
+            "201,750",
+            "286,800",
+            "58,990",
+            "85,060",
+            "Estimates began"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the Noncitrus Fruits Highlights in 110–160 words for a general reader. Compare changes in US utilized production, bearing acreage and value in 2025. Identify the three leading crops by production and by value with their combined shares, and give the major deciduous crops’ acreage and share. Cite the report.",
+          "source_pages": [
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "b5fd52b2ef3142849f90880746a8c31390122d6791021650db980ab6a5eee3de"
+            }
+          ],
+          "expected_source_facts": [
+            "15.8 million tons down 1%, 1.85 million bearing acres down 2%, $19.0 billion up less than 1%. Major deciduous 1.48 million acres or 80%.",
+            "Grapes, apples and strawberries account for 77% by utilized production. Grapes, strawberries and apples account for 69% by value."
+          ],
+          "evidence_anchors": [
+            "15.8",
+            "1.85",
+            "1.48",
+            "19.0",
+            "77 percent",
+            "69 percent"
+          ]
+        }
+      ]
+    }
+  ]
+}

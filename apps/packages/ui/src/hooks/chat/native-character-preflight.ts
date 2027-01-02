@@ -177,7 +177,7 @@ export const nativeCharacterPreflightMessage = (
   if (code === "roleplay_resume_unavailable")
     return t(
       "playground:composer.roleplayResumeUnavailable",
-      "The saved character setup could not be verified. Your message is kept. Reload this conversation before retrying."
+      "The saved character setup could not be verified. Your message is kept. Reload this chat before retrying."
     )
   if (code === "roleplay_resume_tail_required")
     return t(
@@ -192,12 +192,12 @@ export const nativeCharacterPreflightMessage = (
   if (code === "roleplay_resume_explicit_context_unsupported")
     return t(
       "playground:composer.roleplayResumeContext",
-      "This conversation uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
+      "This chat uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
     )
   if (error instanceof NativeHistorySettingsReadError)
     return t(
       'playground:composer.native_history_settings_unverified',
-      'Conversation settings could not be verified. Your message has not been sent. Reload this saved chat or try again.'
+      'Chat settings could not be verified. Your message has not been sent. Reload this saved chat or try again.'
     );
   if (code === "native_history_edit_unsupported")
     return t(
@@ -207,7 +207,7 @@ export const nativeCharacterPreflightMessage = (
   if (code === "native_history_edit_target_changed")
     return t(
       "playground:composer.native_history_edit_target_changed",
-      "The original message changed. Your edit was not sent and your edited text is kept. Copy it, then cancel and reload this conversation to review the latest version."
+      "The original message changed. Your edit was not sent and your edited text is kept. Copy it, then cancel and reload this chat to review the latest version."
     )
 
   if (error instanceof NativeHistoryBranchChoice)
@@ -219,7 +219,7 @@ export const nativeCharacterPreflightMessage = (
   if (error instanceof NativeHistoryBranchRefusal)
     return t(
       "playground:composer.native_history_branch_changed",
-      "This conversation changed in another window or tab. Your message was not added. Load the latest messages or choose Branch here; your input is kept in review."
+      "This chat changed in another window or tab. Your message was not added. Load the latest messages or choose Branch here. Your input is kept in review."
     );
   if (error instanceof NativeHistoryContextRefusal)
     return t(
@@ -238,7 +238,7 @@ export const nativeCharacterPreflightMessage = (
   }
   const messages: Record<string, string> = {
     native_history_persona_unsupported:
-      'Persona conversations are not supported with saved history on this server yet. Your message has not been sent. Use the persona as a prompt overlay or choose a character; your chat and draft are still here.',
+      'Persona chats are not supported with saved history on this server. Your message was not sent. Use the persona as a reply style or choose a character. Your chat and draft are unchanged.',
     assistant_selection_restore_failed:
       'Assistant preferences could not be restored. Your chat and draft are still here; try choosing the assistant again.',
     native_history_greeting_requires_fresh:
@@ -253,7 +253,7 @@ export const nativeCharacterPreflightMessage = (
       'The chat or setup changed while saving the opening. Your message has not been sent. Review retained drafts before starting again.',
 
     temporary_history_unavailable:
-      'Start a new saved chat before applying this character. Keep or copy your temporary conversation first.',
+      'Start a new saved chat before applying this character. Keep or copy your Temporary chat first.',
     native_history_assets_unsupported:
       'Image attachments are not supported in saved character chat. Keep the attachment in this chat or remove it before starting.',
     native_history_explicit_context_unsupported:
@@ -285,17 +285,17 @@ export const nativeCharacterPreflightMessage = (
 /** Plain copy for a saved-reply action that keeps the saved exchange (Regenerate or native Continue). */
 const savedReplyActionCopy = {
   regenerate: {
-    settings: "Conversation settings could not be verified. No new reply was requested. Reload this saved chat or try again; your original exchange and draft are kept.",
+    settings: "Chat settings could not be verified. No new reply was requested. Reload this saved chat or try again. Your original exchange and draft are kept.",
     context: "The server refused regeneration because this saved chat uses unsupported context. Review the saved setup or start a compatible chat; your original exchange and draft are kept.",
-    changed: "The saved message or conversation changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again.",
+    changed: "The saved message or chat changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again.",
     scope: "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat.",
-    unsupported: "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review conversation and response settings or start a compatible saved chat.",
+    unsupported: "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review chat and response settings or start a compatible saved chat.",
     failed: "We could not confirm the new reply. Your original exchange and draft are kept. Reload this chat and review recovery before regenerating again."
   },
   continue: {
-    settings: "Conversation settings could not be verified, so the reply was not continued. Reload this saved chat or try again; your original exchange and draft are kept.",
+    settings: "Chat settings could not be verified, so the reply was not continued. Reload this saved chat or try again. Your original exchange and draft are kept.",
     context: "The server could not continue this reply because this saved chat uses unsupported context. Review the saved setup or start a compatible chat; your original exchange and draft are kept.",
-    changed: "The saved message or conversation changed. Your original exchange and draft are kept. Reload the chat before continuing the reply.",
+    changed: "The saved message or chat changed. Your original exchange and draft are kept. Reload the chat before continuing the reply.",
     scope: "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat.",
     unsupported: "This reply can't be continued here. Your original exchange and draft are kept. To keep going, use New Branch on this reply or send a follow-up message.",
     failed: "We could not confirm the continued reply. Your original exchange and draft are kept. Reload this chat and check for the saved reply before trying again."

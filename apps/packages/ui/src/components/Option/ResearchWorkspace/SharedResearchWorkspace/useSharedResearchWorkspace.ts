@@ -1,4 +1,5 @@
 import React from "react"
+import { reportsScopeChange, scopeChangedCode } from "@/utils/request-scope-copy"
 import {
   getStructuredApiErrorDetail,
   type StructuredApiErrorDetail
@@ -73,7 +74,7 @@ const normalizeError = (error: unknown): SharedWorkspaceError => {
       isRecord(error) && typeof error.status === "number"
         ? error.status
         : undefined,
-    code: structured.code ?? "shared_workspace_network_error",
+    code: structured.code ?? (reportsScopeChange(error) ? scopeChangedCode : "shared_workspace_network_error"),
     message:
       structured.message ??
       (error instanceof Error ? error.message : "Shared workspace request failed."),

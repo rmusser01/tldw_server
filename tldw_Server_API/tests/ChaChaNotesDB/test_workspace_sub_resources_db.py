@@ -599,6 +599,41 @@ class TestWorkspaceArtifacts:
         assert versions[0]["review_state"] == "draft"
         assert versions[1]["review_state"] == "needs_revision"
 
+    def test_unrecorded_artifact_update_keeps_conflict_checks_without_a_snapshot(self, db):
+        store = db.workspace_store
+        store.add_workspace_artifact(
+            "ws-1", {"id": "art-1", "artifact_type": "summary", "title": "Draft", "status": "pending"}
+        )
+        first = store.update_workspace_artifact("ws-1", "art-1", {"content": "a"}, expected_version=1, record_version=False)
+        second = store.update_workspace_artifact("ws-1", "art-1", {"content": "b"}, expected_version=2, record_version=False)
+
+        # The live row survives a crash, and its snapshot ID still names a stored snapshot.
+        assert (first["version"], second["version"], second["content"]) == (2, 3, "b")
+        assert (second["artifact_version_id"], second["previous_version_id"]) == ("art-1:v1", None)
+        assert store.get_workspace_artifact_version("ws-1", "art-1", second["artifact_version_id"]) is not None
+        with pytest.raises(ConflictError):
+            store.update_workspace_artifact("ws-1", "art-1", {"content": "c"}, expected_version=2, record_version=False)
+
+        final = store.update_workspace_artifact("ws-1", "art-1", {"status": "complete"}, expected_version=3)
+        assert (final["artifact_version_id"], final["previous_version_id"]) == ("art-1:v4", "art-1:v1")
+        versions = store.list_workspace_artifact_versions("ws-1", "art-1")
+        assert [row["version"] for row in versions] == [1, 4]
+        assert versions[-1]["content"] == "b"
+
+    def test_unrecorded_artifact_update_adds_no_studio_history(self, db):
+        store = db.workspace_store
+        store.add_workspace_artifact(
+            "ws-1", {"id": "art-1", "artifact_type": "summary", "title": "Draft", "content": "a", "status": "completed"}
+        )
+
+        def saved_histories():
+            return db.execute_query("SELECT COUNT(*) AS n FROM research_studio_history").fetchone()["n"]
+
+        store.update_workspace_artifact("ws-1", "art-1", {"content": "b"}, expected_version=1, record_version=False)
+        assert saved_histories() == 0
+        store.update_workspace_artifact("ws-1", "art-1", {"content": "c"}, expected_version=2)
+        assert saved_histories() == 1  # An ordinary edit of the same output does add to it.
+
     def test_update_artifact_stale_version_raises(self, db):
         db.workspace_store.add_workspace_artifact("ws-1", {
             "id": "art-1", "artifact_type": "summary", "title": "X",

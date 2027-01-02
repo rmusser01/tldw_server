@@ -766,11 +766,11 @@ export type OfflineDraftSyncResult =
       lastSavedAt: string | null
     }
   | {
-      status: 'conflict' | 'error'
-      discardPendingWrite?: boolean
+      status: 'conflict'
       key: string
       message: string
     }
+  | { status: 'error'; key: string; recovery: string; discardPendingWrite?: boolean }
 
 export const normalizeOfflineDraftQueue = (rawValue: unknown): Record<string, OfflineDraftEntry> => {
   if (!rawValue || typeof rawValue !== 'object') return {}
@@ -1640,76 +1640,206 @@ export const markdownInlineToHtml = (value: string): string => {
 /** The WYSIWYG document for an empty note: one empty paragraph to put the caret in. */
 export const EMPTY_WYSIWYG_HTML = '<p><br/></p>'
 
-export const markdownToWysiwygHtml = (markdown: string): string => {
-  const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n')
-  const slugCounts = new Map<string, number>()
-  const out: string[] = []
-  const lists: Array<{ indent: number; tag: 'ul' | 'ol'; ordinal: number }> = []
-  const closeList = () => {
-    while (lists.length) {
-      out.push(`</li></${lists[lists.length - 1].tag}>`)
-      lists.pop()
+// The Rich bridge round-trips Markdown byte for byte (ADR-031, TASK-16452). Bytes the
+// Rich view can't show (fence lines, table padding and pipes, list markers and indents,
+// trailing spaces, blank lines) ride along as data-md-* attributes. Each is written only
+// when it differs from the default the reverse direction assumes for new content.
+const MD_BLANK_LINE = /^[ \t]*$/
+const MD_HEADING = /^(#{1,6})\s+(.+?)\s*$/
+const MD_LIST_ITEM = /^([\t ]*)([-*+]|\d+\.)(?:([ \t]+)(.*))?$/
+const MD_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/
+const MD_TABLE_DELIMITER_CELL = /^\s*:?-+:?\s*$/
+
+const mdAttr = (name: string, value: string | null | undefined, defaultValue: string): string =>
+  value == null || value === defaultValue ? '' : ` data-md-${name}="${escapeHtml(value)}"`
+
+const splitTrailingWhitespace = (line: string): [string, string] => {
+  const text = line.replace(/[ \t]+$/, '')
+  return [text, line.slice(text.length)]
+}
+
+/** The closing line of the fence opened at `start`, or -1 when it isn't a closed fence. */
+const findFenceClose = (lines: string[], start: number, last: number): number => {
+  const open = lines[start].match(MD_FENCE_OPEN)
+  if (!open || (open[1][0] === '`' && open[2].includes('`'))) return -1
+  const close = new RegExp(`^ {0,3}${open[1][0] === '`' ? '`' : '~'}{${open[1].length},}[ \\t]*$`)
+  for (let end = start + 1; end <= last; end++) {
+    if (close.test(lines[end])) return end
+  }
+  return -1
+}
+
+/** A GFM row split on unescaped pipes; `lead`/`trail` are null when that outer pipe is absent. */
+const parseTableRow = (line: string): { lead: string | null; cells: string[]; trail: string | null } | null => {
+  const segments: string[] = []
+  let current = ''
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]
+    if (char === '\\' && index + 1 < line.length) {
+      current += char + line[index + 1]
+      index++
+    } else if (char === '|') {
+      segments.push(current)
+      current = ''
+    } else {
+      current += char
     }
   }
+  segments.push(current)
+  if (segments.length < 2) return null
+  const lead = MD_BLANK_LINE.test(segments[0]) ? segments.shift() ?? '' : null
+  const trail = segments.length > 1 && MD_BLANK_LINE.test(segments[segments.length - 1]) ? segments.pop() ?? '' : null
+  return segments.length > 0 ? { lead, cells: segments, trail } : null
+}
 
-  for (const rawLine of lines) {
-    const line = rawLine.trimEnd()
-    const headingMatch = line.match(/^(#{1,6})\s+(.+?)\s*$/)
-    if (headingMatch) {
+const isTableStart = (lines: string[], index: number, last: number): boolean => {
+  if (index + 1 > last) return false
+  const header = parseTableRow(lines[index])
+  const delimiter = parseTableRow(lines[index + 1])
+  return Boolean(header && delimiter && delimiter.cells.length === header.cells.length &&
+    delimiter.cells.every((cell) => MD_TABLE_DELIMITER_CELL.test(cell)))
+}
+
+const tableRowHtml = (line: string, cellTag: 'th' | 'td'): string => {
+  const row = parseTableRow(line)
+  if (!row) return ''
+  const cells = row.cells.map((cell) => {
+    const text = cell.trim()
+    const padLeft = cell.slice(0, cell.length - cell.trimStart().length)
+    const padRight = text ? cell.slice(cell.trimEnd().length) : ''
+    return `<${cellTag}${mdAttr('pl', padLeft, ' ')}${mdAttr('pr', padRight, ' ')}>${markdownInlineToHtml(text)}</${cellTag}>`
+  })
+  const lead = row.lead == null ? '' : ` data-md-lead="${escapeHtml(row.lead)}"`
+  const trail = row.trail == null ? '' : ` data-md-trail="${escapeHtml(row.trail)}"`
+  return `<tr${lead}${trail}>${cells.join('')}</tr>`
+}
+
+type MdBlockParse = { html: string; next: number }
+
+const parseListBlock = (lines: string[], start: number, last: number): MdBlockParse => {
+  const out: string[] = []
+  const lists: Array<{ indent: number; lead: string; tag: 'ul' | 'ol'; ordinal: number }> = []
+  const closeList = () => out.push(`</li></${lists.pop()?.tag}>`)
+  let index = start
+  for (; index <= last; index++) {
+    const match = lines[index].match(MD_LIST_ITEM)
+    if (!match) break
+    const [, lead, marker, space = '', rest = ''] = match
+    const indent = lead.replace(/\t/g, '    ').length
+    const tag = /^\d/.test(marker) ? 'ol' : 'ul'
+    const ordinal = tag === 'ol' ? Number.parseInt(marker, 10) : 0
+    while (lists.length && lists[lists.length - 1].indent > indent) closeList()
+    if (lists.length && lists[lists.length - 1].indent === indent && lists[lists.length - 1].tag !== tag) {
+      // A different list type at the top level is a block of its own.
+      if (lists.length === 1) break
       closeList()
-      const level = Math.min(6, Math.max(1, headingMatch[1].length))
-      const text = stripInlineMarkdownForToc(headingMatch[2])
-      const baseSlug = slugifyHeading(text || headingMatch[2])
+    }
+    const [body, trail] = splitTrailingWhitespace(rest)
+    const itemAttrs = `${tag === 'ul' ? mdAttr('marker', marker, '-') : ''}${mdAttr('space', space, ' ')}${mdAttr('trail', trail, '')}`
+    const current = lists[lists.length - 1]
+    if (!current || current.indent < indent) {
+      const parentLead = current?.lead ?? ''
+      const relative = lead.startsWith(parentLead) ? lead.slice(parentLead.length) : lead
+      const indentAttr = mdAttr('indent', relative, current ? '    ' : '')
+      out.push(tag === 'ol' ? `<ol start="${ordinal}"${indentAttr}>` : `<ul${indentAttr}>`)
+      lists.push({ indent, lead, tag, ordinal })
+      out.push(`<li${itemAttrs}>`)
+    } else {
+      out.push(`</li><li${tag === 'ol' && ordinal !== current.ordinal + 1 ? ` value="${ordinal}"` : ''}${itemAttrs}>`)
+      current.ordinal = ordinal
+    }
+    const task = tag === 'ul' ? body.match(/^\[([ xX])\](?:[ \t]+(.*))?$/) : null
+    if (task) {
+      out.push(`<input type="checkbox" contenteditable="false" aria-label="${escapeHtml(task[2] || 'Task')}"${task[1] !== ' ' ? ' checked' : ''}>`)
+    }
+    const text = task ? task[2] || '' : body
+    out.push(text ? markdownInlineToHtml(text) : '<br>')
+  }
+  while (lists.length) closeList()
+  return { html: out.join(''), next: index }
+}
+
+export const markdownToWysiwygHtml = (markdown: string): string => {
+  const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n')
+  let first = 0
+  while (first < lines.length && MD_BLANK_LINE.test(lines[first])) first++
+  let last = lines.length - 1
+  while (last >= first && MD_BLANK_LINE.test(lines[last])) last--
+  if (first > last) return EMPTY_WYSIWYG_HTML
+
+  const slugCounts = new Map<string, number>()
+  const startsBlock = (index: number): boolean =>
+    MD_HEADING.test(lines[index]) || MD_LIST_ITEM.test(lines[index]) ||
+    findFenceClose(lines, index, last) !== -1 || isTableStart(lines, index, last)
+
+  const parseBlock = (index: number): MdBlockParse => {
+    const line = lines[index]
+    const fenceClose = findFenceClose(lines, index, last)
+    if (fenceClose !== -1) {
+      const code = lines.slice(index + 1, fenceClose).map((codeLine) => `${codeLine}\n`).join('')
+      return {
+        html: `<pre data-md-open="${escapeHtml(line)}" data-md-close="${escapeHtml(lines[fenceClose])}"><code>${escapeHtml(code)}</code></pre>`,
+        next: fenceClose + 1
+      }
+    }
+    if (isTableStart(lines, index, last)) {
+      let end = index + 2
+      while (end <= last && !MD_BLANK_LINE.test(lines[end]) && parseTableRow(lines[end]) &&
+        !MD_HEADING.test(lines[end]) && !MD_LIST_ITEM.test(lines[end]) && !MD_FENCE_OPEN.test(lines[end])) end++
+      const body = lines.slice(index + 2, end).map((row) => tableRowHtml(row, 'td')).join('')
+      return {
+        html: `<table data-md-delim="${escapeHtml(lines[index + 1])}"><thead>${tableRowHtml(line, 'th')}</thead>${body ? `<tbody>${body}</tbody>` : ''}</table>`,
+        next: end
+      }
+    }
+    const heading = line.match(MD_HEADING)
+    if (heading) {
+      const level = heading[1].length
+      const baseSlug = slugifyHeading(stripInlineMarkdownForToc(heading[2]) || heading[2])
       const seen = slugCounts.get(baseSlug) || 0
       slugCounts.set(baseSlug, seen + 1)
       const slug = seen > 0 ? `${baseSlug}-${seen + 1}` : baseSlug
-      out.push(
-        `<h${level} data-md-slug="${escapeHtml(slug)}">${markdownInlineToHtml(headingMatch[2])}</h${level}>`
-      )
-      continue
+      return { html: `<h${level} data-md-slug="${escapeHtml(slug)}">${markdownInlineToHtml(heading[2])}</h${level}>`, next: index + 1 }
     }
+    if (MD_LIST_ITEM.test(line)) return parseListBlock(lines, index, last)
 
-    const listMatch = line.match(/^([\t ]*)([-*+]|\d+\.)\s+(.*)$/)
-    if (listMatch) {
-      const indent = listMatch[1].replace(/\t/g, '    ').length
-      const tag = /^\d/.test(listMatch[2]) ? 'ol' : 'ul'
-      const ordinal = tag === 'ol' ? Number.parseInt(listMatch[2], 10) : 0
-      while (lists.length && lists[lists.length - 1].indent > indent) {
-        out.push(`</li></${lists[lists.length - 1].tag}>`)
-        lists.pop()
-      }
-      if (lists.length && lists[lists.length - 1].indent === indent && lists[lists.length - 1].tag !== tag) {
-        out.push(`</li></${lists[lists.length - 1].tag}>`)
-        lists.pop()
-      }
-      const current = lists[lists.length - 1]
-      if (!current || current.indent < indent) {
-        out.push(tag === 'ol' ? `<ol start="${ordinal}">` : '<ul>')
-        lists.push({ indent, tag, ordinal })
-        out.push('<li>')
-      } else {
-        out.push(`</li><li${tag === 'ol' && ordinal !== current.ordinal + 1 ? ` value="${ordinal}"` : ''}>`)
-        current.ordinal = ordinal
-      }
-      const task = listMatch[3].match(/^\[([ xX])\](?:\s+(.*))?$/)
-      if (task && tag === 'ul') {
-        out.push(`<input type="checkbox" contenteditable="false" aria-label="${escapeHtml(task[2] || 'Task')}"${task[1] !== ' ' ? ' checked' : ''}>`)
-      }
-      out.push(markdownInlineToHtml(task && tag === 'ul' ? task[2] || '' : listMatch[3]))
-      continue
+    // A paragraph keeps its source lines: soft breaks are plain <br>s, and each line's
+    // trailing spaces (a hard break when two or more) ride on the <br> after it.
+    let end = index + 1
+    while (end <= last && !MD_BLANK_LINE.test(lines[end]) && !startsBlock(end)) end++
+    const parts: string[] = []
+    let paragraphEnd = ''
+    for (let lineIndex = index; lineIndex < end; lineIndex++) {
+      const [text, trail] = splitTrailingWhitespace(lines[lineIndex])
+      parts.push(markdownInlineToHtml(text))
+      if (lineIndex < end - 1) parts.push(`<br${mdAttr('trail', trail, '')}>`)
+      else paragraphEnd = trail
     }
-
-    closeList()
-    if (line.length === 0) {
-      out.push(EMPTY_WYSIWYG_HTML)
-      continue
-    }
-    out.push(`<p>${markdownInlineToHtml(line)}</p>`)
+    return { html: `<p${mdAttr('end', paragraphEnd, '')}>${parts.join('')}</p>`, next: end }
   }
 
-  closeList()
-  if (out.length === 0) return EMPTY_WYSIWYG_HTML
-  return out.join('')
+  const out: Array<string | { html: string; attrs: string }> = []
+  const blocks: Array<{ html: string; attrs: string }> = []
+  let gap = '\n'
+  for (let index = first; index <= last;) {
+    if (MD_BLANK_LINE.test(lines[index])) {
+      out.push(EMPTY_WYSIWYG_HTML)
+      gap += `${lines[index]}\n`
+      index++
+      continue
+    }
+    const parsed = parseBlock(index)
+    const block = { html: parsed.html, attrs: blocks.length === 0 ? '' : mdAttr('gap', gap, '\n\n') }
+    blocks.push(block)
+    out.push(block)
+    gap = '\n'
+    index = parsed.next
+  }
+  blocks[0].attrs += mdAttr('bof', lines.slice(0, first).map((line) => `${line}\n`).join(''), '')
+  blocks[blocks.length - 1].attrs += mdAttr('eof', lines.slice(last + 1).map((line) => `\n${line}`).join(''), '')
+  return out
+    .map((item) => (typeof item === 'string' ? item : item.html.replace(/^<([a-z0-9]+)/, `<$1${item.attrs}`)))
+    .join('')
 }
 
 export const inlineNodeToMarkdown = (node: Node): string => {
@@ -1719,7 +1849,7 @@ export const inlineNodeToMarkdown = (node: Node): string => {
   if (!(node instanceof HTMLElement)) return ''
 
   const tag = node.tagName.toLowerCase()
-  if (tag === 'br') return '\n'
+  if (tag === 'br') return `${node.getAttribute('data-md-trail') ?? ''}\n`
   const inner = Array.from(node.childNodes).map(inlineNodeToMarkdown).join('')
   if (tag === 'strong' || tag === 'b') return `**${inner}**`
   if (tag === 'em' || tag === 'i') return `*${inner}*`
@@ -1732,6 +1862,99 @@ export const inlineNodeToMarkdown = (node: Node): string => {
   return inner
 }
 
+const listToMarkdown = (list: HTMLElement, parentLead: string, nested: boolean): string => {
+  const ordered = list.tagName === 'OL'
+  const lead = parentLead + (list.getAttribute('data-md-indent') ?? (nested ? '    ' : ''))
+  let ordinal = ordered ? Number.parseInt(list.getAttribute('start') || '1', 10) : 0
+  if (!Number.isFinite(ordinal)) ordinal = 1
+  return Array.from(list.children)
+    .filter((child): child is HTMLElement => child instanceof HTMLElement && child.tagName === 'LI')
+    .map((item) => {
+      const checkbox = Array.from(item.children).find((element): element is HTMLInputElement =>
+        element instanceof HTMLInputElement && element.type === 'checkbox')
+      if (ordered && item.hasAttribute('value')) {
+        const value = Number.parseInt(item.getAttribute('value') || '', 10)
+        if (Number.isFinite(value)) ordinal = value
+      }
+      const marker = ordered ? `${ordinal++}.` : item.getAttribute('data-md-marker') ?? '-'
+      const sublists = Array.from(item.children).filter((element): element is HTMLElement =>
+        element instanceof HTMLElement && (element.tagName === 'UL' || element.tagName === 'OL'))
+      const body = Array.from(item.childNodes)
+        .filter((part) => part !== checkbox && !sublists.includes(part as HTMLElement))
+        .map(inlineNodeToMarkdown).join('').trim()
+      const text = checkbox ? `[${checkbox.checked ? 'x' : ' '}]${body ? ` ${body}` : ''}` : body
+      const line = `${lead}${marker}${item.getAttribute('data-md-space') ?? ' '}${text}${item.getAttribute('data-md-trail') ?? ''}`
+      return [line, ...sublists.map((sublist) => listToMarkdown(sublist, lead, true))].join('\n')
+    })
+    .join('\n')
+}
+
+/** Text of a code block; a browser may put a <br> where Enter was pressed. */
+const preformattedText = (node: Node): string => {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent || ''
+  if (!(node instanceof HTMLElement)) return ''
+  if (node.tagName === 'BR') return '\n'
+  return Array.from(node.childNodes).map(preformattedText).join('')
+}
+
+/** A pipe is escaped only after an odd run of backslashes. */
+const endsInEscape = (text: string): boolean => {
+  let index = text.length
+  while (index > 0 && text[index - 1] === '\\') index--
+  return (text.length - index) % 2 === 1
+}
+
+const CELL_BLOCKS = 'div, p, ul, ol, li, blockquote, pre, h1, h2, h3, h4, h5, h6'
+
+/** A cell is one Markdown line, so lines the browser split into blocks need a space between them. */
+const tableCellText = (cell: Element): string => {
+  const content = cell.cloneNode(true) as Element
+  for (const block of content.querySelectorAll(CELL_BLOCKS)) {
+    if (block.previousSibling) block.before('\n')
+    if (block.nextSibling) block.after('\n')
+  }
+  return Array.from(content.childNodes).map(inlineNodeToMarkdown).join('').replace(/\s*\n\s*/g, ' ').trim()
+}
+
+const tableRowToMarkdown = (row: Element): string => {
+  const lead = row.getAttribute('data-md-lead')
+  const trail = row.getAttribute('data-md-trail')
+  const cells = Array.from(row.children)
+    .filter((cell) => cell.tagName === 'TD' || cell.tagName === 'TH')
+    .map((cell, index, columns) => {
+      const text = tableCellText(cell)
+      const escaped = text.split('|').map((part, i, parts) =>
+        i === parts.length - 1 || endsInEscape(part) ? part : part + '\\'
+      ).join('|')
+      const padded = `${cell.getAttribute('data-md-pl') ?? ' '}${escaped}${cell.getAttribute('data-md-pr') ?? ' '}`
+      // Keep the separator distinct from a backslash typed at the end of a cell.
+      const followedByPipe = index < columns.length - 1 || trail != null
+      return followedByPipe && endsInEscape(padded) ? padded + ' ' : padded
+    })
+  // Empty outer cells need an explicit edge or the parser treats them as padding.
+  const left = lead != null ? lead + '|' : cells[0]?.trim() === '' ? '|' : ''
+  const right = trail != null ? '|' + trail : cells[cells.length - 1]?.trim() === '' ? '|' : ''
+  return left + cells.join('|') + right
+}
+
+/** Widen a fence only if an edited line would otherwise close it early. */
+const fencedCodeToMarkdown = (open: string, code: string, close: string): string => {
+  const marker = open.match(MD_FENCE_OPEN)?.[1]
+  if (marker) {
+    let width = marker.length
+    for (const line of code.split('\n')) {
+      const run = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/)?.[1]
+      if (run && run[0] === marker[0]) width = Math.max(width, run.length + 1)
+    }
+    if (width > marker.length) {
+      const wider = marker[0].repeat(width)
+      open = open.replace(marker, wider)
+      close = close.replace(/`+|~+/, (run) => run.length < width ? wider : run)
+    }
+  }
+  return open + '\n' + code + (code && !code.endsWith('\n') ? '\n' : '') + close
+}
+
 export const blockNodeToMarkdown = (node: Node): string => {
   if (node.nodeType === Node.TEXT_NODE) {
     const text = String(node.textContent || '').trim()
@@ -1740,39 +1963,42 @@ export const blockNodeToMarkdown = (node: Node): string => {
   if (!(node instanceof HTMLElement)) return ''
 
   const tag = node.tagName.toLowerCase()
+  if (tag === 'ul' || tag === 'ol') return listToMarkdown(node, '', false)
+  if (tag === 'pre') {
+    const open = node.getAttribute('data-md-open')
+    const close = node.getAttribute('data-md-close')
+    if (open == null || close == null) {
+      const text = String(node.textContent || '').replace(/\u00A0/g, ' ').trim()
+      return text ? `\`\`\`\n${text}\n\`\`\`` : ''
+    }
+    return fencedCodeToMarkdown(open, preformattedText(node), close)
+  }
+  if (tag === 'table') {
+    const rows = Array.from(node.querySelectorAll('tr')).map(tableRowToMarkdown)
+    if (rows.length === 0) return ''
+    const columns = node.querySelector('tr')?.children.length ?? 1
+    rows.splice(1, 0, node.getAttribute('data-md-delim') ?? `|${' --- |'.repeat(columns)}`)
+    return rows.join('\n')
+  }
   const inline = Array.from(node.childNodes).map(inlineNodeToMarkdown).join('').trim()
   if (/^h[1-6]$/.test(tag)) {
     const level = Number(tag.slice(1))
     return `${'#'.repeat(level)} ${inline}`.trim()
   }
-  if (tag === 'ul' || tag === 'ol') {
-    let ordinal = tag === 'ol' ? Number.parseInt(node.getAttribute('start') || '1', 10) : 0
-    if (!Number.isFinite(ordinal)) ordinal = 1
-    const items = Array.from(node.children)
-      .filter((child) => child.tagName.toLowerCase() === 'li')
-      .map((child) => {
-        const checkbox = Array.from(child.children).find((element): element is HTMLInputElement =>
-          element instanceof HTMLInputElement && element.type === 'checkbox')
-        if (tag === 'ol' && child.hasAttribute('value')) {
-          const value = Number.parseInt(child.getAttribute('value') || '', 10)
-          if (Number.isFinite(value)) ordinal = value
-        }
-        const prefix = tag === 'ol' ? `${ordinal++}. ` : checkbox ? `- [${checkbox.checked ? 'x' : ' '}] ` : '- '
-        const body = Array.from(child.childNodes).filter((part) =>
-          !(part instanceof HTMLElement && (part.tagName === 'UL' || part.tagName === 'OL' || part === checkbox)))
-          .map(inlineNodeToMarkdown).join('').trim()
-        const nested = Array.from(child.children).filter((element) => element.tagName === 'UL' || element.tagName === 'OL')
-          .map(blockNodeToMarkdown).map((text) => text.split('\n').map((line) => `    ${line}`).join('\n')).join('\n')
-        return `${prefix}${body}${nested ? `\n${nested}` : ''}`.trimEnd()
-      })
-      .filter(Boolean)
-    return items.join('\n')
-  }
-  if (tag === 'pre') {
-    const text = String(node.textContent || '').replace(/\u00A0/g, ' ').trim()
-    return text ? `\`\`\`\n${text}\n\`\`\`` : ''
-  }
-  return inline
+  return inline ? `${inline.replace(/\n{3,}/g, '\n\n')}${node.getAttribute('data-md-end') ?? ''}` : ''
+}
+
+const isParagraphNode = (node: Node): boolean =>
+  node instanceof HTMLElement && (node.tagName === 'P' || node.tagName === 'DIV')
+
+/** The text between two blocks: its source spacing, or a paragraph break for new content. */
+const markdownBlockSeparator = (previous: Node, node: Node): string => {
+  const gap = node instanceof HTMLElement ? node.getAttribute('data-md-gap') : null
+  if (gap == null) return '\n\n'
+  // Enter copies a paragraph's attributes onto the new one, and the source never
+  // puts two paragraphs one line apart (that would be one paragraph).
+  if (gap === '\n' && isParagraphNode(previous) && isParagraphNode(node)) return '\n\n'
+  return gap
 }
 
 export const wysiwygHtmlToMarkdown = (html: string): string => {
@@ -1789,18 +2015,24 @@ export const wysiwygHtmlToMarkdown = (html: string): string => {
   if (!root) return ''
 
   const blocks = Array.from(root.childNodes)
-    .map(blockNodeToMarkdown)
-    .map((line) => line.trim())
-    .filter(Boolean)
+    .map((node) => ({ node, text: blockNodeToMarkdown(node) }))
+    .filter(({ text }) => text.trim() !== '')
+  if (blocks.length === 0) return ''
+  const attr = (node: Node, name: string): string =>
+    (node instanceof HTMLElement ? node.getAttribute(name) : null) ?? ''
 
-  return blocks.join('\n\n').replace(/\n{3,}/g, '\n\n').trim()
+  let markdown = attr(blocks[0].node, 'data-md-bof')
+  blocks.forEach(({ node, text }, index) => {
+    if (index > 0) markdown += markdownBlockSeparator(blocks[index - 1].node, node)
+    markdown += text
+  })
+  return markdown + attr(blocks[blocks.length - 1].node, 'data-md-eof')
 }
 
 /**
  * A Rich edit re-serializes the whole note through wysiwygHtmlToMarkdown, so it is
- * only lossless (ADR-031) when that round trip reproduces the Markdown. Tables, code
- * fences and hard line breaks don't survive it yet. Outer blank lines and harmless
- * spacing (see withoutHarmlessRichSpacing) are ignored.
+ * only lossless (ADR-031) when that round trip reproduces the Markdown. Outer blank lines
+ * and harmless spacing (see withoutHarmlessRichSpacing) are ignored.
  */
 export const richEditKeepsMarkdown = (markdown: string): boolean => {
   // Indentation on the first content line can mark a code block.

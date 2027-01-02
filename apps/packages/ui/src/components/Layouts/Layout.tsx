@@ -1,3 +1,5 @@
+import { RouteLeaveScope } from "@/context/route-leave-actions"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import { HistorySelectionProvider, useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
@@ -5,8 +7,9 @@ import { WorkspaceChatRouteSearchContext } from "@/hooks/chat/useWorkspaceChatCh
 import { formatSelectedHistory } from "@/db/dexie/helpers"
 import React, { lazy, Suspense, useContext, useState } from "react"
 
-import { Drawer, Tooltip, message } from "antd"
+import { Drawer, Tooltip } from "antd"
 import { EraserIcon, XIcon } from "lucide-react"
+import { WorkspaceSkipLink } from "../Common/WorkspaceFrame"
 import { IconButton } from "../Common/IconButton"
 import { useLocation, useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
@@ -139,6 +142,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const setChatSidebarCollapsed = useLayoutUiStore(
     (state) => state.setChatSidebarCollapsed
   )
+  const message = useAnnouncingMessage()
   const { t } = useTranslation(["option", "common", "settings"])
   const navigate = useNavigate()
   const modelSettingsDialog = useModelSettingsOverlayState()
@@ -149,7 +153,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const isMobile = useMobile()
   useServerOnline()
   const location = useLocation()
-  const drawerKind = useSidebarDrawerKind(location.pathname, showChatSidebar, isMobile, setSidebarOpen)
+  const { drawerKind, runAfterDrawerClose, afterOpenChange } = useSidebarDrawerKind(location.pathname, showChatSidebar, isMobile, setSidebarOpen)
   const sidebarRouteKey = JSON.stringify([
     location.key,
     location.pathname,
@@ -374,12 +378,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
       >
         {/* A bypass link is only useful as the FIRST focusable element -
             before the sidebar and header it exists to skip (#2889). */}
-        <a
-          href="#main-content"
-          className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-md focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:text-text focus:shadow"
-        >
-          Skip to main content
-        </a>
+        <WorkspaceSkipLink targetId="main-content" label="Skip to main content" />
         {/* Persistent ChatSidebar when feature flag enabled */}
         {shouldRenderChatSidebar && (
           <ChatSidebar
@@ -446,6 +445,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
               closeIcon={null}
               onClose={() => setSidebarOpen(false)}
               open={sidebarOpen}
+              afterOpenChange={afterOpenChange}
               forceRender={quickChatOpen}
             >
               <ChatSidebar
@@ -453,6 +453,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
                 collapsed={false}
                 openResetKey={chatSidebarOpenResetKey}
                 onToggleCollapse={() => setSidebarOpen(false)}
+                runAfterDrawerClose={runAfterDrawerClose}
                 onConversationSelected={() => setSidebarOpen(false)}
               />
             </Drawer>
@@ -776,11 +777,13 @@ function RootLayoutShell({
   const content = (
     <DemoModeProvider>
       <LayoutShellContext.Provider value={shellContextValue}>
-        <OptionLayoutInner
-          {...props}
-          hideHeader={effectiveHideHeader}
-          hideSidebar={effectiveHideSidebar}
-        />
+        <RouteLeaveScope>
+          <OptionLayoutInner
+            {...props}
+            hideHeader={effectiveHideHeader}
+            hideSidebar={effectiveHideSidebar}
+          />
+        </RouteLeaveScope>
       </LayoutShellContext.Provider>
     </DemoModeProvider>
   )

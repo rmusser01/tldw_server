@@ -1,3 +1,6 @@
+import { toReplyTargetPreview } from "@/utils/plain-text-preview"
+import { ChatErrorDetails } from "./ChatErrorDetails"
+import { borderRadius } from "@/styles/tokens/borders"
 import { SavedChatFiles } from "./SavedChatFiles"
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
@@ -22,9 +25,7 @@ import { useTranslation } from "react-i18next"
 import { useTTS, type TtsClipMeta } from "@/hooks/useTTS"
 import { useChatMoodBadgePreference } from "@/hooks/useChatMoodBadgePreference"
 import { tagColors } from "@/utils/color"
-import { removeModelSuffix } from "@/db/dexie/models"
-import { formatChatMessageAuthorName } from "@/utils/chat-model-label"
-import { isAutoModelId } from "@/utils/resolve-api-provider"
+import { formatChatMessageAuthorName, resolveReplyModel } from "@/utils/chat-model-label"
 import {
   parseReasoning, isReasoningStarted, isReasoningOnlyResponse, MISSING_FINAL_ANSWER_MESSAGE
 } from "@/libs/reasoning"
@@ -35,7 +36,7 @@ import {
 import { formatChatErrorActionText } from "@/utils/chat-error-copy"
 import { useStorage } from "@plasmohq/storage/hook"
 import { PlaygroundUserMessageBubble } from "./PlaygroundUserMessage"
-import { resolveAssistantDisplayName, USER_TURN_TINT_STYLE } from "./turn-presentation"
+import { MARKDOWN_BASE_CLASSES, resolveAssistantDisplayName, USER_TURN_TINT_STYLE } from "./turn-presentation"
 import { DocumentProcessingTurn } from "./DocumentProcessingTurn"
 import { ChatProviderEndpoint } from "./ChatProviderEndpoint"
 import { copyToClipboard } from "@/utils/clipboard"
@@ -109,6 +110,7 @@ import {
   resolveImageGenerationMetadata,
   type ImageGenerationRequestSnapshot
 } from "@/utils/image-generation-chat"
+import { isLocalRagDiagnosticInfo } from "@/utils/local-rag-diagnostic"
 import { hasVisibleAssistantResponse } from "./message-visibility"
 import { isDeepResearchCompletionMetadata } from "@/components/Option/Playground/research-chat-context"
 import {
@@ -123,6 +125,12 @@ import {
   CHAT_CHARACTER_IMAGE_OPACITY_ALPHA,
   CHAT_MESSAGE_OPACITY_ALPHA
 } from "@/services/settings/chat-opacity-css-vars"
+
+const variantActionClass =
+  "min-h-7 max-w-full rounded-lg border [@media(pointer:coarse)]:min-h-11 text-control"
+
+const warningActionClass =
+  "min-h-11 rounded-lg border border-warn/40 bg-surface px-2 py-1 text-control font-medium text-warn transition hover:bg-warn/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
 
 const Markdown = React.lazy(() => import("../../Common/Markdown"))
 const MarkdownHeadingScope = React.lazy(() =>
@@ -201,45 +209,28 @@ const ErrorBubble: React.FC<{
   toggleLabels: { show: string; hide: string }
   recoveryActions?: MessageRecoveryAction[]
 }> = ({ payload, toggleLabels, recoveryActions = [] }) => {
-  const [showDetails, setShowDetails] = React.useState(false)
-
   return (
     <div
-      role="alert"
-      aria-live="assertive"
       data-chat-error-bubble=""
       className="rounded-md border border-danger/30 bg-danger/10 p-3 text-sm text-text">
-      <p className="font-semibold">{payload.summary}</p>
-      {payload.hint && (
-        <p className="mt-1 text-xs text-text">
-          {payload.hint}
-        </p>
-      )}
-      {payload.provider && <ChatProviderEndpoint provider={payload.provider} />}
+      <div role="alert" aria-live="assertive">
+        <p className="font-semibold">{payload.summary}</p>
+        {payload.hint && <p className="mt-1 text-xs text-text">{payload.hint}</p>}
+        {payload.provider && <ChatProviderEndpoint provider={payload.provider} />}
+        {recoveryActions.length > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {recoveryActions.map((action) => (
+              <RecoveryActionButton
+                key={action.id}
+                action={action}
+                className="min-h-11 rounded-lg border border-danger/40 bg-surface px-2 py-1 text-control font-medium text-text transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
+              />
+            ))}
+          </div>
+        )}
+      </div>
       {payload.detail && (
-        <button
-          type="button"
-          onClick={() => setShowDetails((prev) => !prev)}
-          title={showDetails ? toggleLabels.hide : toggleLabels.show}
-          className="mt-2 min-h-11 text-xs font-medium text-text underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8">
-          {showDetails ? toggleLabels.hide : toggleLabels.show}
-        </button>
-      )}
-      {showDetails && payload.detail && (
-        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-danger/10 p-2 text-xs text-text">
-          {payload.detail}
-        </pre>
-      )}
-      {recoveryActions.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          {recoveryActions.map((action) => (
-            <RecoveryActionButton
-              key={action.id}
-              action={action}
-              className="min-h-11 rounded border border-danger/40 bg-surface px-2 py-1 text-[11px] font-medium text-text transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
-            />
-          ))}
-        </div>
+        <ChatErrorDetails key={payload.detail} detail={payload.detail} labels={toggleLabels} />
       )}
     </div>
   )
@@ -263,7 +254,7 @@ const EmptyAssistantResponseNotice: React.FC<{
           <RecoveryActionButton
             key={action.id}
             action={action}
-            className="rounded border border-warn/40 bg-surface px-2 py-1 text-[11px] font-medium text-warn transition hover:bg-warn/10"
+            className={warningActionClass}
           />
         ))}
       </div>
@@ -508,7 +499,6 @@ const arePlaygroundMessagePropsEqual = (prev: Props, next: Props): boolean => {
 const PlaygroundMessageImpl = (props: Props) => {
   const [sourcesExpanded, setSourcesExpanded] = useState<boolean | null>(null)
   const articleRef = useRef<HTMLElement | null>(null)
-  const copyFeedback = useCopyFeedback(2000)
   const [editPresentation, setEditPresentation] = React.useState<"flat" | "bubble" | null>(null)
   const [reasoningEditIndex, setReasoningEditIndex] = React.useState<number | null>(null)
   const editMode = editPresentation !== null
@@ -635,7 +625,7 @@ const PlaygroundMessageImpl = (props: Props) => {
   const responsePending = Boolean(props.isPending) && !detachedResponse
 
   const errorPayload = decodeChatErrorPayload(props.message)
-  const errorFriendlyText = errorPayload ? formatChatErrorActionText(errorPayload) : null
+  const errorFriendlyText = errorPayload ? formatChatErrorActionText(errorPayload, t) : null
   const savedGeneration = React.useMemo(
     () =>
       props.isBot &&
@@ -658,22 +648,10 @@ const PlaygroundMessageImpl = (props: Props) => {
   const savedPartialCopy = savedPartialStatus
     ? savedPartialStatusCopy[savedPartialStatus]
     : liveOutputLimited ? savedPartialStatusCopy.lengthLive : null
-  const resolvedResponseModel = React.useMemo(() => {
-    if (savedGeneration?.model) return savedGeneration.model
-    const info = props.generationInfo as Record<string, unknown> | undefined
-    if (!info) return null
-    const raw =
-      info.model ??
-      info.model_name ??
-      info.resolved_model ??
-      info.resolvedModel ??
-      (info.routing as Record<string, unknown> | undefined)?.resolved_model ??
-      (info.routing as Record<string, unknown> | undefined)?.model
-    if (typeof raw !== "string" || raw.trim().length === 0) return null
-    return removeModelSuffix(
-      raw.trim().replace(/accounts\/[^/]+\/models\//g, "")
-    )
-  }, [props.generationInfo, savedGeneration])
+  const resolvedResponseModel = React.useMemo(
+    () => resolveReplyModel(savedGeneration?.model, props.generationInfo),
+    [props.generationInfo, savedGeneration?.model]
+  )
   const messageUsage = React.useMemo(
     () => resolveMessageUsage(props.generationInfo),
     [props.generationInfo]
@@ -755,26 +733,6 @@ const PlaygroundMessageImpl = (props: Props) => {
     partialResponseSaved &&
     !interruptedGeneration &&
     !errorPayload
-  // A reply that finished cleanly is announced once. In a transcript with an
-  // announcer (/chat, side panel), "Response complete" comes from outside the
-  // log; elsewhere the message keeps its own (AX-11).
-  const replyAnnouncer = useChatReplyAnnouncer()
-  const observedReplyId = props.isBot && isLastMessage && !detachedResponse
-    ? JSON.stringify([
-        props.conversationInstanceId,
-        props.serverChatId ?? props.historyId,
-        props.messageId ?? props.serverMessageId ?? props.currentMessageIndex
-      ])
-    : null
-  const completionKey = useChatReplyCompletion({
-    replyId: observedReplyId,
-    variant: props.activeVariantIndex ?? 0,
-    generating: responseStreaming || responseProcessing,
-    successful: !interruptedGeneration && !showPartialSaveMarker && !savedPartialCopy && !errorPayload
-  })
-  useEffect(() => {
-    if (completionKey) replyAnnouncer?.announceComplete(completionKey)
-  }, [completionKey, replyAnnouncer])
   const hasVisibleAssistantResponseContent = hasVisibleAssistantResponse({
     message: props.message,
     message_type: props.message_type,
@@ -812,8 +770,8 @@ const PlaygroundMessageImpl = (props: Props) => {
     [props.message, props.searchQuery]
   )
   const fallbackAudit = React.useMemo(
-    () => resolveFallbackAudit(props.generationInfo),
-    [props.generationInfo]
+    () => resolveFallbackAudit(props.generationInfo, savedGeneration),
+    [props.generationInfo, savedGeneration]
   )
   const fallbackAuditPolicyLabel = React.useMemo(() => {
     if (!fallbackAudit) return null
@@ -1057,7 +1015,7 @@ const PlaygroundMessageImpl = (props: Props) => {
   const hasMessageKeyboardShortcuts =
     (canSwipePrev || canSwipeNext) ||
     Boolean(props.onNewBranch) ||
-    Boolean(props.isBot && props.onRegenerate)
+    Boolean(props.isBot && props.onRegenerate && !props.hideEditAndRegenerate)
   const handleMessageShortcut = React.useCallback(
     (event: React.KeyboardEvent<HTMLElement>) => {
       const action = resolvePlaygroundMessageShortcutAction(event.nativeEvent)
@@ -1085,7 +1043,7 @@ const PlaygroundMessageImpl = (props: Props) => {
         return
       }
       if (action === "regenerate") {
-        if (!props.isBot || !props.onRegenerate || props.regenerateDisabledReason) return
+        if (!props.isBot || !props.onRegenerate || props.hideEditAndRegenerate || props.regenerateDisabledReason) return
         event.preventDefault()
         props.onRegenerate()
         articleRef.current?.focus()
@@ -1097,6 +1055,7 @@ const PlaygroundMessageImpl = (props: Props) => {
       props.isBot,
       props.onNewBranch,
       props.onRegenerate,
+      props.hideEditAndRegenerate,
       props.regenerateDisabledReason,
       props.onSwipeNext,
       props.onSwipePrev
@@ -1321,20 +1280,6 @@ const PlaygroundMessageImpl = (props: Props) => {
     !props.compareSelectable &&
     !props.message_type?.startsWith("compare")
 
-  const buildReplyPreview = React.useCallback(
-    (value: string) => {
-      const collapsed = value.replace(/\s+/g, " ").trim()
-      if (!collapsed) {
-        return t("common:replyTargetFallback", "Message")
-      }
-      if (collapsed.length > 140) {
-        return `${collapsed.slice(0, 137)}...`
-      }
-      return collapsed
-    },
-    [t]
-  )
-
   const {
     trackCopy,
     trackSourcesExpanded,
@@ -1381,28 +1326,37 @@ const PlaygroundMessageImpl = (props: Props) => {
     if (!replyId) return
     setReplyTarget({
       id: replyId,
-      preview: buildReplyPreview(errorFriendlyText || props.message),
+      preview: toReplyTargetPreview(
+        errorFriendlyText || props.message, resolvedRole, t("common:replyTargetFallback", "Message")
+      ),
       name: props.name,
       isBot: props.isBot
     })
   }, [
     replyId,
     setReplyTarget,
-    buildReplyPreview,
+    resolvedRole,
+    t,
     errorFriendlyText,
     props.message,
     props.name,
     props.isBot
   ])
 
+  const copyText = errorFriendlyText || props.message
+  const copySource = React.useMemo(
+    () => ({ messageKey, copyText, copyAsFormattedText }),
+    [messageKey, copyText, copyAsFormattedText]
+  )
+  const copyFeedback = useCopyFeedback(2000, copySource)
   const runCopy = copyFeedback.run
   const handleCopy = React.useCallback(async () => {
     const copied = await runCopy(() => copyToClipboard({
-      text: errorFriendlyText || props.message,
+      text: copyText,
       formatted: copyAsFormattedText
     }))
     if (copied) trackCopy()
-  }, [copyAsFormattedText, errorFriendlyText, props.message, runCopy, trackCopy])
+  }, [copyAsFormattedText, copyText, runCopy, trackCopy])
 
   const handleGenerateDocument = React.useCallback(() => {
     if (!props.serverChatId || typeof window === "undefined") return
@@ -2088,17 +2042,38 @@ const PlaygroundMessageImpl = (props: Props) => {
     : "flex opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
   const showInlineActions = !props.isProcessing && !editMode && reasoningEditIndex === null
   const canEditReasoning = showInlineActions && !props.hideEditAndRegenerate && !responseStreaming
+  const incompleteResponse = Boolean(errorPayload || interruptedGeneration || showPartialSaveMarker || savedPartialCopy)
   const showEmptyAssistantResponse =
     props.isBot &&
     !isSystemMessage &&
     !responseStreaming &&
     !responseProcessing &&
-    !errorPayload &&
-    !interruptedGeneration &&
-    !showPartialSaveMarker &&
-    !savedPartialCopy &&
+    !incompleteResponse &&
     !isImageGenerationAssistantEvent &&
     !hasVisibleAssistantResponseContent
+
+  const localSourceNotice = !props.serverMessageId && isLocalRagDiagnosticInfo(props.generationInfo)
+  // A reply that finished cleanly is announced once. In a transcript with an
+  // announcer (/chat, side panel), "Response complete" comes from outside the
+  // log; elsewhere the message keeps its own (AX-11).
+  const replyAnnouncer = useChatReplyAnnouncer()
+  const observedReplyId = props.isBot && !isSystemMessage && isLastMessage && !detachedResponse
+    ? JSON.stringify([
+        props.conversationInstanceId,
+        props.serverChatId ?? props.historyId,
+        props.messageId ?? props.serverMessageId ?? props.currentMessageIndex
+      ])
+    : null
+  const completionKey = useChatReplyCompletion({
+    content: props,
+    replyId: observedReplyId,
+    variant: props.activeVariantIndex ?? 0,
+    generating: responseStreaming || responseProcessing,
+    successful: !incompleteResponse && !showEmptyAssistantResponse && !localSourceNotice
+  })
+  useEffect(() => {
+    if (completionKey) replyAnnouncer?.announceComplete(completionKey)
+  }, [completionKey, replyAnnouncer])
 
   const handleThumbUp = React.useCallback(() => {
     void submitThumb("up")
@@ -2329,10 +2304,12 @@ const PlaygroundMessageImpl = (props: Props) => {
     total: props.totalMessages
   }) as string
   const useTranscriptHeadings =
-    props.dynamicUISurface === "web-chat" || props.dynamicUISurface === "extension-sidepanel"
+    props.dynamicUISurface === "web-chat" || props.dynamicUISurface === "extension-sidepanel" ||
+    props.dynamicUISurface === "workspace"
   const messageAuthor = props.isBot
     ? formatChatMessageAuthorName(resolvedModelName || props.name)
     : userDisplayName.trim() || t("common:you", "You")
+  const TurnHeading = props.headingOffset ? "h3" : "h2"
   let transcriptHeading: string | undefined
   if (useTranscriptHeadings) {
     const speaker = isSystemMessage
@@ -2394,8 +2371,6 @@ const PlaygroundMessageImpl = (props: Props) => {
     )
   }
 
-  const MARKDOWN_BASE_CLASSES =
-    "prose break-words text-message dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark max-w-none"
   const hasSources = props.isBot && Boolean(props?.sources?.length)
   const messageSpacing = isWebChat
     ? `gap-2 px-4 pt-3 ${hasSources ? "pb-4" : "pb-2.5"}`
@@ -2432,7 +2407,7 @@ const PlaygroundMessageImpl = (props: Props) => {
     <button
       type="button"
       onClick={() => setIsAvatarPreviewOpen(true)}
-      className="relative hidden h-40 w-28 shrink-0 overflow-hidden rounded-2xl border border-border/60 bg-surface/30 shadow-sm transition hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-focus sm:block md:h-52 md:w-36"
+      className="relative hidden h-40 w-28 shrink-0 overflow-hidden rounded-lg border border-border/60 bg-surface/30 shadow-sm transition hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-focus sm:block md:h-52 md:w-36"
       aria-label={t("playground:previewCharacterAvatar", {
         defaultValue: "Preview character avatar"
       }) as string}
@@ -2464,7 +2439,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           <button
             type="button"
             onClick={() => setIsAvatarPreviewOpen(true)}
-            className="rounded-full focus:outline-none focus:ring-2 focus:ring-focus"
+            className={`${borderRadius.full} focus:outline-none focus:ring-2 focus:ring-focus`}
             aria-label={t("playground:previewCharacterAvatar", {
               defaultValue: "Preview character avatar"
             }) as string}
@@ -2500,9 +2475,7 @@ const PlaygroundMessageImpl = (props: Props) => {
   const replyModelLabel = messageRole === "assistant"
     ? formatChatMessageAuthorName(resolvedResponseModel)
     : ""
-  const articleAriaLabel = replyModelLabel &&
-    replyModelLabel.toLowerCase() !== "unknown" &&
-    !isAutoModelId(replyModelLabel)
+  const articleAriaLabel = replyModelLabel
     ? t("playground:replyModelAriaLabel", "{{message}}, model {{model}}", {
         message: messageAriaLabel,
         model: replyModelLabel
@@ -2522,7 +2495,8 @@ const PlaygroundMessageImpl = (props: Props) => {
       data-search-match={props.searchMatch || undefined}
       aria-label={articleAriaLabel}
       aria-busy={responseStreaming && props.isBot && isLastMessage ? true : undefined}
-      tabIndex={hasMessageKeyboardShortcuts ? 0 : undefined}
+      data-transcript-message={useTranscriptHeadings ? "" : undefined}
+      tabIndex={hasMessageKeyboardShortcuts ? 0 : useTranscriptHeadings ? -1 : undefined}
       onKeyDown={hasMessageKeyboardShortcuts ? handleMessageShortcut : undefined}
       className={`group relative flex w-full max-w-5xl flex-col items-end justify-center text-text ${
         props.messageView === "transcript"
@@ -2541,7 +2515,7 @@ const PlaygroundMessageImpl = (props: Props) => {
             ? "rounded-lg ring-1 ring-primary/35 ring-offset-1 ring-offset-bg"
             : ""
       }`}>
-      {transcriptHeading && <h2 className="sr-only">{transcriptHeading}</h2>}
+      {transcriptHeading && <TurnHeading className="sr-only">{transcriptHeading}</TurnHeading>}
       <SavedChatFiles chatId={props.serverChatId} messageId={props.serverMessageId} supplied={props.savedChatFiles} scope={props.scope}/>
       {/* "Generating..." indicator while streaming on the latest assistant message */}
       {isActiveResponse && !props.message && (
@@ -2563,7 +2537,7 @@ const PlaygroundMessageImpl = (props: Props) => {
               onClick={props.onStopStreaming}
               data-testid="chat-message-stop-streaming"
               title={t("playground:composer.stopStreaming") as string}
-              className="rounded-md border border-border bg-surface/70 p-1 text-text backdrop-blur hover:bg-surface">
+              className="rounded-lg border border-border bg-surface/70 p-1 text-text backdrop-blur hover:bg-surface">
               <StopCircleIcon className="w-5 h-5" />
               <span className="sr-only">{t("playground:composer.stopStreaming")}</span>
             </button>
@@ -2601,16 +2575,16 @@ const PlaygroundMessageImpl = (props: Props) => {
                     • {messageTimestamp}
                   </span>
                 )}
-                {props.isBot && !isSystemMessage && resolvedResponseModel && (
+                {replyModelLabel && (
                   <span
                     data-testid="message-model-badge"
-                    className="inline-flex items-center rounded-full border border-border bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted"
+                    className="inline-flex items-center rounded-full border border-border bg-surface2 px-1.5 py-0.5 text-caption font-medium text-text-muted"
                     title={
                       savedGeneration?.provider && savedGeneration?.model
-                        ? `${savedGeneration.provider} · ${resolvedResponseModel}`
-                        : resolvedResponseModel
+                        ? `${savedGeneration.provider} · ${replyModelLabel}`
+                        : replyModelLabel
                     }>
-                    {resolvedResponseModel}
+                    {replyModelLabel}
                   </span>
                 )}
                 {props.isBot && !isSystemMessage && showMoodBadge && moodBadgeLabel && (
@@ -2646,7 +2620,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                             ? compareSelectedLabel
                             : compareLabel
                         }
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium border transition ${
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium border transition ${
                           props.compareSelected
                             ? "bg-primary text-primary-foreground border-primary"
                             : "bg-primary/10 text-primary border-primary/30"
@@ -2668,14 +2642,14 @@ const PlaygroundMessageImpl = (props: Props) => {
                     {props.compareError && (
                       <div
                         aria-label={compareErrorLabel}
-                        className="flex items-center gap-2 rounded-md border border-danger/30 bg-danger/5 px-3 py-2">
+                        className="flex flex-wrap items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 [overflow-wrap:anywhere] px-3 py-2">
                         <AlertTriangle className="h-4 w-4 flex-shrink-0 text-danger" aria-hidden="true" />
                         <div className="min-w-0 flex-1">
                           <p className="text-xs font-medium text-danger">
                             {t("playground:compareErrorTitle", "Response failed")}
                           </p>
                           {props.compareErrorModelLabel && (
-                            <p className="text-[10px] text-text-muted">
+                            <p className="text-caption text-text-muted">
                               {props.compareErrorModelLabel}
                             </p>
                           )}
@@ -2684,7 +2658,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           <button
                             type="button"
                             onClick={props.onCompareRetry}
-                            className="rounded border border-danger/30 px-2 py-0.5 text-[10px] text-danger hover:bg-danger/10"
+                            className={`${variantActionClass} border-danger/30 px-2 py-0.5 text-danger hover:bg-danger/10`}
                           >
                             {t("playground:compareRetry", "Retry")}
                           </button>
@@ -2765,7 +2739,7 @@ const PlaygroundMessageImpl = (props: Props) => {
             >
               <div
                 data-testid="message-fallback-audit"
-                className="text-[11px] text-text-muted"
+                className="text-caption text-text-muted"
               >
                 {fallbackAudit.resolvedTarget && (
                   <span>
@@ -2794,7 +2768,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           {isImageGenerationAssistantEvent && imageGenerationEventSummary && (
             <div
               data-testid="playground-image-event-card"
-              className="rounded-md border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-text"
+              className="min-w-0 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-caption text-text [overflow-wrap:anywhere]"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-primaryStrong">
@@ -2805,13 +2779,13 @@ const PlaygroundMessageImpl = (props: Props) => {
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {imageGenerationEventSummary.sourceLabel && (
-                    <span className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-[11px] text-primaryStrong">
+                    <span className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-caption text-primaryStrong">
                       {imageGenerationEventSummary.sourceLabel}
                     </span>
                   )}
                   {imageGenerationEventSummary.syncLabel && (
                     <span
-                      className={`rounded-full border px-2 py-0.5 text-[11px] ${
+                      className={`rounded-full border px-2 py-0.5 text-caption ${
                         imageGenerationEventSummary.syncStatus === "failed"
                           ? "border-danger/40 bg-danger/10 text-danger"
                           : imageGenerationEventSummary.syncStatus === "synced"
@@ -2834,14 +2808,14 @@ const PlaygroundMessageImpl = (props: Props) => {
                 {imageGenerationEventSummary.chips.map((chip, index) => (
                   <span
                     key={`img-event-chip-${index}-${chip}`}
-                    className="rounded-full border border-border/70 bg-surface px-2 py-0.5 text-[11px] text-text-muted"
+                    className="rounded-full border border-border/70 bg-surface px-2 py-0.5 text-caption text-text-muted"
                   >
                     {chip}
                   </span>
                 ))}
               </div>
               {imageGenerationEventSummary.refineLabel && (
-                <div className="mt-2 text-[11px] text-text-muted">
+                <div className="mt-2 text-caption text-text-muted">
                   {imageGenerationEventSummary.refineLabel}
                 </div>
               )}
@@ -2850,7 +2824,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                   data-testid="playground-image-variant-strip"
                   className="mt-3 rounded-md border border-border/70 bg-surface/50 p-2"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
                     <span className="font-medium text-text-muted">
                       {String(
                         t(
@@ -2868,7 +2842,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                         <button
                           type="button"
                           data-testid="playground-image-variant-keep-active"
-                          className="rounded border border-success/35 bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success hover:bg-success/15"
+                          className={`${variantActionClass} border-primary bg-surface px-2 py-0.5 font-medium text-primary hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-surface`}
                           onClick={() =>
                             props.onKeepImageVariant?.({
                               messageId: props.messageId,
@@ -2886,7 +2860,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                         <button
                           type="button"
                           data-testid="playground-image-variant-delete-all"
-                          className="rounded border border-danger/35 bg-danger/10 px-2 py-0.5 text-[11px] font-medium text-danger hover:bg-danger/15"
+                          className={`${variantActionClass} border-danger/35 bg-danger/10 px-2 py-0.5 font-medium text-danger hover:bg-danger/15`}
                           onClick={() =>
                             props.onDeleteAllImageVariants?.({
                               messageId: props.messageId
@@ -2906,7 +2880,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                       return (
                         <div
                           key={`image-variant-${entry.index}`}
-                          className={`rounded border p-1 ${
+                          className={`max-w-full rounded-lg border p-1 ${
                             isActive
                               ? "border-primary/60 bg-primary/10"
                               : "border-border/70 bg-surface"
@@ -2915,6 +2889,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           <button
                             type="button"
                             data-testid={`playground-image-variant-select-${entry.index}`}
+                            aria-pressed={isActive}
                             className="flex flex-col items-center gap-1"
                             onClick={() =>
                               props.onSelectImageVariant?.({
@@ -2933,7 +2908,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                               className="h-12 w-12 rounded object-cover"
                               loading="lazy"
                             />
-                            <span className="text-[10px] text-text-muted">
+                            <span className="text-caption text-text-muted">
                               {String(
                                 t("playground:imageGeneration.variantLabel", "V{{index}}", {
                                   index: entry.index + 1
@@ -2946,7 +2921,8 @@ const PlaygroundMessageImpl = (props: Props) => {
                               <button
                                 type="button"
                                 data-testid={`playground-image-variant-compare-${entry.index}`}
-                                className="rounded border border-border px-1.5 py-0.5 text-[10px] text-text-muted hover:bg-surface2"
+                                aria-expanded={isCompared}
+                                className={`${variantActionClass} border-border px-1.5 py-0.5 text-text-muted hover:bg-surface2`}
                                 onClick={() =>
                                   setCompareVariantIndex((prev) =>
                                     prev === entry.index ? null : entry.index
@@ -2968,7 +2944,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                               <button
                                 type="button"
                                 data-testid={`playground-image-variant-delete-${entry.index}`}
-                                className="rounded border border-danger/35 px-1.5 py-0.5 text-[10px] text-danger hover:bg-danger/10"
+                                className={`${variantActionClass} border-danger/35 px-1.5 py-0.5 text-danger hover:bg-danger/10`}
                                 onClick={() =>
                                   props.onDeleteImageVariant?.({
                                     messageId: props.messageId,
@@ -2991,7 +2967,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                       className="mt-2 grid gap-2 sm:grid-cols-2"
                     >
                       <div className="rounded border border-border/70 bg-surface p-2">
-                        <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-text-muted">
+                        <p className="mb-1 text-label font-medium uppercase tracking-wide text-text-muted">
                           {t("playground:imageGeneration.activeVariant", "Active")}
                         </p>
                         <img
@@ -3005,7 +2981,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                         />
                       </div>
                       <div className="rounded border border-border/70 bg-surface p-2">
-                        <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-text-muted">
+                        <p className="mb-1 text-label font-medium uppercase tracking-wide text-text-muted">
                           {t("playground:imageGeneration.compareVariant", "Compare")}
                         </p>
                         <img
@@ -3051,7 +3027,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                 ) : shouldRenderStreamingPlainText && !isReasoningStarted(props.message) ? (
                   <p
                     data-testid="playground-streaming-plain-text"
-                    className={`text-body text-text-muted whitespace-pre-wrap ${assistantTextClass}`}
+                    className={`text-text-muted whitespace-pre-wrap ${assistantTextClass}`}
                   >
                     {props.message}
                   </p>
@@ -3091,7 +3067,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                   <React.Suspense
                     fallback={
                       <p
-                        className={`text-body text-text-muted ${assistantTextClass}`}>
+                        className={`text-text-muted ${assistantTextClass}`}>
                         {t("loading.content")}
                       </p>
                     }>
@@ -3154,7 +3130,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           <p
                             key={`message-${i}`}
                             data-testid="playground-streaming-plain-text"
-                            className={`text-body text-text-muted whitespace-pre-wrap ${assistantTextClass}`}
+                            className={`text-text-muted whitespace-pre-wrap ${assistantTextClass}`}
                           >
                             {e.content}
                           </p>
@@ -3166,7 +3142,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           key={`message-${i}`}
                           fallback={
                             <p
-                              className={`text-body text-text-muted ${assistantTextClass}`}>
+                              className={`text-text-muted ${assistantTextClass}`}>
                               {t("loading.content")}
                             </p>
                           }>
@@ -3190,7 +3166,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                 <p
                   className={`prose max-w-none dark:prose-invert whitespace-pre-line prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark ${chatTextClass} ${
                     props.message_type &&
-                    "italic text-text-muted text-body"
+                    "italic text-text-muted"
                   }
                   `}>
                   {highlightedMessage}
@@ -3230,7 +3206,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           {canRegenerateImage && (
                             <button
                               type="button"
-                              className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-full text-text-muted transition hover:bg-surface2 hover:text-text"
+                              className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-lg text-text-muted transition hover:bg-surface2 hover:text-text"
                               aria-label={t(
                                 "playground:imageGeneration.regenerateImage",
                                 "Regenerate image"
@@ -3254,7 +3230,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                           {props.onDeleteImage && (
                             <button
                               type="button"
-                              className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-full text-text-muted transition hover:bg-danger/10 hover:text-danger"
+                              className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-lg text-text-muted transition hover:bg-danger/10 hover:text-danger"
                               aria-label={t(
                                 "playground:imageGeneration.deleteImage",
                                 "Delete image"
@@ -3303,7 +3279,7 @@ const PlaygroundMessageImpl = (props: Props) => {
               role="status"
               aria-live="polite"
               title={streamTransportInterruptionReason || undefined}
-              className="inline-flex items-center rounded-md border border-border/60 bg-surface px-2 py-1 text-[11px] font-medium text-text-muted">
+              className="inline-flex items-center rounded-md border border-border/60 bg-surface px-2 py-1 text-caption font-medium text-text-muted">
               {t(
                 "playground:errorRecovery.partialSavedMarker",
                 "Connection dropped. Partial response saved."
@@ -3318,7 +3294,7 @@ const PlaygroundMessageImpl = (props: Props) => {
               <p className="font-medium">
                 <span
                   data-interruption-label
-                  className="mr-1.5 inline-flex items-center rounded border border-warn/40 px-1.5 py-0.5 text-[11px] font-semibold">
+                  className="mr-1.5 inline-flex items-center rounded border border-warn/40 px-1.5 py-0.5 text-caption font-semibold">
                   {stoppedGeneration
                     ? t("playground:errorRecovery.stoppedLabel", "Stopped")
                     : t("playground:errorRecovery.interruptedLabel", "Interrupted")}
@@ -3345,7 +3321,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                     <RecoveryActionButton
                       key={action.id}
                       action={action}
-                      className="rounded border border-warn/40 bg-surface px-2 py-1 text-[11px] font-medium text-warn transition hover:bg-warn/10"
+                      className={warningActionClass}
                     />
                   ))}
                 </div>
@@ -3363,7 +3339,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                 {researchActions?.primaryLink && (
                   <a
                     href={researchActions.primaryLink.href}
-                    className="rounded-full border border-border/70 bg-surface px-3 py-1 text-sm font-medium text-primary transition hover:border-primary/50 hover:text-primary"
+                    className="rounded-lg border border-border/70 bg-surface px-3 py-1 text-sm font-medium text-primary transition hover:border-primary/50 hover:text-primary"
                   >
                     {researchActions.primaryLink.label}
                   </a>
@@ -3371,7 +3347,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                 {showUseInChat && (
                   <button
                     type="button"
-                    className="rounded-full border border-border/70 bg-surface px-3 py-1 text-sm font-medium text-text transition hover:border-primary/50 hover:text-primary"
+                    className="rounded-lg border border-border/70 bg-surface px-3 py-1 text-sm font-medium text-text transition hover:border-primary/50 hover:text-primary"
                     onClick={researchActions?.onUseInChat}
                   >
                     Use in Chat
@@ -3380,7 +3356,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                 {showFollowUp && (
                   <button
                     type="button"
-                    className="rounded-full border border-border/70 bg-surface px-3 py-1 text-sm font-medium text-text transition hover:border-primary/50 hover:text-primary"
+                    className="rounded-lg border border-border/70 bg-surface px-3 py-1 text-sm font-medium text-text transition hover:border-primary/50 hover:text-primary"
                     onClick={researchActions?.onFollowUp}
                   >
                     Follow up
@@ -3568,7 +3544,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                             <button
                               type="button"
                               onClick={() => handleAskWithSources(props.sources || [])}
-                              className="rounded border border-border bg-surface px-2 py-0.5 font-medium text-text-subtle hover:bg-surface2 hover:text-text"
+                              className="rounded-lg border border-border bg-surface px-2 py-0.5 font-medium text-text-subtle hover:bg-surface2 hover:text-text"
                             >
                               {t(
                                 "playground:sources.askWithSources",
@@ -3578,7 +3554,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                             <button
                               type="button"
                               onClick={handleOpenKnowledgePanel}
-                              className="rounded border border-border bg-surface px-2 py-0.5 font-medium text-text-subtle hover:bg-surface2 hover:text-text"
+                              className="rounded-lg border border-border bg-surface px-2 py-0.5 font-medium text-text-subtle hover:bg-surface2 hover:text-text"
                             >
                               {t(
                                 "playground:sources.openKnowledgePanel",
@@ -3674,7 +3650,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           <label className="flex flex-col gap-1">
             {t("flashcardQuestion", "Question")}
             <textarea
-              className="rounded border border-border bg-surface p-2 text-text"
+              className="rounded-lg border border-border bg-surface p-2 text-text"
               value={flashcardDraft?.front ?? ""}
               onChange={(event) => setFlashcardDraft((draft) => draft && ({ ...draft, front: event.target.value }))}
               rows={3}
@@ -3683,7 +3659,7 @@ const PlaygroundMessageImpl = (props: Props) => {
           <label className="flex flex-col gap-1">
             {t("flashcardAnswer", "Answer")}
             <textarea
-              className="rounded border border-border bg-surface p-2 text-text"
+              className="rounded-lg border border-border bg-surface p-2 text-text"
               value={flashcardDraft?.back ?? ""}
               onChange={(event) => setFlashcardDraft((draft) => draft && ({ ...draft, back: event.target.value }))}
               rows={5}

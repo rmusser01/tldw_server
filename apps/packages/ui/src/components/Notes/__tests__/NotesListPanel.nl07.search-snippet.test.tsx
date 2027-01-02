@@ -80,6 +80,17 @@ describe("NotesListPanel search snippet (NL-07)", () => {
     expect(row.getAttribute("aria-describedby")).toContain(snippet.id)
   })
 
+  it("highlights the matched word in a quoted heading without its markup", () => {
+    render(<NoteSearchSnippet segments={[
+      { text: "> ## **", match: false },
+      { text: "FAISS", match: true },
+      { text: "** comparison", match: false }
+    ]} />)
+    const snippet = screen.getByTestId("notes-search-snippet")
+    expect(snippet.textContent).toBe("FAISS comparison")
+    expect(within(snippet).getByText("FAISS", { selector: "mark" })).toBeVisible()
+  })
+
   it("keeps the selected occurrence when two rendered words are identical", () => {
     render(
       <NoteSearchSnippet
@@ -95,6 +106,19 @@ describe("NotesListPanel search snippet (NL-07)", () => {
     const match = within(snippet).getByText("FAISS", { selector: "mark" })
     expect(snippet).toHaveTextContent("Try FAISS before using FAISS again.")
     expect(match.previousSibling?.textContent).toBe("Try FAISS before using ")
+  })
+
+  it("keeps private-use glyphs and highlights the word inside a double-backtick span", () => {
+    render(
+      <NoteSearchSnippet segments={[
+        { text: "\ue045 **Run** ``use `", match: false },
+        { text: "FAISS", match: true },
+        { text: "` here``.", match: false }
+      ]} />
+    )
+    const snippet = screen.getByTestId("notes-search-snippet")
+    expect(snippet).toHaveTextContent("\ue045 Run use `FAISS` here.")
+    expect(within(snippet).getByText("FAISS", { selector: "mark" })).toBeInTheDocument()
   })
 
   it("formats table separators around the matched cell", () => {

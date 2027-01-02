@@ -1167,6 +1167,7 @@ export type ConversationSharePermission = "view"
 
 export interface ConversationShareLinkSummary {
   id: string
+  label?: string | null
   permission: ConversationSharePermission
   created_at: string
   expires_at: string

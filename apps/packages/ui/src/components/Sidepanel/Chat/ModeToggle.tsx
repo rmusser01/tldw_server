@@ -33,7 +33,7 @@ export const ModeToggle = () => {
               aria-pressed={isActive}
               title={button.label}
               className={classNames(
-                "rounded-full px-3 py-1 text-caption font-medium transition",
+                "rounded-lg px-3 py-1 text-caption font-medium transition",
                 isActive
                   ? "bg-surface text-text shadow-sm"
                   : "text-text-muted hover:text-text"

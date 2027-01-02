@@ -206,15 +206,19 @@ describe("NotesManagerPage stage 19 accessibility skip links and labels", () => 
     expect(listRegion).toHaveAttribute("tabindex", "-1")
     expect(editorRegion).toHaveAttribute("tabindex", "-1")
 
-    fireEvent.click(skipToList)
-    await waitFor(() => {
-      expect(listRegion).toHaveFocus()
-    })
+    const original = window.location.href
+    window.history.replaceState(null, "", "#/notes?note=coast")
+    try {
+      fireEvent.click(skipToList)
+      await waitFor(() => expect(listRegion).toHaveFocus())
+      expect(window.location.hash).toBe("#/notes?note=coast")
 
-    fireEvent.click(skipToEditor)
-    await waitFor(() => {
-      expect(editorRegion).toHaveFocus()
-    })
+      fireEvent.click(skipToEditor)
+      await waitFor(() => expect(editorRegion).toHaveFocus())
+      expect(window.location.hash).toBe("#/notes?note=coast")
+    } finally {
+      window.history.replaceState(null, "", original)
+    }
   })
 
   it("exposes an explicit note content label in edit and split editor modes", () => {
@@ -241,7 +245,10 @@ describe("NotesManagerPage stage 19 accessibility skip links and labels", () => 
     expect(screen.getByRole("combobox", { name: "Filter by tag" })).toBeInTheDocument()
   })
 
-  it("moves focus to save failure recovery and links fields to the save status", async () => {
+  it.each([
+    ["Note content was rejected", "Note content was rejected"],
+    ["note_validation_failed: private detail", "Check the title and content before trying again."]
+  ])("focuses recovery and links fields to the save status for %s", async (detail, guidance) => {
     mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
       const path = String(request.path || "")
       const method = String(request.method || "GET").toUpperCase()
@@ -252,7 +259,7 @@ describe("NotesManagerPage stage 19 accessibility skip links and labels", () => 
         }
       }
       if (path === "/api/v1/notes/" && method === "POST") {
-        throw Object.assign(new Error("Note content was rejected"), { status: 422 })
+        throw Object.assign(new Error(detail), { status: 422 })
       }
       return {}
     })
@@ -267,7 +274,8 @@ describe("NotesManagerPage stage 19 accessibility skip links and labels", () => 
 
     const status = await screen.findByRole("alert", { name: "Note save status" })
     expect(status).toHaveTextContent("The server did not accept this note.")
-    expect(status).toHaveTextContent("Note content was rejected")
+    expect(status).toHaveTextContent(guidance)
+    expect(status).not.toHaveTextContent(/note_validation_failed|private detail/)
     await waitFor(() => {
       expect(status).toHaveFocus()
     })

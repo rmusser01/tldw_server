@@ -1,3 +1,5 @@
+import { noteLabelsById, untitledNoteLabel } from './note-labels'
+import { useWorkspaceListDensity } from "@/components/Common/WorkspaceListDensity"
 import { stripKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
 import { toPlainPreview } from '@/utils/plain-text-preview'
 import { formatRelativeTime } from '@/utils/dateFormatters'
@@ -15,18 +17,14 @@ import { NoteSearchSnippet } from './NoteSearchSnippet'
 
 const LazyNotesListPanelEmptyStates = React.lazy(() => import('./NotesListPanelEmptyStates'))
 
-const MAX_TITLE_LENGTH = 80
 const MAX_PREVIEW_LENGTH = 140
 const RECENT_EDIT_WINDOW_MS = 24 * 60 * 60 * 1000
-/** Row checkbox and pin targets: 24x24 px, 44x44 px on touch screens (WCAG 2.5.8, AX-16). */
+/** Row checkbox and pin targets: 28x28 px, 44x44 px on touch screens (WCAG 2.5.8, AX-16). */
 const ROW_CONTROL_TARGET_CLASS =
-  'inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11'
+  'inline-flex min-h-7 min-w-7 shrink-0 items-center justify-center [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11'
 
-const truncateText = (value?: string | null, max?: number) => {
-  if (!value) return ''
-  if (!max || value.length <= max) return value
-  return `${value.slice(0, max)}...`
-}
+const RESULT_ACTION_CLASS =
+  'max-w-full !h-auto min-h-7 !whitespace-normal !rounded-lg !text-control [@media(pointer:coarse)]:min-h-11'
 
 /** The note's first line of plain text that is not its title (NL-04). */
 const derivePreviewText = (content?: string | null, title?: string | null) =>
@@ -207,6 +205,9 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
   const linkCopy = useCopyFeedback()
   // Dates read in the app's language, not the browser's (NL-04).
   const appLanguage = i18n?.language
+  const untitled = untitledNoteLabel(t)
+  const labels = React.useMemo(() => noteLabelsById(notes ?? [], untitled), [notes, untitled])
+  const density = useWorkspaceListDensity()
   const isTrashView = listMode === 'trash'
   const hasNotes = Array.isArray(notes) && notes.length > 0
   // A refresh of the same list keeps its rows on screen so the scroll position
@@ -236,6 +237,28 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
   const selectedOnPage = hasNotes ? notes.filter((note) => bulkSelectedIdSet.has(String(note.id))).length : 0
   const allOnPageSelected = hasNotes && selectedOnPage === notes.length
   const showSelectAllOnPage = Boolean(onToggleSelectAllOnPage) && hasNotes
+  const restoreLabel = t('option:notesSearch.restoreAction', { defaultValue: 'Restore' })
+  const purgeLabel = t('option:notesSearch.deletePermanentlyAction', { defaultValue: 'Delete permanently' })
+  const trashAction = React.useRef<{ button: HTMLElement; list: HTMLElement; index: number } | null>(null)
+  const rememberTrashAction = (button: HTMLElement, index: number) => {
+    const list = button.closest('aside')
+    trashAction.current = list && document.activeElement === button ? { button, list, index } : null
+  }
+  React.useEffect(() => {
+    const origin = trashAction.current
+    if (!origin) return
+    if (isTrashView && origin.button.isConnected) return
+    trashAction.current = null
+    const { list, index } = origin
+    if (!isTrashView || document.activeElement !== document.body || !list.isConnected ||
+        list.closest('[inert], [aria-hidden="true"]')) return
+    // Repeating Enter must not act on another note after a row disappears.
+    const choices = list.querySelectorAll<HTMLInputElement>('[data-notes-list] input[type="checkbox"]')
+    const next = choices[Math.min(index, choices.length - 1)]
+    if (next) next.focus()
+    else list.focus()
+  }, [isTrashView, notes])
+
   const listDomId = React.useId()
   const rowHintId = `${listDomId}-row-hint`
   // Roving tabindex (AX-03): the list is one Tab stop. It is the row the user
@@ -340,7 +363,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
     <div className="flex min-h-0 flex-col h-full">
       {/* Export header */}
       <div className="flex-shrink-0 px-4 py-2 border-b border-border bg-surface2">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 [overflow-wrap:anywhere]">
           <div className="flex items-center gap-2">
             {showSelectAllOnPage && (
               <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer`}>
@@ -367,7 +390,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
           </div>
           {/* Import, folder sync and export do not apply to Trash (NL-15). */}
           {!isTrashView && (
-            <div className="flex items-center gap-1">
+            <div className="flex max-w-full flex-wrap items-center gap-1">
               <Tooltip
                 title={
                   importDisabled
@@ -382,7 +405,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 <Button
                   size="small"
                   type="text"
-                  className="text-xs"
+                  className={RESULT_ACTION_CLASS}
                   disabled={importDisabled}
                   loading={importInProgress}
                   onClick={() => onImportNotes?.()}
@@ -396,7 +419,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 <Button
                   size="small"
                   type="text"
-                  className="text-xs"
+                  className={RESULT_ACTION_CLASS}
                   disabled={syncFolderDisabled}
                   loading={syncFolderInProgress}
                   title={syncFolderDisabled ? syncFolderDisabledReason : undefined}
@@ -421,7 +444,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         })
                     : undefined
                 }>
-                <span className="inline-flex">
+                <span className="inline-flex max-w-full">
                   <MenuButton
                     disabled={exportDisabled}
                     menu={{
@@ -457,7 +480,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         {...triggerProps}
                         size="small"
                         type="text"
-                        className="text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                        className={`${RESULT_ACTION_CLASS} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`}
                         disabled={exportDisabled && !isExporting}
                         aria-disabled={isExporting || undefined}
                       >
@@ -472,6 +495,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
             </div>
           )}
         </div>
+        {density.toggle}
         {exportProgress && (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-caption text-text-muted">
             <div
@@ -654,7 +678,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
             {notes.map((item, index) => (
               (() => {
                 const itemIdText = String(item.id)
-                const noteTitle = item.title || `Note ${item.id}`
+                const noteTitle = labels.get(itemIdText) ?? untitled
                 const isBulkSelected = bulkSelectedIdSet.has(itemIdText)
                 const isSelectedNote =
                   selectedId != null && String(selectedId) === itemIdText
@@ -685,7 +709,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 return (
                   <div
                     key={itemIdText}
-                    className={`w-full py-2 text-left transition-colors ${
+                    className={`w-full ${density.compact ? 'py-1' : 'py-2'} text-left transition-colors ${
                       isTrashView
                         ? isBulkSelected ? 'bg-surface2/70 px-4' : 'px-4'
                         : isSelectedNote
@@ -701,7 +725,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                   >
                 {!isTrashView && (
                   <div className="flex items-start gap-2">
-                    {/* The label is the 24px (44px on touch) hit area for the 16px checkbox (AX-16). */}
+                    {/* The label is the 28px (44px on touch) hit area for the 16px checkbox (AX-16). */}
                     <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer`}>
                       <input
                         type="checkbox"
@@ -709,7 +733,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         checked={isBulkSelected}
                         aria-label={t('option:notesSearch.bulkSelectAria', {
                           defaultValue: 'Select note {{title}} for bulk actions',
-                          title: item.title || `Note ${item.id}`
+                          title: noteTitle
                         })}
                         data-testid={`notes-select-checkbox-${itemIdText.replace(/[^a-z0-9_-]/gi, '_')}`}
                         tabIndex={-1}
@@ -720,7 +744,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         }}
                       />
                     </label>
-                    <div className="flex shrink-0 flex-col items-center gap-1">
+                    <div className={`flex shrink-0 items-center gap-1 ${density.compact ? '' : 'flex-col'}`}>
                     <button
                       type="button"
                       aria-label={
@@ -819,17 +843,13 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                     >
                       <div className="w-full">
                         {(() => {
-                          const titleText = truncateText(
-                            item.title || `Note ${item.id}`,
-                            MAX_TITLE_LENGTH
-                          )
                           const hasKeywords = Array.isArray(item.keywords) && item.keywords.length > 0
                           const hasBacklink = Boolean(item.conversation_id)
                           const editedRecently = wasEditedRecently(item.updated_at)
                           return (
                             <div className="flex items-center gap-2">
                               <div className="min-w-0 flex-1 text-sm font-medium text-text truncate">
-                                {renderHighlightedText(titleText, searchTerms)}
+                                {renderHighlightedText(noteTitle, searchTerms)}
                               </div>
                               {(isPinned || hasKeywords || hasBacklink || editedRecently) && (
                                 <div
@@ -857,7 +877,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                                   {hasBacklink && (
                                     <Tooltip
                                       title={t('option:notesSearch.badgeHasBacklink', {
-                                        defaultValue: 'Linked conversation'
+                                        defaultValue: 'Linked chat'
                                       })}
                                     >
                                       <LinkIcon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -924,7 +944,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         <button
                           type="button"
                           id={`${rowDomId}-chat`}
-                          className={`${ROW_CONTROL_TARGET_CLASS} mt-0.5 max-w-full gap-1 text-left text-xs text-primary hover:underline`}
+                          className={`${ROW_CONTROL_TARGET_CLASS} mt-0.5 max-w-full gap-1 text-left text-caption text-primary hover:underline`}
                           title={t('option:notesSearch.fromChatTooltip', {
                             defaultValue: 'Open the chat this note was saved from'
                           })}
@@ -973,10 +993,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                   </label>
                   <div className="min-w-0 flex-1">
                     <div className="text-sm font-medium text-text truncate">
-                      {truncateText(
-                        item.title || `Note ${item.id}`,
-                        MAX_TITLE_LENGTH
-                      )}
+                      {noteTitle}
                     </div>
                     {previewText && (
                       <div className="text-xs text-text-muted truncate mt-0.5">
@@ -992,31 +1009,37 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                           ? renderRowDate(item.updated_at, rowDate, rowDateTestId)
                           : null}
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                         {onPurgeNote && (
                           <Button
                             size="small"
                             type="text"
                             danger
                             disabled={restoreDisabled}
-                            onClick={() => onPurgeNote(item.id, item.version)}
+                            aria-label={purgeLabel + ' ' + noteTitle}
+                            className={RESULT_ACTION_CLASS}
+                            onClick={(event) => {
+                              rememberTrashAction(event.currentTarget, index)
+                              onPurgeNote(item.id, item.version)
+                            }}
                             data-testid={`notes-trash-purge-${String(item.id)}`}
                           >
-                            {t('option:notesSearch.deletePermanentlyAction', {
-                              defaultValue: 'Delete permanently'
-                            })}
+                            {purgeLabel}
                           </Button>
                         )}
                         <Button
                           size="small"
                           type="primary"
                           disabled={restoreDisabled}
-                          onClick={() => onRestoreNote(item.id, item.version)}
+                          aria-label={restoreLabel + ' ' + noteTitle}
+                          className={RESULT_ACTION_CLASS}
+                          onClick={(event) => {
+                            rememberTrashAction(event.currentTarget, index)
+                            onRestoreNote(item.id, item.version)
+                          }}
                           data-testid={`notes-restore-${String(item.id)}`}
                         >
-                          {t('option:notesSearch.restoreAction', {
-                            defaultValue: 'Restore'
-                          })}
+                          {restoreLabel}
                         </Button>
                       </div>
                     </div>

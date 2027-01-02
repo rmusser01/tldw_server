@@ -18,7 +18,7 @@ export interface PersonalContextInspectorSectionProps {
     proposalId: string,
     action: "accept" | "reject",
     editedPayload?: Record<string, unknown>
-  ) => Promise<void> | void
+  ) => Promise<boolean | void> | void
 }
 
 const extractPrimaryEditableField = (
@@ -108,8 +108,8 @@ export const PersonalContextInspectorSection: React.FC<
           }
         }
       }
-      await onReviewProposal(proposal.proposal_id, action, editedPayload)
-      if (editingProposalId === proposal.proposal_id) {
+      const reviewed = await onReviewProposal(proposal.proposal_id, action, editedPayload)
+      if (reviewed !== false && editingProposalId === proposal.proposal_id) {
         setEditingProposalId(null)
       }
     } finally {
@@ -158,7 +158,7 @@ export const PersonalContextInspectorSection: React.FC<
               aria-pressed={snapshot.runtime_enabled}
               disabled={togglingRuntime}
               onClick={() => void handleToggleRuntime()}
-              className={`inline-flex min-h-7 items-center rounded-full border px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50 ${
+              className={`inline-flex min-h-7 items-center rounded-lg border px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50 ${
                 snapshot.runtime_enabled
                   ? "border-primary/40 bg-primary/10 text-primary"
                   : "border-border bg-surface text-text-muted"
@@ -304,7 +304,7 @@ export const PersonalContextInspectorSection: React.FC<
                             "playground:inspector.editProposalValue",
                             "Edit proposed value"
                           )}
-                          className="w-full rounded border border-border bg-surface2 px-2 py-1 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                          className="w-full rounded-lg border border-border bg-surface2 px-2 py-1 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                         />
                       </div>
                     ) : (
@@ -319,7 +319,7 @@ export const PersonalContextInspectorSection: React.FC<
                           data-testid={`proposal-edit-${proposal.proposal_id}`}
                           disabled={isBusy}
                           onClick={() => startEditing(proposal)}
-                          className="inline-flex min-h-7 items-center gap-1 rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text hover:bg-surface disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                          className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface2 px-2 py-0.5 font-medium text-text hover:bg-surface disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                         >
                           <Edit3 className="h-3 w-3" aria-hidden="true" />
                           {t("common:edit", "Edit")}
@@ -330,7 +330,7 @@ export const PersonalContextInspectorSection: React.FC<
                         data-testid={`proposal-reject-${proposal.proposal_id}`}
                         disabled={isBusy}
                         onClick={() => void handleReview(proposal, "reject")}
-                        className="inline-flex min-h-7 items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 font-medium text-text-muted hover:bg-surface2 hover:text-text disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-0.5 font-medium text-text-muted hover:bg-surface2 hover:text-text disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
                         {t("common:reject", "Reject")}
@@ -340,7 +340,7 @@ export const PersonalContextInspectorSection: React.FC<
                         data-testid={`proposal-accept-${proposal.proposal_id}`}
                         disabled={isBusy}
                         onClick={() => void handleReview(proposal, "accept")}
-                        className="inline-flex min-h-7 items-center gap-1 rounded bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="inline-flex min-h-7 items-center gap-1 rounded-lg bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         <Check className="h-3 w-3" aria-hidden="true" />
                         {isEditing

@@ -1,8 +1,10 @@
+import { isRequestConfigScopeChangedError } from "@/services/tldw/request-scope-change"
+
 const feedback = {
   failed: {
     key: "deleteMessage.failed",
     fallback:
-      "We could not confirm deletion. Reload this conversation to check the saved message before trying again."
+      "We could not confirm deletion. Reload this chat to check the saved message before trying again."
   },
   descendants: {
     key: "deleteMessage.descendants",
@@ -12,7 +14,7 @@ const feedback = {
   changed: {
     key: "deleteMessage.changed",
     fallback:
-      "The saved message has changed. Reload this conversation and review the latest message before deleting it."
+      "The saved message has changed. Reload this chat and review the latest message before deleting it."
   },
   busy: {
     key: "deleteMessage.busy",
@@ -22,12 +24,12 @@ const feedback = {
   scope: {
     key: "deleteMessage.scope",
     fallback:
-      "The server or signed-in account changed. Return to the intended server and account, then reload this conversation."
+      "The server or signed-in account changed. Return to the intended server and account, then reload this chat."
   },
   unsupported: {
     key: "deleteMessage.unsupported",
     fallback:
-      "This conversation does not support deleting saved messages from this view yet."
+      "This chat does not support deleting saved messages from this view yet."
   },
   sync: {
     key: "deleteMessage.sync",
@@ -37,12 +39,12 @@ const feedback = {
   unavailable: {
     key: "deleteMessage.unavailable",
     fallback:
-      "This saved message is unavailable. Reload the conversation to review its current messages."
+      "This saved message is unavailable. Reload the chat to review its current messages."
   },
   refreshFailed: {
     key: "deleteMessage.refreshFailed",
     fallback:
-      "The message was deleted, but this view or its saved copy could not be refreshed. Reload the conversation before continuing."
+      "The message was deleted, but this view or its saved copy could not be refreshed. Reload the chat before continuing."
   }
 } as const
 const categories: Readonly<Record<string, keyof typeof feedback>> = {
@@ -62,6 +64,7 @@ const record = (value: unknown): Record<string, unknown> =>
 
 /** Keep internal server tokens and arbitrary provider text out of Delete recovery copy. */
 export const getMessageDeleteFeedback = (issue: unknown) => {
+  if (isRequestConfigScopeChangedError(issue)) return feedback.scope
   const error = record(issue),
     details = record(error.details)
   const detail = error.detail ?? details.detail

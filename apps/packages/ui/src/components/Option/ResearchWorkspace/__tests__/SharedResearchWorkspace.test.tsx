@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router-dom"
 import { I18nextProvider } from "react-i18next"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { AnnounceContext, type Announce } from "@/hooks/useAnnounce"
 import { TldwApiError } from "@/services/tldw/api-error"
 import { SharedResearchWorkspace } from "../SharedResearchWorkspace"
 import {
@@ -44,11 +45,13 @@ vi.mock(
 
 vi.mock("@/services/tldw-server", () => ({ fetchChatModels }))
 
-const renderWorkspace = (i18n = testI18n) =>
+const renderWorkspace = (i18n = testI18n, announce: Announce | null = null) =>
   render(
     <MemoryRouter>
       <I18nextProvider i18n={i18n}>
-        <SharedResearchWorkspace shareId={42} />
+        <AnnounceContext.Provider value={announce}>
+          <SharedResearchWorkspace shareId={42} />
+        </AnnounceContext.Provider>
       </I18nextProvider>
     </MemoryRouter>
   )
@@ -101,12 +104,12 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(
       screen.getByLabelText("Shared workspace capabilities")
     ).toHaveTextContent("Can ask questions")
-    const tier = screen.getByLabelText("Access tier: view_chat_add")
-    expect(tier).toHaveTextContent("view_chat_add")
+    const tier = screen.getByRole("group", { name: "Access limit: Add sources" })
+    expect(tier).toHaveTextContent("Add sources")
     fireEvent.mouseOver(tier)
     expect(
       await screen.findByText(
-        "This access level is the owner's policy ceiling. Editing shared content is not available here yet."
+        "The owner sets this access limit. You can’t add sources or edit shared content here."
       )
     ).toBeInTheDocument()
 
@@ -251,11 +254,15 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(checkbox).toBeChecked()
   })
 
-  it("keeps a literal view tier separate from an allowed chat capability", async () => {
+  it.each([
+    ["view", "View"],
+    ["view_chat", "View and chat"],
+    ["private_policy_key", "Unspecified"]
+  ])("keeps the %s access limit separate from the allowed chat capability", async (level, label) => {
     const bootstrap = buildBootstrap()
     api.bootstrap.mockResolvedValue({
       ...bootstrap,
-      share: { ...bootstrap.share, access_level: "view" }
+      share: { ...bootstrap.share, access_level: level }
     })
 
     renderWorkspace()
@@ -263,7 +270,12 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(
       await screen.findByLabelText("Shared workspace capabilities")
     ).toHaveTextContent("Can ask questions")
-    expect(screen.getByLabelText("Access tier: view")).toHaveTextContent("view")
+    const tier = screen.getByRole("group", { name: "Access limit: " + label })
+    expect(tier).toHaveTextContent(label)
+    expect(document.body).not.toHaveTextContent(/view_chat|private_policy_key/)
+    fireEvent.focus(tier)
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("The owner sets this access limit.")
+    expect(tier).toHaveAccessibleDescription(/You can’t add sources or edit shared content here/)
   })
 
   it("treats server allowed_actions and its reason as the chat authority", async () => {
@@ -282,9 +294,9 @@ describe("SharedResearchWorkspace recipient surface", () => {
     renderWorkspace()
     expect(
       await screen.findByLabelText("Shared workspace capabilities")
-    ).toHaveTextContent("View only: share read only")
-    expect(screen.getByLabelText("Access tier: full_edit")).toHaveTextContent(
-      "full_edit"
+    ).toHaveTextContent("View only: Ask the owner for permission to chat.")
+    expect(screen.getByLabelText("Access limit: Full editing")).toHaveTextContent(
+      "Full editing"
     )
 
     fireEvent.change(screen.getByLabelText("Ask about shared sources"), {
@@ -293,6 +305,31 @@ describe("SharedResearchWorkspace recipient surface", () => {
     fireEvent.click(screen.getByRole("button", { name: "Ask shared workspace" }))
     expect(screen.getByRole("button", { name: "Ask shared workspace" })).toBeDisabled()
     expect(api.ask).not.toHaveBeenCalled()
+  })
+
+  it("keeps unknown access and source diagnostics out of visible copy", async () => {
+    const bootstrap = buildBootstrap()
+    api.bootstrap.mockResolvedValue({
+      ...bootstrap,
+      allowed_actions: {
+        ...bootstrap.allowed_actions,
+        ask_grounded_questions: { allowed: false, reason_code: "private_policy_id" }
+      },
+      sources: {
+        ...bootstrap.sources,
+        items: [{
+          ...sourcePage.items[0],
+          state: "unavailable",
+          retrieval_ready: false,
+          reason_code: "private_source_id"
+        }]
+      }
+    })
+    renderWorkspace()
+    expect(await screen.findByText("This action is unavailable in this workspace.")).toBeVisible()
+    expect(screen.getByText("This source can’t be used for answers.")).toBeVisible()
+    expect(document.body).not.toHaveTextContent(/private[ _](policy|source)/i)
+    expect(screen.getByRole("button", { name: "Ask shared workspace" })).toBeDisabled()
   })
 
   it("uses inspect_sources as the sole authority for every source control", async () => {
@@ -325,11 +362,11 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(
       await screen.findByLabelText("Shared workspace capabilities")
     ).toHaveTextContent(
-      "Access restricted: workspace inspection disabled"
+      "Access restricted: You can’t open sources in this workspace."
     )
     expect(screen.queryByText("Can ask questions")).not.toBeInTheDocument()
-    expect(screen.getByText("workspace inspection disabled")).toBeInTheDocument()
-    expect(screen.getByText("no provider configured")).toBeInTheDocument()
+    expect(screen.getByText("You can’t open sources in this workspace.")).toBeInTheDocument()
+    expect(screen.getByText("Choose a configured model before asking a question.")).toBeInTheDocument()
 
     expect(screen.getByLabelText("Search shared sources")).toBeDisabled()
     expect(screen.getByLabelText("Filter shared sources by state")).toBeDisabled()
@@ -524,8 +561,8 @@ describe("SharedResearchWorkspace recipient surface", () => {
         screen.getByRole("log", { name: "Shared workspace messages" })
       ).toHaveTextContent("Existing grounded answer.")
     )
-    const log = screen.getByRole("log", { name: "Shared workspace messages" })
-    Object.defineProperty(log, "scrollTop", { value: 120, writable: true })
+    const historyScroll = screen.getByTestId("shared-workspace-history-scroll")
+    Object.defineProperty(historyScroll, "scrollTop", { value: 120, writable: true })
     const anchor = document.querySelector<HTMLElement>(
       '[data-message-id="message-existing"]'
     )
@@ -543,7 +580,7 @@ describe("SharedResearchWorkspace recipient surface", () => {
       ).toHaveTextContent("Older question")
     )
     expect(document.querySelectorAll('[data-message-id="message-existing"]')).toHaveLength(1)
-    expect(log.scrollTop).toBe(180)
+    expect(historyScroll.scrollTop).toBe(180)
     expect(scrollIntoView).not.toHaveBeenCalled()
     rect.mockRestore()
   })
@@ -553,7 +590,7 @@ describe("SharedResearchWorkspace recipient surface", () => {
       .mockRejectedValueOnce(
         new TldwApiError("history unavailable", 503, {
           code: "retrieval_unavailable",
-          message: "Older messages are temporarily unavailable.",
+          message: "internal history diagnostic",
           retryable: true
         })
       )
@@ -579,10 +616,61 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(
       await screen.findByText("Older messages are temporarily unavailable.")
     ).toBeInTheDocument()
+    expect(screen.queryByText(/internal history diagnostic/)).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Retry older messages" }))
 
     expect(await screen.findByText("Older question")).toBeInTheDocument()
     expect(api.listMessages).toHaveBeenCalledTimes(2)
+  })
+
+  it("announces uncertain outcomes and safely retries the same request via the shell", async () => {
+    const announce = vi.fn()
+    api.ask.mockRejectedValueOnce(new TypeError("internal request diagnostic"))
+    renderWorkspace(testI18n, announce)
+    fireEvent.change(await screen.findByLabelText("Ask about shared sources"), {
+      target: { value: "Explain" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Ask shared workspace" }))
+    const retry = await screen.findByRole("button", { name: "Retry" })
+    expect(screen.queryByText(/internal request diagnostic/)).toBeNull()
+    expect(screen.queryByRole("status")).toBeNull()
+    expect(screen.queryByRole("alert")).toBeNull()
+    fireEvent.click(retry)
+    await screen.findByText("Answer added")
+    expect(api.ask.mock.calls[1][1].request_id).toBe(api.ask.mock.calls[0][1].request_id)
+    expect(announce.mock.calls.map(([text]) => text)).toEqual([
+      "Asking shared workspace",
+      expect.stringContaining("without sending a duplicate"),
+      "Asking shared workspace",
+      "Answer added"
+    ])
+  })
+
+  it("announces the wait and retry availability without speaking each tick", async () => {
+    const announce = vi.fn()
+    api.ask.mockRejectedValueOnce(new TldwApiError("slow down", 429, {
+      code: "shared_chat_rate_limited",
+      message: "internal rate diagnostic",
+      retry_after_ms: 1500
+    }))
+    renderWorkspace(testI18n, announce)
+    fireEvent.change(await screen.findByLabelText("Ask about shared sources"), {
+      target: { value: "Explain" }
+    })
+    const send = screen.getByRole("button", { name: "Ask shared workspace" })
+    fireEvent.click(send)
+    expect(await screen.findByText("Try again in 2 seconds")).toBeVisible()
+    expect(await screen.findByText("Try again in 1 second")).toBeVisible()
+    fireEvent.change(screen.getByLabelText("Ask about shared sources"), {
+      target: { value: "Edited while waiting" }
+    })
+    expect(screen.queryByText(/internal rate diagnostic/)).toBeNull()
+    await waitFor(() => expect(send).toBeEnabled(), { timeout: 3000 })
+    expect(announce.mock.calls.map(([text]) => text)).toEqual([
+      "Asking shared workspace",
+      "Try again in 2 seconds",
+      "You can try again now."
+    ])
   })
 
   it("preserves draft and source scope across conflict and rate-limit recovery", async () => {
@@ -634,6 +722,7 @@ describe("SharedResearchWorkspace recipient surface", () => {
       "no_provider_configured",
       "Choose a configured model before asking a question."
     ],
+    ["unexpected_failure", "Couldn’t get an answer. Try again."],
     ["generation_failed", "Generation failed. Try again."],
     [
       "retrieval_unavailable",
@@ -662,10 +751,15 @@ describe("SharedResearchWorkspace recipient surface", () => {
     expect(screen.getByRole("checkbox", { name: "Select Queryable report" })).toBeChecked()
   })
 
-  it("fails closed when no generation target is available", async () => {
+  it.each([true, false])("shows one model recovery prompt when ask permission is %s", async (allowed) => {
+    const bootstrap = buildBootstrap()
     fetchChatModels.mockResolvedValueOnce([])
     api.bootstrap.mockResolvedValue(
       buildBootstrap({
+        allowed_actions: {
+          ...bootstrap.allowed_actions,
+          ask_grounded_questions: { allowed, reason_code: allowed ? null : "no_provider_configured" }
+        },
         generation_default: {
           provider: null,
           model: null,
@@ -684,6 +778,39 @@ describe("SharedResearchWorkspace recipient surface", () => {
       "/settings/model"
     )
     expect(screen.getByRole("button", { name: "Ask shared workspace" })).toBeDisabled()
+  })
+
+  it("provides rate-limit recovery without exposing a source search diagnostic", async () => {
+    api.listSources.mockRejectedValue(new TldwApiError("internal source error", 429, {
+      code: "shared_source_rate_limited",
+      message: "private source diagnostic"
+    }))
+    renderWorkspace()
+    const search = await screen.findByRole("searchbox", { name: "Search shared sources" })
+    fireEvent.change(search, { target: { value: "evidence" } })
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn’t update shared sources. Wait a moment and try again."
+    )
+    expect(search).toHaveValue("evidence")
+    expect(screen.queryByText(/private source diagnostic/)).toBeNull()
+  })
+
+  it.each([
+    [new Error("request_config_scope_changed"), "The active server or account changed. Reopen the page and try again."],
+    [new TldwApiError("private preview diagnostic", 403, {}), "Your account does not have permission for this action."],
+    [new Error("private preview diagnostic"), "Try again."]
+  ] as const)("explains failed shared previews and returns focus on close (%s)", async (error, hint) => {
+    api.previewSource.mockRejectedValue(error)
+    renderWorkspace()
+    const source = await screen.findByRole("button", { name: "Preview Queryable report" })
+    fireEvent.click(source)
+    const drawer = await screen.findByRole("dialog", { name: "Source preview" })
+    expect(within(drawer).getByRole("alert")).toHaveTextContent(
+      `Couldn’t open the source preview. ${hint}`
+    )
+    expect(drawer).not.toHaveTextContent(/private preview diagnostic|request_config_scope_changed/)
+    fireEvent.click(within(drawer).getByRole("button", { name: "Close source preview" }))
+    await waitFor(() => expect(source).toHaveFocus())
   })
 
   it("shows direct removed-source copy when citation evidence is withdrawn", async () => {

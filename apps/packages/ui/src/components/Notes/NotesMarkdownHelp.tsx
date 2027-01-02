@@ -6,7 +6,7 @@ export function NotesMarkdownHelp({ hint }: { hint: string }) {
   const { t } = useTranslation('option')
   const [open, setOpen] = React.useState(false)
   const button = React.useRef<HTMLButtonElement>(null)
-  const panel = React.useRef<HTMLDivElement>(null)
+  const panel = React.useRef<HTMLDivElement | null>(null)
   const id = React.useId()
   const title = t('notesSearch.markdownHelp.title', { defaultValue: 'Markdown and LaTeX examples' })
   const item = t('notesSearch.markdownHelp.item', { defaultValue: 'Item' })
@@ -20,8 +20,13 @@ export function NotesMarkdownHelp({ hint }: { hint: string }) {
     [t('notesSearch.markdownHelp.math', { defaultValue: 'Inline math' }), '$x^2$']
   ]
 
-  // An already mounted panel can focus immediately. A new portal can stay
-  // hidden until its opening animation ends.
+  // Ant Design mounts a new panel after this component's effects have run, so
+  // focus it as it mounts. It can stay hidden until its opening animation ends.
+  const setPanel = React.useCallback((node: HTMLDivElement | null) => {
+    panel.current = node
+    node?.focus({ preventScroll: true })
+  }, [])
+  // A panel that is still closing is already mounted.
   React.useEffect(() => {
     if (open) panel.current?.focus({ preventScroll: true })
   }, [open])
@@ -33,14 +38,16 @@ export function NotesMarkdownHelp({ hint }: { hint: string }) {
       open={open}
       onOpenChange={setOpen}
       afterOpenChange={visible => {
-        if (visible && document.activeElement === button.current) {
+        const active = document.activeElement
+        // Safari leaves the focus on the page when a button is clicked.
+        if (visible && (active === button.current || active === document.body)) {
           panel.current?.focus({ preventScroll: true })
         }
       }}
       destroyOnHidden
       content={
         <div
-          ref={panel}
+          ref={setPanel}
           id={id}
           role="dialog"
           aria-label={title}
@@ -76,7 +83,7 @@ export function NotesMarkdownHelp({ hint }: { hint: string }) {
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         aria-label={hint + ' — ' + title}
-        className="min-h-7 rounded text-left text-xs text-primary underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-focus"
+        className="min-h-7 rounded-lg text-left text-xs text-primary underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-focus"
       >
         {hint}
       </button>

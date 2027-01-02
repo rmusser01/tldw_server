@@ -135,7 +135,7 @@ describe('useActiveChatTitle authority recovery', () => {
     view.rerender()
 
     expect(view.result.current).toMatchObject({ ready: false, title: '' })
-    await act(async () => { await view.result.current.renameTitle('Blocked while loading') })
+    await act(async () => { await expect(view.result.current.renameTitle('Blocked while loading')).resolves.toBeUndefined() })
     expect(mocks.updateChat).not.toHaveBeenCalled()
 
     state.option = { ...state.option, serverChatMetaLoaded: false }
@@ -146,7 +146,7 @@ describe('useActiveChatTitle authority recovery', () => {
     view.rerender()
     expect(view.result.current).toMatchObject({ ready: true, title: 'Bob chat' })
 
-    await act(async () => { await view.result.current.renameTitle('Renamed by Bob') })
+    await act(async () => { await expect(view.result.current.renameTitle('Renamed by Bob')).resolves.toEqual({ title: 'Renamed by Bob', deviceCopyFailed: false }) })
     expect(mocks.updateChat).toHaveBeenCalledWith(
       'chat-1',
       { title: 'Renamed by Bob' },
@@ -182,7 +182,7 @@ describe('useActiveChatTitle authority recovery', () => {
     expect(view.result.current.ready).toBe(true)
     await waitFor(() => expect(mocks.getTitleById).toHaveBeenCalledWith('history-2'))
     await waitFor(() => expect(view.result.current.title).toBe('Bob local title'))
-    await act(async () => { await view.result.current.renameTitle('Bob local chat') })
+    await act(async () => { await expect(view.result.current.renameTitle('Bob local chat')).resolves.toEqual({ title: 'Bob local chat', deviceCopyFailed: false }) })
     expect(mocks.updateHistory).toHaveBeenCalledWith('history-2', 'Bob local chat')
   })
 

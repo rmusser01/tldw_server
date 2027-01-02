@@ -2,7 +2,7 @@ import { Tooltip } from "antd"
 import { CopyCheckIcon, CopyIcon } from "lucide-react"
 import type { FC } from "react"
 import { CopyStatus, useCopyFailedHint } from "./CopyStatus"
-import { useCopyFeedback } from "./useCopyFeedback"
+import { COPY_FEEDBACK_MS, useCopyFeedback } from "./useCopyFeedback"
 
 type Props = {
   /** The exact source to put on the clipboard. */
@@ -25,11 +25,11 @@ export const CodeCopyButton: FC<Props> = ({
   copiedLabel,
   className = ""
 }) => {
-  const { status, attempt, copied, failed, copy } = useCopyFeedback()
+  const { status, attempt, copied, failed, copy } = useCopyFeedback(COPY_FEEDBACK_MS, value)
   const failedHint = useCopyFailedHint()
 
   return (
-    <span className="inline-flex items-center gap-1.5">
+    <span className="inline-flex max-w-full flex-wrap items-center gap-1.5">
       <Tooltip title={failed ? failedHint : label}>
         <button
           type="button"
@@ -37,7 +37,7 @@ export const CodeCopyButton: FC<Props> = ({
             void copy(value)
           }}
           aria-label={label}
-          className={`flex items-center gap-1.5 rounded bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${className}`}>
+          className={`flex min-h-7 min-w-7 items-center justify-center rounded-lg bg-none p-1 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${className}`}>
           {!copied ? (
             <CopyIcon className="size-4" aria-hidden="true" />
           ) : (

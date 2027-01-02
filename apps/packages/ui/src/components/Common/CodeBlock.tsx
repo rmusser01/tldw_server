@@ -362,12 +362,12 @@ export const CodeBlock: FC<Props> = ({
         className="not-prose">
         <div className=" [&_div+div]:!mt-0 my-4 bg-surface rounded-xl">
           <div className="flex flex-row flex-wrap px-4 py-2 rounded-t-xl gap-3 bg-surface2 items-center justify-between">
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-3">
               {isPreviewable && !collapsed && (
-                <div className="flex rounded-md overflow-hidden border border-border">
+                <div className="flex rounded-lg overflow-hidden border border-border">
                   <button
                     onClick={() => setShowPreview(false)}
-                    className={`px-2 flex items-center gap-1 text-xs transition-colors ${
+                    className={`flex min-h-7 min-w-7 items-center justify-center px-2 transition-colors [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 ${
                       !showPreview
                         ? "bg-surface text-text"
                         : "bg-transparent text-text-muted hover:bg-surface"
@@ -377,7 +377,7 @@ export const CodeBlock: FC<Props> = ({
                   </button>
                   <button
                     onClick={() => setShowPreview(true)}
-                    className={`px-2 flex items-center gap-1 text-xs transition-colors ${
+                    className={`flex min-h-7 min-w-7 items-center justify-center px-2 transition-colors [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 ${
                       showPreview
                         ? "bg-surface text-text"
                         : "bg-transparent text-text-muted hover:bg-surface"
@@ -400,7 +400,7 @@ export const CodeBlock: FC<Props> = ({
                     <button
                       onClick={() => setIsPreviewConstrained((prev) => !prev)}
                       aria-pressed={isPreviewConstrained}
-                      className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-1 text-[11px] text-text-muted hover:text-text">
+                      className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-control [@media(pointer:coarse)]:min-h-11 text-text-muted hover:text-text">
                       <span>
                         {isPreviewConstrained
                           ? t("previewMaxHeight", "Max height")
@@ -410,11 +410,11 @@ export const CodeBlock: FC<Props> = ({
                   </Tooltip>
                 )}
 
-              <span className="font-mono text-xs">
+              <span className="font-mono text-caption [overflow-wrap:anywhere]">
                 {normalizedLanguage || "text"}
               </span>
               {isLong && (
-                <span className="text-[10px] text-text-subtle">
+                <span className="text-caption text-text-subtle">
                   {totalLines} {t("lines", "lines")}
                 </span>
               )}
@@ -423,7 +423,7 @@ export const CodeBlock: FC<Props> = ({
               {enableArtifactAction && (
                 <button
                   onClick={handleOpenArtifact}
-                  className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-1 text-[11px] font-medium text-text-muted hover:text-text">
+                  className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-control [@media(pointer:coarse)]:min-h-11 font-medium text-text-muted hover:text-text">
                   <CodeIcon className="size-3" />
                   <span>{viewLabel}</span>
                 </button>
@@ -437,7 +437,7 @@ export const CodeBlock: FC<Props> = ({
                       : t("collapse", "Collapse code")
                   }
                   aria-expanded={!collapsed}
-                  className="inline-flex items-center gap-1 text-[11px] text-text-muted hover:text-text">
+                  className="inline-flex min-h-7 items-center gap-1 rounded-lg text-control [@media(pointer:coarse)]:min-h-11 text-text-muted hover:text-text">
                   {collapsed ? (
                     <>
                       <ChevronDown className="size-3" />
@@ -455,7 +455,7 @@ export const CodeBlock: FC<Props> = ({
                 <button
                   onClick={handleDownload}
                   aria-label={downloadLabel}
-                  className="flex gap-1.5 items-center rounded bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
+                  className="flex min-h-7 min-w-7 items-center justify-center rounded-lg bg-none p-1 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
                   <DownloadIcon className="size-4" />
                 </button>
               </Tooltip>
@@ -480,7 +480,7 @@ export const CodeBlock: FC<Props> = ({
                   value={value}
                   language={normalizedLanguage}
                   codeTheme={codeTheme}
-                  className="m-0 w-full overflow-x-auto bg-transparent px-4 py-3 text-[0.9rem]"
+                  className="m-0 w-full overflow-x-auto bg-transparent px-4 py-3 text-sm"
                 />
               )}
               {showPreview && isPreviewable && (

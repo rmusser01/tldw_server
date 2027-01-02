@@ -65,6 +65,7 @@ import React, { lazy, Suspense } from 'react';
 import { Drawer } from 'antd';
 import { ChatErrorBoundary } from '@/components/Common/Playground/ChatErrorBoundary';
 import { useTranslation } from 'react-i18next';
+import { SidePanelChatMain } from '~/components/Sidepanel/Chat/SidePanelChatMain';
 import { SidePanelBody } from '~/components/Sidepanel/Chat/body';
 import { SidepanelForm, type SidepanelFullPageInfo, type SidepanelWebUiOpenSource } from '~/components/Sidepanel/Chat/form';
 import { SidepanelHeaderSimple } from '~/components/Sidepanel/Chat/SidepanelHeaderSimple';
@@ -76,12 +77,8 @@ import {
   writeProSidebarCollapsed,
 } from '~/components/Sidepanel/Chat/sidepanel-sidebar-layout';
 import { sidepanelScrollToLatestBottom } from '~/components/Sidepanel/Chat/sidepanel-scroll-latest';
-import {
-  isSameTabConversation,
-  readTabConversationTitle,
-  renameTabConversation,
-} from '~/components/Sidepanel/Chat/tab-conversation-actions';
-import { describeChatHistoryLoadError, describeChatTitleDeviceCopyFailure, describeChatTitleRequestError } from '@/utils/server-error-message';
+import { useSidepanelChatTitle } from "@/components/Sidepanel/Chat/hooks/useSidepanelChatTitle"
+import { describeChatHistoryLoadError } from '@/utils/server-error-message';
 import { isExplicitRequestCancellation } from '@/services/request-events';
 import { useMessage } from '~/hooks/useMessage';
 import { useSidepanelChatTabsStore } from '@/store/sidepanel-chat-tabs';
@@ -672,9 +669,9 @@ const SidepanelChatContent = ({
   const activeTabId = useSidepanelChatTabsStore((state) => state.activeTabId)
   const activeTab = tabs.find((tab) => tab.id === activeTabId)
   const titleTargetKey = JSON.stringify([activeTabId, activeTab?.serverChatId, activeTab?.historyId])
-  const activeTitleTarget = React.useMemo(() => ({ titleTargetKey }), [titleTargetKey])
-  const activeTitleTargetRef = React.useRef(activeTitleTarget)
-  activeTitleTargetRef.current = activeTitleTarget
+  const { loadActiveTabTitle, handleRenameActiveTab } = useSidepanelChatTitle(
+    activeTab, titleTargetKey, owner, isRestoringChat
+  )
   const modelSettingsSnapshot = useStoreChatModelSettings((state) =>
     pickChatModelSettings(state)
   )
@@ -1553,45 +1550,6 @@ const SidepanelChatContent = ({
     newChatLabel,
     truncateTabLabel
   ])
-
-  // The header shows the truncated tab label; a rename starts from the full title.
-  const activeTitleTargetIsCurrent = React.useCallback((tab: SidepanelChatTab) => {
-    const store = useSidepanelChatTabsStore.getState()
-    return activeTitleTargetRef.current === activeTitleTarget &&
-      owner.isCurrent() && store.activeTabId === tab.id &&
-      store.tabs.some((current) => isSameTabConversation(tab, current))
-  }, [activeTitleTarget, owner])
-
-  const loadActiveTabTitle = React.useCallback(async () => {
-    if (!activeTab || !activeTitleTargetIsCurrent(activeTab)) return null
-    const title = await readTabConversationTitle(activeTab, owner.snapshot.requestScope)
-    return activeTitleTargetIsCurrent(activeTab) ? title : null
-  }, [activeTab, activeTitleTargetIsCurrent, owner])
-
-  const handleRenameActiveTab = React.useCallback(
-    async (nextLabel: string): Promise<boolean> => {
-      const trimmed = nextLabel.trim()
-      if (!activeTab || !trimmed) return true
-      const isCurrent = () => activeTitleTargetIsCurrent(activeTab)
-      if (!isCurrent()) return true
-      if (isRestoringChat) return false
-      try {
-        const result = await renameTabConversation(activeTab, trimmed, owner.snapshot.requestScope, isCurrent)
-        if (!result || !isCurrent()) return true
-        useSidepanelChatTabsStore.getState().renameTab(activeTab.id, result.title)
-        if (result.deviceCopyFailed) notification.warning({ message: describeChatTitleDeviceCopyFailure(t) })
-        return true
-      } catch (error) {
-        if (!isCurrent()) return true
-        notification.error({
-          message: t("common:error", "Error"),
-          description: describeChatTitleRequestError(error, t, Boolean(activeTab.serverChatId))
-        })
-        return false
-      }
-    },
-    [activeTab, activeTitleTargetIsCurrent, owner, isRestoringChat, notification, t]
-  )
 
   React.useEffect(() => {
     if (isRestoringChat) return
@@ -2478,7 +2436,7 @@ const SidepanelChatContent = ({
             error.message === "unsupported_history_action_context"
               ? t(
                   "sidepanel:notification.webClipAnalyzeNewChatRequired",
-                  "Start a new chat to analyze this clip. Your current conversation and saved clip are kept."
+                  "Start a new chat to analyze this clip. Your current chat and saved clip are kept."
                 )
               : error instanceof Error && error.message.trim()
               ? error.message
@@ -3001,14 +2959,7 @@ const SidepanelChatContent = ({
             {sidebarPanel}
           </Drawer>
         ))}
-      <main
-        className="relative flex h-dvh min-w-0 flex-1 flex-col overflow-x-hidden bg-bg"
-        data-testid="chat-main"
-        aria-hidden={sidebarOverlayOpen || undefined}
-        ref={(element) => {
-          if (element) element.toggleAttribute('inert', sidebarOverlayOpen);
-        }}
-      >
+      <SidePanelChatMain sidebarOverlayOpen={sidebarOverlayOpen}>
         <div className="relative z-20 w-full">
           <SidepanelHeaderSimple
             key={activeTabId ?? "initial"}
@@ -3104,12 +3055,12 @@ const SidepanelChatContent = ({
                 <div className="rounded-xl border border-border bg-surface p-3 shadow-sm">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-[11px] font-semibold uppercase tracking-wide text-text-subtle">
+                      <div className="text-label font-semibold uppercase tracking-wide text-text-subtle">
                         {t("sidepanel:ingest.title", "Media ingest")}
                       </div>
-                      <div className="mt-1 flex items-center gap-2">
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
                         <span
-                          className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${ingestStatusToneClass}`}
+                          className={`inline-flex min-w-0 [overflow-wrap:anywhere] rounded-full border px-2 py-0.5 text-caption font-semibold ${ingestStatusToneClass}`}
                         >
                           {ingestStatusLabel}
                         </span>
@@ -3128,7 +3079,7 @@ const SidepanelChatContent = ({
                     <button
                       type="button"
                       onClick={() => setIngestCard(null)}
-                      className="rounded-md border border-border px-2 py-1 text-xs text-text-muted transition hover:bg-surface2"
+                      className="rounded-lg border border-border px-2 py-1 text-xs text-text-muted transition hover:bg-surface2"
                     >
                       {t("common:dismiss", "Dismiss")}
                     </button>
@@ -3172,7 +3123,7 @@ const SidepanelChatContent = ({
                               key={question}
                               type="button"
                               onClick={() => seedComposerMessage(question)}
-                              className="rounded-full border border-border bg-surface2 px-3 py-1 text-xs text-text transition hover:bg-surface"
+                              className="rounded-lg border border-border bg-surface2 px-3 py-1 text-xs text-text transition hover:bg-surface"
                             >
                               {question}
                             </button>
@@ -3186,7 +3137,7 @@ const SidepanelChatContent = ({
                       <button
                         type="button"
                         onClick={handleOpenAuthSettings}
-                        className="rounded-md border border-border px-3 py-1 text-xs text-text transition hover:bg-surface2"
+                        className="rounded-lg border border-border px-3 py-1 text-xs text-text transition hover:bg-surface2"
                       >
                         {t("sidepanel:ingest.openAuthSettings", "Open auth settings")}
                       </button>
@@ -3195,7 +3146,7 @@ const SidepanelChatContent = ({
                       <button
                         type="button"
                         onClick={handleCancelIngest}
-                        className="rounded-md border border-border px-3 py-1 text-xs text-text transition hover:bg-surface2"
+                        className="rounded-lg border border-border px-3 py-1 text-xs text-text transition hover:bg-surface2"
                       >
                         {t("common:cancel", "Cancel")}
                       </button>
@@ -3204,7 +3155,7 @@ const SidepanelChatContent = ({
                       <button
                         type="button"
                         onClick={handleRetryIngest}
-                        className="rounded-md border border-border px-3 py-1 text-xs text-text transition hover:bg-surface2"
+                        className="rounded-lg border border-border px-3 py-1 text-xs text-text transition hover:bg-surface2"
                       >
                         {t("common:retry", "Retry")}
                       </button>
@@ -3220,12 +3171,12 @@ const SidepanelChatContent = ({
                   : t("sidepanel:chat.restoreFailed", "Could not restore your saved chat. Retry to load it.")}</p>
                 <button
                   type="button"
-                  className="rounded-md border border-border px-3 py-1 text-sm text-text hover:bg-surface2"
+                  className="rounded-lg border border-border px-3 py-1 text-sm text-text hover:bg-surface2"
                   onClick={() => void restoreSidepanelState()}>
                   {t("common:retry", "Retry")}
                 </button>
                 {restoreFailure === "target" && <button type="button"
-                  className="rounded-md border border-border px-3 py-1 text-sm text-text hover:bg-surface2"
+                  className="rounded-lg border border-border px-3 py-1 text-sm text-text hover:bg-surface2"
                   onClick={handleNewTab}>
                   {t("sidepanel:chat.restoreStartNew", "Start a new conversation")}
                 </button>}
@@ -3274,11 +3225,11 @@ const SidepanelChatContent = ({
             )}
             {!isRestoringChat && !stickyChatInput && (
               <div
+                key={activeTabId || "sidepanel-chat"}
                 ref={composerDockRef}
                 data-testid="sidepanel-composer-dock"
                 className="w-full min-w-0 pt-4 pb-6">
                 <SidepanelForm
-                  key={activeTabId || "sidepanel-chat"}
                   dropedFile={dropedFile}
                   inputRef={textareaRef}
                   draftKey={draftKey}
@@ -3305,13 +3256,13 @@ const SidepanelChatContent = ({
           )}
           {!isRestoringChat && stickyChatInput && (
             <div
+              key={activeTabId || "sidepanel-chat"}
               ref={composerDockRef}
               data-testid="sidepanel-composer-dock"
               className="absolute bottom-0 left-0 right-0 z-10 flex max-h-[max(40%,var(--sp-dock-fixed-h,0px))] min-h-0 w-full min-w-0 flex-col overflow-hidden"
               style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
             >
               <SidepanelForm
-                key={activeTabId || "sidepanel-chat"}
                 dropedFile={dropedFile}
                 inputRef={textareaRef}
                 draftKey={draftKey}
@@ -3325,7 +3276,7 @@ const SidepanelChatContent = ({
             </div>
           )}
         </div>
-      </main>
+      </SidePanelChatMain>
       {artifactsOpen && (
         <>
           <button
