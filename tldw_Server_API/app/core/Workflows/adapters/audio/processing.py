@@ -259,10 +259,36 @@ async def _process(step: str, success_key: str, config: dict[str, Any], context:
                 mime_type=mimetypes.guess_type(output.name)[0],
             )
         return {"output_path": str(output), success_key: True, **details}
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        logger.warning(
+            "Workflow audio {} ffmpeg timed out after {}s",
+            step,
+            exc.timeout,
+        )
         if step == "normalize":
             error = "ffmpeg_timeout"
-    except subprocess.CalledProcessError:
+    except subprocess.CalledProcessError as exc:
+        stderr_tail = ""
+        if exc.stderr:
+            decoded = (
+                exc.stderr.decode("utf-8", errors="replace")
+                if isinstance(exc.stderr, (bytes, bytearray))
+                else str(exc.stderr)
+            )
+            stderr_tail = decoded.strip()[-500:]
+        if stderr_tail:
+            logger.warning(
+                "Workflow audio {} ffmpeg failed (returncode={}): {}",
+                step,
+                exc.returncode,
+                stderr_tail,
+            )
+        else:
+            logger.warning(
+                "Workflow audio {} ffmpeg failed (returncode={})",
+                step,
+                exc.returncode,
+            )
         if step == "normalize":
             error = "ffmpeg_error"
     except (AdapterError, OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:

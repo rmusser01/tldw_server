@@ -87,12 +87,19 @@ async def run_subtitle_generate_adapter(config: dict[str, Any], context: dict[st
         # Use the STT transcribe adapter to get transcript
         from tldw_Server_API.app.core.Workflows.adapters import run_stt_transcribe_adapter
 
-        stt_result = await run_stt_transcribe_adapter({
+        stt_config: dict[str, Any] = {
             "file_uri": f"file://{resolved_input}",
             "model": config.get("model") or "large-v3",
             "language": language,
             "word_timestamps": config.get("word_timestamps", False),
-        }, context)
+        }
+        if config.get("timeout_seconds") is not None:
+            stt_config["timeout_seconds"] = config["timeout_seconds"]
+
+        stt_result = await run_stt_transcribe_adapter(stt_config, context)
+
+        if stt_result.get("__status__") == "cancelled":
+            return {"__status__": "cancelled"}
 
         if stt_result.get("error"):
             return {"error": stt_result.get("error"), "generated": False}
@@ -115,6 +122,8 @@ async def run_subtitle_generate_adapter(config: dict[str, Any], context: dict[st
 
         return {"subtitle_path": output_path, "generated": True, "segment_count": len(segments)}
 
+    except TimeoutError:
+        raise
     except Exception:
         logger.exception("Subtitle generate error")
         return {"error": "subtitle_generate_error", "generated": False}
