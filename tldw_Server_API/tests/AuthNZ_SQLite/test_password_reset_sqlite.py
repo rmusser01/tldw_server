@@ -58,7 +58,7 @@ def _indexes(conn) -> set[str]:
 def test_packaged_schema_creates_the_reset_table_with_token_hash(tmp_path):
     with sqlite3.connect(tmp_path / "packaged.db") as conn:
         conn.executescript(SCHEMA_FILE.read_text())
-        assert (_columns(conn), _indexes(conn)) == (COLUMNS, INDEXES)
+        assert (_columns(conn), _indexes(conn)) == (COLUMNS, INDEXES - {"idx_reset_tokens_hash"})
 
 
 def test_migration_110_rebuilds_the_packaged_table_and_drops_its_unredeemable_rows(tmp_path):

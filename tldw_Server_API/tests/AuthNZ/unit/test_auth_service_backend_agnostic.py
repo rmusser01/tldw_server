@@ -132,7 +132,7 @@ async def test_fetch_user_by_login_identifier_prefers_fetchrow() -> None:
 
     assert result == {"id": 7, "username": "alice"}
     db.fetchrow.assert_awaited_once_with(
-        "SELECT * FROM users WHERE lower(username) = $1 OR lower(email) = $2",
+        "SELECT * FROM users WHERE lower(username) = $1 OR lower(email) = $2 ORDER BY id",
         "alice@example.com",
         "alice@example.com",
     )
@@ -159,7 +159,7 @@ async def test_fetch_user_by_login_identifier_sqlite_adapter_uses_fetchone() -> 
     assert result == {"id": 3, "username": "bob"}
     assert db.calls == [
         (
-            "SELECT * FROM users WHERE lower(username) = ? OR lower(email) = ?",
+            "SELECT * FROM users WHERE lower(username) = ? OR lower(email) = ? ORDER BY id",
             ("bob", "bob"),
         )
     ]

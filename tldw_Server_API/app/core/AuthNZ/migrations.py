@@ -28,6 +28,10 @@ from tldw_Server_API.app.core.AuthNZ.sqlite_profile_version_schema import (
     validate_sqlite_profile_version_readiness,
 )
 from tldw_Server_API.app.core.config_sections.redis import redis_url_env
+from tldw_Server_API.app.core.DB_Management.authnz_account_indexes import (
+    migrate_sqlite_account_indexes,
+    rollback_sqlite_account_indexes,
+)
 from tldw_Server_API.app.core.DB_Management.authnz_router_analytics import ensure_router_time_indexes
 from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     create_sqlite_sessions_table,
@@ -6600,6 +6604,7 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
         Migration(114, "Keep revoked workspace shares and canonical sharing settings", migration_114_sharing_keys, foreign_keys_off=True),
+        Migration(115, "Reconcile account lookup indexes", migrate_sqlite_account_indexes, rollback_sqlite_account_indexes),
     ]
 
 

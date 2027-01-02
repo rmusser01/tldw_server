@@ -6,6 +6,7 @@ import pytest
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.AuthNZ.migrations import migration_056_create_mcp_hub_policy_tables
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.DB_Management.Users_DB import DuplicateUserError, UsersDB
 
@@ -125,6 +126,7 @@ async def test_users_db_repairs_legacy_nullable_profile_version_before_serving(
 ) -> None:
     db_file = tmp_path / "legacy-profile-version.db"
     with sqlite3.connect(db_file) as conn:
+        migration_056_create_mcp_hub_policy_tables(conn)
         conn.executescript(
             """
             CREATE TABLE users (
@@ -213,6 +215,7 @@ async def test_users_db_fails_closed_when_pool_leaves_profile_version_missing(
 ) -> None:
     db_file = tmp_path / "accepted-drift.db"
     with sqlite3.connect(db_file) as conn:
+        migration_056_create_mcp_hub_policy_tables(conn)
         conn.executescript(
             """
             CREATE TABLE users (
@@ -312,6 +315,11 @@ async def test_users_db_migrates_uuid_column_without_unique_alter(tmp_path: Path
             row = await cur.fetchone()
             assert row is not None
             assert row[0]
+        with sqlite3.connect(db_file) as raw, pytest.raises(sqlite3.IntegrityError, match="users.uuid"):
+            raw.execute(
+                "INSERT INTO users(username, email, password_hash, uuid) VALUES (?, ?, ?, ?)",
+                ("another", "another@example.com", "fixture", row[0]),
+            )
     finally:
         await pool.close()
 
