@@ -208,3 +208,47 @@ def test_reset_targets_one_scope(tmp_path: Path) -> None:
     ensure_once("b", db, lambda: calls.append("b"), verify=lambda: True)
 
     assert calls == ["a", "b", "a"]
+
+
+@pytest.mark.unit
+def test_fingerprint_tracks_successful_bootstrap_and_retries_after_failure(tmp_path: Path) -> None:
+    """A changed catalog invalidates only the last successful memo."""
+    db = tmp_path / "restore.db"
+    _make_db(db)
+    calls = []
+    fail_next = False
+
+    def catalog_digest() -> bytes:
+        with sqlite3.connect(db) as conn:
+            rows = conn.execute(
+                "SELECT type, name, sql FROM sqlite_schema ORDER BY type, name"
+            ).fetchall()
+        return repr(rows).encode("utf-8")
+
+    def ensure() -> None:
+        calls.append(catalog_digest())
+        if fail_next:
+            raise RuntimeError("partial setup")
+        with sqlite3.connect(db) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS restored_items (id INTEGER PRIMARY KEY, label TEXT)")
+            conn.commit()
+
+    def open_db() -> None:
+        ensure_once("restore", db, ensure, verify=lambda: True, fingerprint=catalog_digest)
+
+    open_db()
+    open_db()
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE restored_items")
+        conn.commit()
+    fail_next = True
+    with pytest.raises(RuntimeError, match="partial setup"):
+        open_db()
+    fail_next = False
+    open_db()
+    open_db()
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO restored_items(label) VALUES ('repaired')")
+        rows = [row[0] for row in conn.execute("SELECT label FROM restored_items").fetchall()]
+    assert rows == ["repaired"]
+    assert len(calls) == 3

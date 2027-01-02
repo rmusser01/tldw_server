@@ -102,6 +102,14 @@ def _ensure_v5_indexes(conn: sqlite3.Connection) -> None:
             conn.execute(f"CREATE INDEX {name} ON {table}({columns})")
 
 
+def has_verified_v5(conn: sqlite3.Connection) -> bool:
+    """Check the committed v5 marker without scanning legacy evaluation rows."""
+    tables = conn.execute(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name IN ('schema_version','evaluations_unified')"
+    ).fetchone()
+    return tables[0] == 2 and conn.execute(_V5_MARKER_QUERY, (_VERIFIED_V5,)).fetchone() is not None
+
+
 def migrate_to_unified_evaluations(db_path: str, *, verify_existing: bool = True) -> bool:
     """
     Migrate to unified evaluations schema.
@@ -124,10 +132,8 @@ def migrate_to_unified_evaluations(db_path: str, *, verify_existing: bool = True
         with closing(sqlite3.connect(db_path)) as conn, conn:
             cursor = conn.cursor()
 
-            if not verify_existing:
-                registry = cursor.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='schema_version'")
-                if registry.fetchone() and cursor.execute(_V5_MARKER_QUERY, (_VERIFIED_V5,)).fetchone():
-                    return True
+            if not verify_existing and has_verified_v5(conn):
+                return True
 
             cursor.execute("BEGIN IMMEDIATE")
             logger.info("Starting migration to unified evaluations schema...")

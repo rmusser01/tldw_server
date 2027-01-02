@@ -9,6 +9,7 @@ Provides CRUD operations and query methods for:
 """
 
 import collections.abc
+import hashlib
 import importlib.util
 import json
 import os
@@ -66,6 +67,7 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
 )
 from tldw_Server_API.app.core.DB_Management.evaluation_recipe_evidence import compact_recipe_metadata, expand_recipe_metadata
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 
 _EVAL_DB_NONCRITICAL_EXCEPTIONS = (
     ImportError,
@@ -95,6 +97,17 @@ def _sqlite_connection(db_path: str):
         with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
             conn.execute("PRAGMA foreign_keys = ON")
         yield conn
+
+
+class _IncompleteServingMigration(RuntimeError):
+    """Leave a best-effort bootstrap eligible for retry on the next request."""
+
+
+def _sqlite_schema_fingerprint(conn: sqlite3.Connection) -> bytes:
+    """Detect restored tables, indexes and columns without reading user rows."""
+    rows = conn.execute("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")
+    catalog = [tuple(row) for row in rows]
+    return hashlib.sha256(json.dumps(catalog, ensure_ascii=False).encode("utf-8")).digest()
 
 
 def _normalize_sqlalchemy_postgres_url(db_url: str) -> str:
@@ -501,25 +514,38 @@ class EvaluationsDatabase:
     @classmethod
     def initialize_sqlite_schema(cls, db_path: str, *, require_migrations: bool = True) -> None:
         """Bootstrap one SQLite file independently of the configured serving backend."""
-        cls._initialize_database(db_path)
-        cls._apply_migrations(db_path, required=require_migrations)
+        if require_migrations:
+            # Explicit CLI initialization must always reconcile historical rows.
+            cls._initialize_database(db_path)
+            cls._apply_migrations(db_path, required=True)
+            return
+
+        def bootstrap() -> None:
+            cls._initialize_database(db_path)
+            if not cls._apply_migrations(db_path, required=False):
+                raise _IncompleteServingMigration
+
+        # Open first so a brand-new file already has an identity for the
+        # per-file lock. Only suppress optional failures outside ensure_once.
+        with _sqlite_connection(db_path) as conn, suppress(_IncompleteServingMigration):
+            from tldw_Server_API.app.core.DB_Management.migrations_v5_unified_evaluations import has_verified_v5
+
+            ensure_once(
+                "evaluations", db_path, bootstrap,
+                verify=lambda: has_verified_v5(conn),
+                fingerprint=lambda: _sqlite_schema_fingerprint(conn),
+            )
 
     @staticmethod
     def _ensure_abtest_query_created_at(cursor: sqlite3.Cursor) -> None:
         # Ensure embedding_abtest_queries.created_at exists even on older databases (SQLite cannot add non-constant defaults)
-        try:
-            cursor.execute("PRAGMA table_info(embedding_abtest_queries)")
-            columns = {row["name"] for row in cursor.fetchall()}
-        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-            columns = set()
+        cursor.execute("PRAGMA table_info(embedding_abtest_queries)")
+        columns = {row["name"] for row in cursor.fetchall()}
         if "created_at" not in columns:
-            try:
-                cursor.execute("ALTER TABLE embedding_abtest_queries ADD COLUMN created_at TEXT")
-                cursor.execute(
-                    "UPDATE embedding_abtest_queries SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"
-                )
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                logger.warning("Failed to backfill embedding_abtest_queries.created_at column", exc_info=True)
+            cursor.execute("ALTER TABLE embedding_abtest_queries ADD COLUMN created_at TEXT")
+            cursor.execute(
+                "UPDATE embedding_abtest_queries SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"
+            )
 
     @staticmethod
     def _initialize_database(db_path: str) -> None:
@@ -785,14 +811,16 @@ class EvaluationsDatabase:
                 )
             """)
 
-            # Best-effort ALTER TABLE for new diagnostic columns (ignore errors if already exist)
-            for _col, sql in [
+            # Add diagnostic columns on pre-existing tables without swallowing storage errors.
+            cursor.execute("PRAGMA table_info(embedding_abtest_results)")
+            result_cols = {row["name"] for row in cursor.fetchall()}
+            for col, sql in [
                 ("ranked_distances", "ALTER TABLE embedding_abtest_results ADD COLUMN ranked_distances TEXT"),
                 ("ranked_metadatas", "ALTER TABLE embedding_abtest_results ADD COLUMN ranked_metadatas TEXT"),
                 ("ranked_documents", "ALTER TABLE embedding_abtest_results ADD COLUMN ranked_documents TEXT"),
                 ("rerank_scores", "ALTER TABLE embedding_abtest_results ADD COLUMN rerank_scores TEXT"),
             ]:
-                with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
+                if col not in result_cols:
                     cursor.execute(sql)
 
             EvaluationsDatabase._ensure_abtest_query_created_at(cursor)
@@ -826,6 +854,7 @@ class EvaluationsDatabase:
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtests_created ON embedding_abtests(created_at DESC)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtests_status ON embedding_abtests(status)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_arms_test ON embedding_abtest_arms(test_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_queries_test ON embedding_abtest_queries(test_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_results_test ON embedding_abtest_results(test_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_results_arm ON embedding_abtest_results(arm_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_results_query ON embedding_abtest_results(query_id)")
@@ -1208,7 +1237,7 @@ class EvaluationsDatabase:
         backend.create_tables(schema, connection=connection)
 
     @staticmethod
-    def _apply_migrations(db_path: str, *, required: bool) -> None:
+    def _apply_migrations(db_path: str, *, required: bool) -> bool:
         """Apply database migrations including the unified schema."""
         try:
             from tldw_Server_API.app.core.DB_Management.migrations_v5_unified_evaluations import (
@@ -1221,6 +1250,7 @@ class EvaluationsDatabase:
                 migrate_to_synthetic_eval_workflow,
             )
 
+            complete = True
             for name, migrate in (
                 ("unified evaluations", partial(migrate_to_unified_evaluations, verify_existing=required)),
                 ("evaluation recipes", migrate_to_evaluation_recipes),
@@ -1231,11 +1261,14 @@ class EvaluationsDatabase:
                 elif required:
                     raise RuntimeError(f"Failed to apply {name} migration")
                 else:
+                    complete = False
                     logger.warning("Could not apply {} migration", name)
+            return complete
         except _EVAL_DB_NONCRITICAL_EXCEPTIONS as exc:
             if required:
                 raise
             logger.error("Error applying evaluation migrations: {}", exc)
+            return False
 
     def _use_unified_table(self) -> bool:
         """Check if the unified table exists and should be used."""

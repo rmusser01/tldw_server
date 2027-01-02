@@ -38,10 +38,11 @@ _Identity = tuple[str, str, int, int]
 # concurrent first-touches of the same database so they cannot each run the
 # full DDL.
 class _Entry:
-    __slots__ = ("done", "lock")
+    __slots__ = ("done", "fingerprint", "lock")
 
     def __init__(self) -> None:
         self.done = False
+        self.fingerprint: bytes | None = None
         self.lock = threading.Lock()
 
 
@@ -121,6 +122,7 @@ def ensure_once(
     ensure: Callable[[], None],
     *,
     verify: Callable[[], bool],
+    fingerprint: Callable[[], bytes] | None = None,
 ) -> None:
     """Run ``ensure`` the first time this database is seen in this process.
 
@@ -143,6 +145,9 @@ def ensure_once(
             a database that no longer has the tables. One catalogue query is
             still far cheaper than replaying the whole schema. A check that
             raises is treated as a failed check.
+        fingerprint: Optional schema digest captured after successful setup.
+            A mismatch forces setup even when the marker checked by verify
+            survives an in-place restore.
 
     Returns:
         None.
@@ -153,18 +158,24 @@ def ensure_once(
         return
 
     entry = _entry_for(identity)
-    if entry.done and _schema_still_present(verify, identity):
+
+    def current() -> bool:
+        """Require both the caller's marker and any recorded schema shape."""
+        return verify() and (fingerprint is None or entry.fingerprint == fingerprint())
+
+    if entry.done and _schema_still_present(current, identity):
         return
 
     # Serialize first-touches of this database so concurrent callers do not each
     # replay the DDL. (An entry evicted while its lock is held is replaced by a
     # fresh one; the worst case is a duplicate run of an idempotent routine.)
     with entry.lock:
-        if entry.done and _schema_still_present(verify, identity):
+        if entry.done and _schema_still_present(current, identity):
             return
         entry.done = False
         ensure()
         # Only remember setups that completed; a failure must be retried.
+        entry.fingerprint = fingerprint() if fingerprint is not None else None
         entry.done = True
 
 
