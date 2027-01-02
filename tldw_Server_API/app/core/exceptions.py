@@ -364,6 +364,7 @@ class RecurringQuestionRAGError(Exception):
     def __init__(self, code: str, *, retryable: bool = False, details: dict[str, Any] | None = None) -> None:
         super().__init__(code)
         self.code = code
+        self.failure_code = code
         self.retryable = retryable
         self.details = details or {}
 

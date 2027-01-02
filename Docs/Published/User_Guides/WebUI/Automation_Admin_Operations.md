@@ -22,14 +22,27 @@ In **Updates**, use **Description rows** to show up to two, three, four, or five
 
 ### Recurring Question results
 
-For RAG-backed runs started with `POST /api/v1/scheduled-tasks/definitions/{id}/runs`,
-the default `findings_only` policy surfaces matching evidence as an unread
+Scheduled runs, and runs started with
+`POST /api/v1/scheduled-tasks/definitions/{id}/runs`, search only their owner's
+documents, notes and chats, as they are when the run starts. A question cannot be
+limited to collections, tags, saved searches, source types, dates or a workspace
+yet; a scope that sets one is refused. Any matching text counts as evidence, so a
+broad question can report loosely related sources.
+
+These runs need a worker. Set `SCHEDULED_TASKS_RECURRING_QUESTION_WORKER_ENABLED=true`
+and add `scheduled-tasks-recurring-question` to `enable` under `[API-Routes]` in
+`config.txt`. Without both, runs stay queued. To start runs on their schedule, also
+set `SCHEDULED_TASKS_RECURRING_QUESTION_SCHEDULER_ENABLED=true`; without it, only
+manual runs start.
+
+For these runs, the default `findings_only` policy surfaces matching evidence as an unread
 finding in Results. In optional generation mode, the finding contains the
-generated answer when one is available, or the matching evidence on its own.
+generated answer when one is available, or the matching evidence on its own with
+the reason there is no answer.
 Attention-worthy failures can appear as separate failure entries.
 
 The compatibility endpoint `POST /api/v1/scheduled-tasks/definitions/{id}/run`
-uses the generation-only executor. With `findings_only` or `every_run`
+uses the generation-only executor and searches nothing. With `findings_only` or `every_run`
 visibility, a successful optional-mode run publishes its answer as an unread
 finding. The settings in effect at completion determine where it appears.
 The Home and Results settings can disable either destination. The run still

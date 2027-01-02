@@ -77,15 +77,39 @@ def _job(definition_id: str, run_id: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("wrong_owner", [None, "9999", "", "0"])
-async def test_worker_requires_matching_job_owner(tmp_path, wrong_owner):
-    """A job cannot select the payload owner's database or cancel their run."""
+@pytest.mark.parametrize("cancelled_at", [None, "now"])
+@pytest.mark.parametrize(
+    ("job_owner", "payload_owner", "code"),
+    [
+        (None, None, "owner_missing"),
+        (None, "0", "owner_missing"),
+        (None, str(OWNER_ID), "owner_missing"),
+        ("", str(OWNER_ID), "owner_missing"),
+        ("0", None, "owner_missing"),
+        ("0", str(OWNER_ID), "owner_missing"),
+        ("-1", "-1", "owner_missing"),
+        ("x", str(OWNER_ID), "owner_missing"),
+        (str(OWNER_ID), None, "owner_mismatch"),
+        (str(OWNER_ID), "x", "owner_mismatch"),
+        (str(OWNER_ID + 1), str(OWNER_ID), "owner_mismatch"),
+    ],
+)
+async def test_worker_refuses_a_missing_or_conflicting_owner(tmp_path, job_owner, payload_owner, code, cancelled_at):
+    """Only the job's own owner decides whose library is searched and whose run changes, so a wrong one must stop it for good."""
     repo, definition, run = _create_definition_and_run(tmp_path)
     job = _job(definition.id, run.id)
-    job.update(owner_user_id=wrong_owner, cancelled_at="now")
-    with pytest.raises(ValueError, match="owner"):
-        await handle_recurring_question_run_job(job, repository=repo)
-    assert repo.get_run(owner_id=OWNER_ID, run_id=run.id).status == run.status
+    job.update(owner_user_id=job_owner, cancelled_at=cancelled_at)
+    job["payload"]["owner_user_id"] = payload_owner
+
+    async def _rag_executor(_request):
+        raise AssertionError("searched without a valid owner")
+
+    with pytest.raises(RecurringQuestionRAGError) as caught:
+        await handle_recurring_question_run_job(job, repository=repo, rag_executor=_rag_executor)
+
+    # The job runner stores ``failure_code`` with the failed job.
+    assert (caught.value.failure_code, caught.value.retryable) == (code, False)  # nosec B101
+    assert repo.get_run(owner_id=OWNER_ID, run_id=run.id).status == run.status  # nosec B101
 
 
 @pytest.mark.asyncio
@@ -101,6 +125,24 @@ async def test_worker_checks_run_parent_before_cancellation(tmp_path, monkeypatc
     with pytest.raises(ValueError, match="run"):
         await handle_recurring_question_run_job(job, repository=repo)
     assert repo.get_run(owner_id=OWNER_ID, run_id=run.id).status == run.status
+
+
+@pytest.mark.asyncio
+async def test_worker_says_which_stored_limit_to_remove(tmp_path):
+    repo, definition, run = _create_definition_and_run(tmp_path)
+    repo.update_run(
+        owner_id=OWNER_ID,
+        run_id=run.id,
+        patch={"scope_snapshot": {"mode": "sources", "sources": ["media_db"], "collection_ids": [7]}},
+    )
+
+    outcome = await handle_recurring_question_run_job(_job(definition.id, run.id), repository=repo)
+
+    results, _total = repo.list_results(owner_id=OWNER_ID, definition_id=definition.id, limit=10, offset=0)
+    assert outcome["failure_reason"] == {"code": "scope_unsupported"}  # nosec B101
+    assert results[0].summary == (  # nosec B101
+        "Scheduled questions cannot be limited by collection_ids yet. Edit the question and remove that limit."
+    )
 
 
 @pytest.mark.asyncio

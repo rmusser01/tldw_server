@@ -70,6 +70,7 @@ async def handle_recurring_question_run_job(
         )
         adapter_result = await execute_recurring_question_rag(
             rag_request,
+            owner_user_id=owner_id,
             rag_executor=rag_executor,
             generation_mode=generation_mode,
             finding_policy=running.finding_policy_snapshot,
@@ -247,6 +248,10 @@ def _persist_failure(
 ) -> None:
     failure_reason = {"code": code, "retryable": retryable, **(details or {})}
     should_finalize = surface_result or not retryable
+    summary = adapter_result.summary if adapter_result is not None else f"Run failed with {code}."
+    if code == "scope_unsupported":
+        limits = ", ".join((details or {}).get("fields", []))
+        summary = f"Scheduled questions cannot be limited by {limits} yet. Edit the question and remove that limit."
     repo.update_run(
         owner_id=owner_id,
         run_id=run.id,
@@ -272,7 +277,7 @@ def _persist_failure(
         run_id=run.id,
         kind="failure",
         title=adapter_result.title if adapter_result is not None else "Recurring Question run failed",
-        summary=adapter_result.summary if adapter_result is not None else f"Run failed with {code}.",
+        summary=summary,
         answer=None,
         answer_mode="none",
         confidence={"label": "none"},
@@ -336,14 +341,15 @@ def _definition_config(*, repo: ScheduledTasksDatabase, definition: DefinitionRo
 
 
 def _owner_id_from_payload(*, job: dict[str, Any], payload: dict[str, Any]) -> int:
-    """Only the persisted job owner may select the execution database."""
+    """Only the persisted job owner selects whose library is searched. A wrong owner ends the job for good."""
     try:
         owner = int(str(job.get("owner_user_id")))
-        payload_owner = int(str(payload.get("owner_user_id", owner)))
-    except (TypeError, ValueError) as exc:
-        raise ValueError("invalid recurring question owner") from exc
-    if owner <= 0 or payload_owner != owner:
-        raise ValueError("recurring question owner mismatch")
+    except ValueError:
+        owner = 0
+    if owner <= 0:
+        raise RecurringQuestionRAGError("owner_missing", retryable=False)
+    if str(payload.get("owner_user_id", owner)) != str(owner):
+        raise RecurringQuestionRAGError("owner_mismatch", retryable=False)
     return owner
 
 
