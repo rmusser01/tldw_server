@@ -670,7 +670,7 @@ class CallerHarness:
         calls: list[Any] = []
         audits: list[dict[str, Any]] = []
 
-        async def _resolve(_principal, *, allow_missing: bool = False):
+        async def _resolve(_principal, *, allow_missing: bool = False, write_conn=None):
             del _principal, allow_missing
             return _user_context()
 
@@ -710,7 +710,7 @@ class CallerHarness:
         calls: list[Any] = []
         audits: list[dict[str, Any]] = []
 
-        async def _active(_principal):
+        async def _active(_principal, *, write_conn):
             return _user_context()
 
         async def _audit(*_args, **kwargs):

@@ -389,6 +389,64 @@ async def test_request_connection_does_not_make_post_yield_failure_retryable(ref
 
 
 @pytest.mark.asyncio
+async def test_postgres_login_pool_proxy_maps_pre_write_exhaustion_to_503_and_preserves_post_write(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+
+    class _FakePostgresPool:
+        pool = object()
+
+        async def fetchone(self, *args, **kwargs):
+            raise ConnectionPoolExhaustedError()
+
+        async def execute(self, *args, **kwargs):
+            raise ConnectionPoolExhaustedError()
+
+    fake_pool = _FakePostgresPool()
+
+    async def _fake_get_db_pool():
+        return fake_pool
+
+    monkeypatch.setattr(auth_deps, "get_db_pool", _fake_get_db_pool)
+
+    # Pre-write read exhaustion on Postgres pool must map to 503 + Retry-After.
+    gen = auth_deps.get_login_db_connection()
+    conn = await gen.__anext__()
+    with pytest.raises(HTTPException) as exc_info:
+        try:
+            await conn.fetchone("SELECT 1")
+        except ConnectionPoolExhaustedError as exc:
+            await gen.athrow(exc)
+    assert exc_info.value.status_code == 503
+    assert "Retry-After" in (exc_info.value.headers or {})
+
+    # Once a mutating method has been attempted, pool exhaustion must propagate unmasked.
+    gen2 = auth_deps.get_login_db_connection()
+    conn2 = await gen2.__anext__()
+    with pytest.raises(ConnectionPoolExhaustedError):
+        try:
+            await conn2.execute("UPDATE users SET last_login = NOW()")
+        except ConnectionPoolExhaustedError as exc:
+            await gen2.athrow(exc)
+
+    # Uninitialized Postgres DatabasePool must still select the statement proxy path.
+    uninit_pg = SimpleNamespace(pool=None, _should_use_postgres=lambda: True)
+    assert isinstance(uninit_pg, SimpleNamespace)
+    pg_pool = database.DatabasePool(
+        settings=Settings(
+            AUTH_MODE="multi_user",
+            DATABASE_URL="postgresql://user:pass@localhost:5432/tldw_test",
+            JWT_SECRET_KEY="pg-proxy-test-signing-key-" * 2,
+        )
+    )
+    async with auth_deps.login_statements(pg_pool) as pg_conn:
+        assert isinstance(pg_conn, auth_deps._LoginPoolProxy)
+        assert pg_conn.write_attempted is False
+
+
+@pytest.mark.asyncio
 async def test_revocation_between_lookup_and_atomic_update_still_denies(refresh_harness, monkeypatch):
     h = refresh_harness
     session = await h.create_session()

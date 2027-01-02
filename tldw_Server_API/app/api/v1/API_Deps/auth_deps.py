@@ -9,6 +9,7 @@ import re
 import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Annotated, Any, Callable, Optional
 
@@ -284,27 +285,61 @@ def _activate_scope_context(
         )
 
 
-async def get_login_db_connection() -> AsyncGenerator[Any, None]:
-    """Yield a statement-autocommit connection for sign-in and token refresh.
+class _LoginPoolProxy:
+    """Delegate per-statement DatabasePool calls while tracking whether any write started."""
 
-    Lockout and session services use separate database connections. A
-    SQLite ``BEGIN IMMEDIATE`` around the whole request would block those
-    security checks against the same database, while a normal deferred
-    connection could retain a rehash write lock. SQLite therefore uses a true
-    autocommit connection; asyncpg statements are already autocommit outside an
-    explicit transaction.
+    def __init__(self, db_pool: DatabasePool) -> None:
+        self._pool = db_pool
+        self.write_attempted = False
 
-    Also taken by routes that only read or whose services commit each write (ADR 104, "one writer per request").
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._pool, name)
+
+    async def execute(self, *args: Any, **kwargs: Any) -> Any:
+        self.write_attempted = True
+        return await self._pool.execute(*args, **kwargs)
+
+    def transaction(self, *args: Any, **kwargs: Any) -> Any:
+        self.write_attempted = True
+        return self._pool.transaction(*args, **kwargs)
+
+    def acquire(self, *args: Any, **kwargs: Any) -> Any:
+        self.write_attempted = True
+        return self._pool.acquire(*args, **kwargs)
+
+    def acquire_statement_autocommit(self, *args: Any, **kwargs: Any) -> Any:
+        self.write_attempted = True
+        return self._pool.acquire_statement_autocommit(*args, **kwargs)
+
+
+def login_statements(db_pool: DatabasePool) -> AbstractAsyncContextManager[Any]:
+    """Keep the checkout free between calls to independent session and audit services.
+
+    DatabasePool releases PostgreSQL checkouts after each statement, and
+    compound writes open their own transaction. SQLite needs true autocommit
+    so a rehash never holds the writer across another service (ADR-104).
     """
+    if getattr(db_pool, "pool", None) is not None or (
+        isinstance(db_pool, DatabasePool) and db_pool._should_use_postgres()
+    ):
+        return nullcontext(_LoginPoolProxy(db_pool))
+    return db_pool.acquire_statement_autocommit()
+
+
+async def get_login_db_connection() -> AsyncGenerator[Any, None]:
+    """Provide statement-autocommit access for login, refresh and standalone reads."""
     connection_entered = False
+    proxy: _LoginPoolProxy | None = None
     try:
         db_pool = await get_db_pool()
-        async with db_pool.acquire_statement_autocommit() as conn:
+        async with login_statements(db_pool) as conn:
             connection_entered = True
+            if isinstance(conn, _LoginPoolProxy):
+                proxy = conn
             yield conn
     except (DatabaseLockError, ConnectionPoolExhaustedError) as exc:
-        # Only acquisition failure guarantees that the request has not written.
-        if connection_entered:
+        # Only pre-write acquisition failure guarantees that the request has not written.
+        if connection_entered and (proxy is None or proxy.write_attempted):
             raise
         raise _authnz_busy_http_exception(
             get_authnz_transaction_policy().busy_retry_after_seconds

@@ -1523,7 +1523,7 @@ def test_admin_profile_update_team_member_add_remove(auth_headers) -> None:
 def test_user_profile_update_rejects_inactive_user(auth_headers, monkeypatch) -> None:
     from tldw_Server_API.app.api.v1.endpoints import users as users_endpoints
 
-    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False):
+    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False, write_conn=None):
         del allow_missing
         return {
             "id": 1,
@@ -1562,7 +1562,7 @@ async def test_user_profile_update_delegates_to_command_service(monkeypatch) -> 
     write_conn = object()
     captured: dict[str, object] = {}
 
-    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False):
+    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False, write_conn=None):
         del allow_missing
         return {
             "id": 7,
@@ -1657,7 +1657,7 @@ async def test_user_profile_v1_forbidden_command_result_has_no_audit(monkeypatch
 
     audit_calls: list[dict[str, object]] = []
 
-    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False):
+    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False, write_conn=None):
         del allow_missing
         return {"id": 7, "is_active": True, "is_verified": True}
 
