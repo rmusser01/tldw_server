@@ -270,13 +270,17 @@
       "label": "Grundlæggende om Overvågningslister",
       "description": "Lær at tilføje feeds, oprette overvågninger og gennemgå indsamlede opdateringer",
       "setupTitle": "Din overvågningsliste",
-      "setupContent": "Vælg en overvågningsliste her. Opret overvågningsliste guider dig gennem kilder, tidsplan, format og levering.",
+      "setupContent": "Vælg en overvågningsliste her. Opret overvågningsliste guider dig gennem feeds, tidsplan, format og levering.",
+      "setupHealthTitle": "Opsætning og status",
+      "setupHealthContent": "Administrer feeds, overvågninger og kørselsaktivitet her, så din overvågningsliste bliver ved med at indsamle opdateringer uden problemer.",
       "feedsTitle": "Tilføj feeds",
       "feedsContent": "Feeds er kilder som RSS-feeds eller websteder, som dine overvågninger tjekker for nyt indhold.",
       "monitorsTitle": "Opret overvågninger",
       "monitorsContent": "Overvågninger kører efter en tidsplan for at hente og behandle indhold fra dine feeds. Du finder dem ved siden af dine feeds; vælg en forudindstillet tidsplan som dagligt eller hver time.",
       "articlesTitle": "Gennemgå opdateringer",
-      "articlesContent": "Opdateringer er det, dine overvågninger har indsamlet. Åbn Opdateringer for at læse og sortere dem."
+      "articlesContent": "Opdateringer er det, dine overvågninger har indsamlet. Åbn Opdateringer for at læse og sortere dem.",
+      "reportsTitle": "Læs rapporter",
+      "reportsContent": "Åbn Rapporter for at læse genererede briefinger, lytte til lydresuméer og tilpasse skabeloner."
     }
   },
   "monitoring": {

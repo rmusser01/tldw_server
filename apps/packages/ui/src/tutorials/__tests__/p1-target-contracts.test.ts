@@ -53,6 +53,7 @@ describe("P0/P1 tutorial selector contracts", () => {
 
     expect(tutorial?.steps.map((step) => step.target)).toEqual([
       '[data-testid="watchlists-outcome-first-region"]',
+      '[data-tour="watchlists-setup-health"]',
       '[data-tour="watchlists-add-feeds"]',
       '[data-tour="watchlists-review-updates"]',
       '[data-tour="watchlists-view-reports"]'
@@ -65,7 +66,7 @@ describe("P0/P1 tutorial selector contracts", () => {
     }
 
     const workflowTargets = tutorial?.steps.slice(1).map((step) => step.target) ?? []
-    expect(new Set(workflowTargets).size).toBe(3)
+    expect(new Set(workflowTargets).size).toBe(4)
   })
 
   it("uses stable selector formats for all P0/P1 tutorial steps", () => {

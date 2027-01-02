@@ -270,13 +270,17 @@
       "label": "Nozioni di base delle liste di controllo",
       "description": "Scopri come aggiungere feed, creare monitor ed esaminare gli aggiornamenti raccolti",
       "setupTitle": "La tua lista di controllo",
-      "setupContent": "Scegli qui una lista di controllo. Crea lista di controllo ti guida tra fonti, pianificazione, formato e consegna.",
+      "setupContent": "Scegli qui una lista di controllo. Crea lista di controllo ti guida tra feed, pianificazione, formato e consegna.",
+      "setupHealthTitle": "Configurazione e stato",
+      "setupHealthContent": "Gestisci qui feed, monitor e attività delle esecuzioni, così la tua lista di controllo continua a raccogliere aggiornamenti senza problemi.",
       "feedsTitle": "Aggiungi feed",
       "feedsContent": "I feed sono fonti, come feed RSS o siti web, che i tuoi monitor controllano alla ricerca di nuovi contenuti.",
       "monitorsTitle": "Crea monitor",
       "monitorsContent": "I monitor vengono eseguiti secondo una pianificazione per recuperare ed elaborare i contenuti dei tuoi feed. Li trovi accanto ai feed; scegli una pianificazione predefinita, ad esempio giornaliera od oraria.",
       "articlesTitle": "Esamina gli aggiornamenti",
-      "articlesContent": "Gli aggiornamenti sono ciò che i tuoi monitor hanno raccolto. Apri Aggiornamenti per leggerli e smistarli."
+      "articlesContent": "Gli aggiornamenti sono ciò che i tuoi monitor hanno raccolto. Apri Aggiornamenti per leggerli e smistarli.",
+      "reportsTitle": "Leggi i report",
+      "reportsContent": "Apri Report per leggere i briefing generati, ascoltare i riepiloghi audio e personalizzare i modelli."
     }
   },
   "monitoring": {

@@ -2478,7 +2478,7 @@
     "message": "{{name}} | Списки наблюдения"
   },
   "subViews_collect": {
-    "message": "Ленты и мониторы"
+    "message": "Настройка и состояние"
   },
   "subViews_review": {
     "message": "Обновления и активность"
@@ -2757,7 +2757,7 @@
     "message": "Обзор"
   },
   "mobileNav_collectGroup": {
-    "message": "Сбор"
+    "message": "Настройка и состояние"
   },
   "mobileNav_reviewGroup": {
     "message": "Просмотр"
@@ -7905,7 +7905,7 @@
     "message": "Визуальный"
   },
   "templates_visual_generateFailed": {
-    "message": "Не удалось создать раздел"
+    "message": "Не удалось создать черновик раздела"
   },
   "templates_visual_title": {
     "message": "Визуальный редактор блоков"
@@ -7920,7 +7920,7 @@
     "message": "Черновик раздела по данным запуска (результат всегда одинаков)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "Выберите запуск для создания раздела"
+    "message": "Выберите запуск для черновика раздела"
   },
   "templates_visual_emptyTitle": {
     "message": "Визуальных блоков пока нет"
@@ -7929,7 +7929,7 @@
     "message": "Добавьте блоки выше, чтобы начать собирать этот шаблон."
   },
   "templates_visual_generateSection": {
-    "message": "Создать раздел"
+    "message": "Создать черновик раздела по данным запуска"
   },
   "templates_visual_disabled": {
     "message": "Отключено"

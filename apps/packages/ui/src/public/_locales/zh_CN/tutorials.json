@@ -609,7 +609,13 @@
     "message": "您的监视列表"
   },
   "watchlists_basics_setupContent": {
-    "message": "在此选择一个监视列表。“创建监视列表”会引导您设置来源、计划、格式和投递方式。"
+    "message": "在此选择一个监视列表。“创建监视列表”会引导您设置订阅源、计划、格式和投递方式。"
+  },
+  "watchlists_basics_setupHealthTitle": {
+    "message": "配置和状态"
+  },
+  "watchlists_basics_setupHealthContent": {
+    "message": "在此管理订阅源、监视器和运行活动，让您的监视列表持续顺畅地收集内容。"
   },
   "watchlists_basics_feedsTitle": {
     "message": "添加订阅源"
@@ -628,6 +634,12 @@
   },
   "watchlists_basics_articlesContent": {
     "message": "更新是监视器收集到的内容。打开“更新”即可阅读和分类处理。"
+  },
+  "watchlists_basics_reportsTitle": {
+    "message": "阅读报告"
+  },
+  "watchlists_basics_reportsContent": {
+    "message": "打开“报告”即可阅读生成的简报、收听音频摘要并自定义模板。"
   },
   "monitoring_basics_label": {
     "message": "监控基础"

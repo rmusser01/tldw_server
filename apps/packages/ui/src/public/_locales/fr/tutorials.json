@@ -609,7 +609,13 @@
     "message": "Votre liste de veille"
   },
   "watchlists_basics_setupContent": {
-    "message": "Choisissez une liste de veille ici. « Créer une liste de veille » vous guide à travers les sources, la planification, le format et la diffusion."
+    "message": "Choisissez une liste de veille ici. « Créer une liste de veille » vous guide à travers les flux, la planification, le format et la diffusion."
+  },
+  "watchlists_basics_setupHealthTitle": {
+    "message": "Configuration et état"
+  },
+  "watchlists_basics_setupHealthContent": {
+    "message": "Gérez ici les flux, les moniteurs et l’activité des exécutions pour que votre liste de veille continue de collecter des mises à jour sans accroc."
   },
   "watchlists_basics_feedsTitle": {
     "message": "Ajouter des flux"
@@ -628,6 +634,12 @@
   },
   "watchlists_basics_articlesContent": {
     "message": "Les mises à jour correspondent à ce que vos moniteurs ont collecté. Ouvrez « Mises à jour » pour les lire et les trier."
+  },
+  "watchlists_basics_reportsTitle": {
+    "message": "Lire les rapports"
+  },
+  "watchlists_basics_reportsContent": {
+    "message": "Ouvrez « Rapports » pour lire les briefings générés, écouter des résumés audio et personnaliser les modèles."
   },
   "monitoring_basics_label": {
     "message": "Bases de la surveillance"

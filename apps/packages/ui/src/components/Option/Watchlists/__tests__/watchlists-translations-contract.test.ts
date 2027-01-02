@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
+import { watchlistsTutorials } from "@/tutorials/definitions/watchlists"
 
 const root = path.join(process.cwd(), "src/assets/locale")
 
@@ -11,8 +12,8 @@ const flatten = (value: unknown, prefix = ""): Array<[string, string]> =>
         flatten(nested, prefix ? `${prefix}.${key}` : key)
       )
 
-const read = (language: string): Map<string, string> =>
-  new Map(flatten(JSON.parse(readFileSync(path.join(root, language, "watchlists.json"), "utf8"))))
+const read = (language: string, namespace = "watchlists"): Map<string, string> =>
+  new Map(flatten(JSON.parse(readFileSync(path.join(root, language, `${namespace}.json`), "utf8"))))
 
 const english = read("en")
 const languages = readdirSync(root).filter((language) => language !== "en")
@@ -46,6 +47,39 @@ it("shows the text written in the code for each tooltip with a literal title", (
   )
   expect(tooltips.length).toBeGreaterThan(10)
   expect(tooltips.filter(({ key, written }) => english.get(key) !== written)).toEqual([])
+})
+
+it("shows the text written in the code in the visual template editor", () => {
+  const file = path.join(process.cwd(), "src/components/Option/Watchlists/TemplatesTab/VisualComposerPane.tsx")
+  const texts = [
+    ...readFileSync(file, "utf8").matchAll(/\bt\(\s*"watchlists:([\w.-]+)",\s*("(?:[^"\\]|\\.)*")/g)
+  ].map((match) => ({ key: match[1], written: JSON.parse(match[2]) as string }))
+  expect(texts.length).toBeGreaterThan(10)
+  expect(texts.filter(({ key, written }) => english.get(key) !== written)).toEqual([])
+})
+
+const tourTexts = watchlistsTutorials
+  .flatMap((tour) => [
+    { key: tour.labelKey, written: tour.labelFallback },
+    { key: tour.descriptionKey, written: tour.descriptionFallback },
+    ...tour.steps.flatMap((step) => [
+      { key: step.titleKey, written: step.titleFallback },
+      { key: step.contentKey, written: step.contentFallback }
+    ])
+  ])
+  .map(({ key, written }) => ({ key: key.replace("tutorials:", ""), written }))
+
+it("shows the text written in the code in the Watchlists tour", () => {
+  const copy = read("en", "tutorials")
+  expect(tourTexts.filter(({ key, written }) => copy.get(key) !== written)).toEqual([])
+})
+
+it.each(["en", ...languages])("names the Setup & Health tab the same everywhere in %s", (language) => {
+  const copy = read(language)
+  const name = copy.get("subViews.collect")
+  expect(name).toBeTruthy()
+  expect(copy.get("mobileNav.collectGroup")).toBe(name)
+  expect(read(language, "tutorials").get("watchlists.basics.setupHealthTitle")).toBe(name)
 })
 
 const resolveNested = (tree: Record<string, unknown>, dottedKey: string): unknown => {
@@ -147,6 +181,11 @@ describe.each(languages)("Watchlists copy in %s", (language) => {
 
   it("does not leave a phrase in English", () => {
     expect(leftInEnglish(copy, 3)).toEqual([])
+  })
+
+  it("translates every text of the tour", () => {
+    const tour = read(language, "tutorials")
+    expect(tourTexts.filter(({ key, written }) => [undefined, written].includes(tour.get(key)))).toEqual([])
   })
 
   it("has every English string", () => {

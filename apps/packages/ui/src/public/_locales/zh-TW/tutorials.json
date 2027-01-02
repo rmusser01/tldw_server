@@ -609,7 +609,13 @@
     "message": "你的監視清單"
   },
   "watchlists_basics_setupContent": {
-    "message": "在此選擇監視清單。「建立監視清單」會引導你完成來源、排程、格式與傳送設定。"
+    "message": "在此選擇監視清單。「建立監視清單」會引導你完成訂閱來源、排程、格式與傳送設定。"
+  },
+  "watchlists_basics_setupHealthTitle": {
+    "message": "組態和狀態"
+  },
+  "watchlists_basics_setupHealthContent": {
+    "message": "在此管理訂閱來源、監視器和執行活動，讓你的監視清單持續順暢地收集內容。"
   },
   "watchlists_basics_feedsTitle": {
     "message": "新增訂閱來源"
@@ -628,6 +634,12 @@
   },
   "watchlists_basics_articlesContent": {
     "message": "更新是你的監視器收集到的內容。開啟「更新」即可閱讀並分類處理。"
+  },
+  "watchlists_basics_reportsTitle": {
+    "message": "閱讀報告"
+  },
+  "watchlists_basics_reportsContent": {
+    "message": "開啟「報告」即可閱讀產生的簡報、收聽音訊摘要並自訂範本。"
   },
   "monitoring_basics_label": {
     "message": "監控基礎"

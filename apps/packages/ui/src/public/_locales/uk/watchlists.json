@@ -2478,7 +2478,7 @@
     "message": "{{name}} | Списки спостереження"
   },
   "subViews_collect": {
-    "message": "Стрічки й монітори"
+    "message": "Підготовка та стан"
   },
   "subViews_review": {
     "message": "Оновлення й активність"
@@ -2757,7 +2757,7 @@
     "message": "Огляд"
   },
   "mobileNav_collectGroup": {
-    "message": "Збирання"
+    "message": "Підготовка та стан"
   },
   "mobileNav_reviewGroup": {
     "message": "Перегляд"
@@ -7905,7 +7905,7 @@
     "message": "Візуальний"
   },
   "templates_visual_generateFailed": {
-    "message": "Не вдалося створити розділ"
+    "message": "Не вдалося створити чернетку розділу"
   },
   "templates_visual_title": {
     "message": "Візуальний редактор блоків"
@@ -7920,7 +7920,7 @@
     "message": "Чернетка розділу за даними запуску (результат завжди однаковий)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "Виберіть запуск для створення розділу"
+    "message": "Виберіть запуск для чернетки розділу"
   },
   "templates_visual_emptyTitle": {
     "message": "Візуальних блоків поки немає"
@@ -7929,7 +7929,7 @@
     "message": "Додайте блоки вище, щоб почати складати цей шаблон."
   },
   "templates_visual_generateSection": {
-    "message": "Створити розділ"
+    "message": "Створити чернетку розділу за даними запуску"
   },
   "templates_visual_disabled": {
     "message": "Вимкнено"

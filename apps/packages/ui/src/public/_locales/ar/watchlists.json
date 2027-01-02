@@ -2640,7 +2640,7 @@
     "message": "{{name}} | قوائم المراقبة"
   },
   "subViews_collect": {
-    "message": "الخلاصات والمراقبون"
+    "message": "الإعداد والحالة"
   },
   "subViews_review": {
     "message": "التحديثات والنشاط"
@@ -2949,7 +2949,7 @@
     "message": "نظرة عامة"
   },
   "mobileNav_collectGroup": {
-    "message": "الجمع"
+    "message": "الإعداد والحالة"
   },
   "mobileNav_reviewGroup": {
     "message": "المراجعة"
@@ -8277,7 +8277,7 @@
     "message": "مرئي"
   },
   "templates_visual_generateFailed": {
-    "message": "فشل إنشاء القسم"
+    "message": "فشل إنشاء مسودة القسم"
   },
   "templates_visual_title": {
     "message": "محرر الكتل المرئي"
@@ -8292,7 +8292,7 @@
     "message": "مسودة قسم من بيانات التشغيل (نتيجة ثابتة)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "اختر تشغيلاً لإنشاء القسم"
+    "message": "اختر تشغيلاً لمسودة القسم"
   },
   "templates_visual_emptyTitle": {
     "message": "لا توجد كتل مرئية بعد"
@@ -8301,7 +8301,7 @@
     "message": "أضف كتلاً أعلاه لبدء بناء هذا القالب."
   },
   "templates_visual_generateSection": {
-    "message": "إنشاء القسم"
+    "message": "إنشاء مسودة للقسم من التشغيل"
   },
   "templates_visual_disabled": {
     "message": "معطّلة"

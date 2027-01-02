@@ -343,8 +343,8 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     const tutorial = getTutorialById("watchlists-basics")
     const expectations = [
       { step: 1, label: "Setup & Health" },
-      { step: 2, label: "Updates" },
-      { step: 3, label: "Reports" }
+      { step: 3, label: "Updates" },
+      { step: 4, label: "Reports" }
     ]
 
     const targets: Element[] = []

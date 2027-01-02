@@ -270,13 +270,17 @@
       "label": "Grunderna i bevakningslistor",
       "description": "Lär dig hur du lägger till flöden, skapar bevakare och granskar insamlade uppdateringar",
       "setupTitle": "Din bevakningslista",
-      "setupContent": "Välj en bevakningslista här. ”Skapa bevakningslista” guidar dig genom källor, schema, format och leverans.",
+      "setupContent": "Välj en bevakningslista här. ”Skapa bevakningslista” guidar dig genom flöden, schema, format och leverans.",
+      "setupHealthTitle": "Konfiguration och status",
+      "setupHealthContent": "Hantera flöden, bevakare och körningsaktivitet här så att din bevakningslista fortsätter att samla in uppdateringar utan problem.",
       "feedsTitle": "Lägg till flöden",
       "feedsContent": "Flöden är källor som RSS-flöden eller webbplatser som dina bevakare kontrollerar efter nytt innehåll.",
       "monitorsTitle": "Skapa bevakare",
       "monitorsContent": "Bevakare körs enligt ett schema för att hämta och bearbeta innehåll från dina flöden. Du hittar dem bredvid dina flöden och kan välja ett förinställt schema som dagligen eller varje timme.",
       "articlesTitle": "Granska uppdateringar",
-      "articlesContent": "Uppdateringar är det som dina bevakare har samlat in. Öppna Uppdateringar för att läsa och sortera dem."
+      "articlesContent": "Uppdateringar är det som dina bevakare har samlat in. Öppna Uppdateringar för att läsa och sortera dem.",
+      "reportsTitle": "Läs rapporter",
+      "reportsContent": "Öppna Rapporter för att läsa skapade briefingar, lyssna på ljudsammanfattningar och anpassa mallar."
     }
   },
   "monitoring": {

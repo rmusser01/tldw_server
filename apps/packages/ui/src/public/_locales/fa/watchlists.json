@@ -2316,7 +2316,7 @@
     "message": "{{name}} | فهرست‌های پایش"
   },
   "subViews_collect": {
-    "message": "خوراک‌ها و پایشگرها"
+    "message": "راه‌اندازی و وضعیت"
   },
   "subViews_review": {
     "message": "به‌روزرسانی‌ها و فعالیت"
@@ -2565,7 +2565,7 @@
     "message": "نمای کلی"
   },
   "mobileNav_collectGroup": {
-    "message": "گردآوری"
+    "message": "راه‌اندازی و وضعیت"
   },
   "mobileNav_reviewGroup": {
     "message": "بررسی"
@@ -7533,7 +7533,7 @@
     "message": "دیداری"
   },
   "templates_visual_generateFailed": {
-    "message": "تولید بخش ناموفق بود"
+    "message": "تهیهٔ پیش‌نویس بخش ناموفق بود"
   },
   "templates_visual_title": {
     "message": "سازندهٔ دیداری بلوک‌ها"
@@ -7548,7 +7548,7 @@
     "message": "پیش‌نویس بخش از دادهٔ اجرا (با نتیجهٔ ثابت)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "برای تولید بخش یک اجرا انتخاب کنید"
+    "message": "برای پیش‌نویس بخش یک اجرا انتخاب کنید"
   },
   "templates_visual_emptyTitle": {
     "message": "هنوز بلوک دیداری‌ای نیست"
@@ -7557,7 +7557,7 @@
     "message": "برای شروع ساخت این الگو، از بالا بلوک اضافه کنید."
   },
   "templates_visual_generateSection": {
-    "message": "تولید بخش"
+    "message": "تهیهٔ پیش‌نویس بخش از اجرا"
   },
   "templates_visual_disabled": {
     "message": "غیرفعال"

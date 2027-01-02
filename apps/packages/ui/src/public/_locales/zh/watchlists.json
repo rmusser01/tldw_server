@@ -2316,7 +2316,7 @@
     "message": "{{name}} | 监视列表"
   },
   "subViews_collect": {
-    "message": "订阅源和监视器"
+    "message": "配置和状态"
   },
   "subViews_review": {
     "message": "更新和活动"
@@ -2565,7 +2565,7 @@
     "message": "概览"
   },
   "mobileNav_collectGroup": {
-    "message": "收集"
+    "message": "配置和状态"
   },
   "mobileNav_reviewGroup": {
     "message": "审阅"
@@ -7533,7 +7533,7 @@
     "message": "可视化"
   },
   "templates_visual_generateFailed": {
-    "message": "版块生成失败"
+    "message": "版块草稿创建失败"
   },
   "templates_visual_title": {
     "message": "可视化区块编辑器"
@@ -7548,7 +7548,7 @@
     "message": "基于运行数据的版块草稿（结果固定）"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "选择用于生成版块的运行"
+    "message": "选择用于起草版块的运行"
   },
   "templates_visual_emptyTitle": {
     "message": "暂无可视化区块"
@@ -7557,7 +7557,7 @@
     "message": "在上方添加区块，开始构建此模板。"
   },
   "templates_visual_generateSection": {
-    "message": "生成版块"
+    "message": "根据运行数据起草版块"
   },
   "templates_visual_disabled": {
     "message": "已停用"

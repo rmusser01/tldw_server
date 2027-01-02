@@ -27,13 +27,25 @@ const watchlistsBasics: TutorialDefinition = {
       disableBeacon: true
     },
     {
-      target: '[data-tour="watchlists-add-feeds"]',
-      titleKey: "tutorials:watchlists.basics.feedsTitle",
+      target: '[data-tour="watchlists-setup-health"]',
+      titleKey: "tutorials:watchlists.basics.setupHealthTitle",
       titleFallback: "Setup & Health",
-      contentKey: "tutorials:watchlists.basics.feedsContent",
+      contentKey: "tutorials:watchlists.basics.setupHealthContent",
       contentFallback:
         "Manage feeds, monitors, and run activity here to keep your Watchlist collecting smoothly.",
-      placement: "bottom"
+      placement: "bottom",
+      optional: true
+    },
+    {
+      // The flat tab bar has a Feeds tab instead of Setup & Health.
+      target: '[data-tour="watchlists-add-feeds"]',
+      titleKey: "tutorials:watchlists.basics.feedsTitle",
+      titleFallback: "Add Feeds",
+      contentKey: "tutorials:watchlists.basics.feedsContent",
+      contentFallback:
+        "Feeds are sources like RSS feeds or websites that your monitors check for new content.",
+      placement: "bottom",
+      optional: true
     },
     {
       target: '[data-tour="watchlists-review-updates"]',

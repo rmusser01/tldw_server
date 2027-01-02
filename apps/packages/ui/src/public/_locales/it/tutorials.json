@@ -609,7 +609,13 @@
     "message": "La tua lista di controllo"
   },
   "watchlists_basics_setupContent": {
-    "message": "Scegli qui una lista di controllo. Crea lista di controllo ti guida tra fonti, pianificazione, formato e consegna."
+    "message": "Scegli qui una lista di controllo. Crea lista di controllo ti guida tra feed, pianificazione, formato e consegna."
+  },
+  "watchlists_basics_setupHealthTitle": {
+    "message": "Configurazione e stato"
+  },
+  "watchlists_basics_setupHealthContent": {
+    "message": "Gestisci qui feed, monitor e attività delle esecuzioni, così la tua lista di controllo continua a raccogliere aggiornamenti senza problemi."
   },
   "watchlists_basics_feedsTitle": {
     "message": "Aggiungi feed"
@@ -628,6 +634,12 @@
   },
   "watchlists_basics_articlesContent": {
     "message": "Gli aggiornamenti sono ciò che i tuoi monitor hanno raccolto. Apri Aggiornamenti per leggerli e smistarli."
+  },
+  "watchlists_basics_reportsTitle": {
+    "message": "Leggi i report"
+  },
+  "watchlists_basics_reportsContent": {
+    "message": "Apri Report per leggere i briefing generati, ascoltare i riepiloghi audio e personalizzare i modelli."
   },
   "monitoring_basics_label": {
     "message": "Nozioni di base del monitoraggio"

@@ -2325,7 +2325,7 @@
     "message": "{{name}} | Liste di controllo"
   },
   "subViews_collect": {
-    "message": "Feed e monitor"
+    "message": "Configurazione e stato"
   },
   "subViews_review": {
     "message": "Aggiornamenti e attività"
@@ -2565,7 +2565,7 @@
     "message": "Panoramica"
   },
   "mobileNav_collectGroup": {
-    "message": "Raccolta"
+    "message": "Configurazione e stato"
   },
   "mobileNav_reviewGroup": {
     "message": "Revisione"
@@ -7542,7 +7542,7 @@
     "message": "Visivo"
   },
   "templates_visual_generateFailed": {
-    "message": "Generazione della sezione non riuscita"
+    "message": "Creazione della bozza di sezione non riuscita"
   },
   "templates_visual_title": {
     "message": "Editor visivo a blocchi"
@@ -7557,7 +7557,7 @@
     "message": "Bozza di sezione basata su un’esecuzione (deterministica)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "Seleziona un’esecuzione per generare la sezione"
+    "message": "Seleziona un’esecuzione per la bozza della sezione"
   },
   "templates_visual_emptyTitle": {
     "message": "Ancora nessun blocco visivo"
@@ -7566,7 +7566,7 @@
     "message": "Aggiungi blocchi qui sopra per iniziare a creare questo modello."
   },
   "templates_visual_generateSection": {
-    "message": "Genera sezione"
+    "message": "Crea bozza di sezione dall’esecuzione"
   },
   "templates_visual_disabled": {
     "message": "Disattivato"

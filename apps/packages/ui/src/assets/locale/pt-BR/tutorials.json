@@ -270,13 +270,17 @@
       "label": "Noções básicas de Listas de monitoramento",
       "description": "Aprenda a adicionar feeds, criar monitores e revisar as atualizações coletadas",
       "setupTitle": "Sua lista de monitoramento",
-      "setupContent": "Escolha uma lista de monitoramento aqui. Criar lista de monitoramento guia você por fontes, agendamento, formato e entrega.",
+      "setupContent": "Escolha uma lista de monitoramento aqui. Criar lista de monitoramento guia você por feeds, agendamento, formato e entrega.",
+      "setupHealthTitle": "Configuração e status",
+      "setupHealthContent": "Gerencie aqui os feeds, os monitores e a atividade das execuções para que sua lista de monitoramento continue coletando atualizações sem problemas.",
       "feedsTitle": "Adicionar feeds",
       "feedsContent": "Feeds são fontes, como feeds RSS ou sites, que seus monitores verificam em busca de conteúdo novo.",
       "monitorsTitle": "Criar monitores",
       "monitorsContent": "Os monitores são executados conforme um agendamento para buscar e processar conteúdo dos seus feeds. Eles ficam ao lado dos seus feeds; escolha um agendamento predefinido, como diário ou de hora em hora.",
       "articlesTitle": "Revisar atualizações",
-      "articlesContent": "Atualizações são o que seus monitores coletaram. Abra Atualizações para lê-las e triá-las."
+      "articlesContent": "Atualizações são o que seus monitores coletaram. Abra Atualizações para lê-las e triá-las.",
+      "reportsTitle": "Ler relatórios",
+      "reportsContent": "Abra Relatórios para ler os briefings gerados, ouvir resumos em áudio e personalizar os modelos."
     }
   },
   "monitoring": {

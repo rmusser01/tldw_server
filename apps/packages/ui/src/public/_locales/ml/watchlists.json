@@ -2316,7 +2316,7 @@
     "message": "{{name}} | നിരീക്ഷണപ്പട്ടികകൾ"
   },
   "subViews_collect": {
-    "message": "ഫീഡുകളും മോണിറ്ററുകളും"
+    "message": "സജ്ജീകരണവും നിലയും"
   },
   "subViews_review": {
     "message": "അപ്‌ഡേറ്റുകളും പ്രവർത്തനങ്ങളും"
@@ -2565,7 +2565,7 @@
     "message": "അവലോകനം"
   },
   "mobileNav_collectGroup": {
-    "message": "ശേഖരിക്കുക"
+    "message": "സജ്ജീകരണവും നിലയും"
   },
   "mobileNav_reviewGroup": {
     "message": "അവലോകനം"
@@ -7533,7 +7533,7 @@
     "message": "ദൃശ്യം"
   },
   "templates_visual_generateFailed": {
-    "message": "വിഭാഗം സൃഷ്ടിക്കാനായില്ല"
+    "message": "വിഭാഗത്തിന്റെ കരട് തയ്യാറാക്കാനായില്ല"
   },
   "templates_visual_title": {
     "message": "ദൃശ്യ ബ്ലോക്ക് എഡിറ്റർ"
@@ -7548,7 +7548,7 @@
     "message": "റൺ ഡാറ്റയിൽ നിന്നുള്ള വിഭാഗത്തിന്റെ കരട് (എപ്പോഴും ഒരേ ഫലം)"
   },
   "templates_visual_selectRunPlaceholder": {
-    "message": "വിഭാഗം സൃഷ്ടിക്കാൻ ഒരു റൺ തിരഞ്ഞെടുക്കുക"
+    "message": "വിഭാഗത്തിന്റെ കരടിനായി ഒരു റൺ തിരഞ്ഞെടുക്കുക"
   },
   "templates_visual_emptyTitle": {
     "message": "ഇതുവരെ ദൃശ്യ ബ്ലോക്കുകളില്ല"
@@ -7557,7 +7557,7 @@
     "message": "ഈ ടെംപ്ലേറ്റ് നിർമ്മിച്ചു തുടങ്ങാൻ മുകളിൽ നിന്ന് ബ്ലോക്കുകൾ ചേർക്കുക."
   },
   "templates_visual_generateSection": {
-    "message": "വിഭാഗം സൃഷ്ടിക്കുക"
+    "message": "റണ്ണിൽ നിന്ന് കരട് തയ്യാറാക്കുക"
   },
   "templates_visual_disabled": {
     "message": "പ്രവർത്തനരഹിതം"

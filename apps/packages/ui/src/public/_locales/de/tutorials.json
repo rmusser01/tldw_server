@@ -609,7 +609,13 @@
     "message": "Ihre Watchlist"
   },
   "watchlists_basics_setupContent": {
-    "message": "Wählen Sie hier eine Watchlist aus. „Watchlist erstellen“ führt Sie durch Quellen, Zeitplan, Format und Zustellung."
+    "message": "Wählen Sie hier eine Watchlist aus. „Watchlist erstellen“ führt Sie durch Feeds, Zeitplan, Format und Zustellung."
+  },
+  "watchlists_basics_setupHealthTitle": {
+    "message": "Einrichtung und Status"
+  },
+  "watchlists_basics_setupHealthContent": {
+    "message": "Verwalten Sie hier Feeds, Monitore und Aktivität, damit Ihre Watchlist reibungslos weitersammelt."
   },
   "watchlists_basics_feedsTitle": {
     "message": "Feeds hinzufügen"
@@ -628,6 +634,12 @@
   },
   "watchlists_basics_articlesContent": {
     "message": "Aktualisierungen sind das, was Ihre Monitore gesammelt haben. Öffnen Sie „Aktualisierungen“, um sie zu lesen und zu sichten."
+  },
+  "watchlists_basics_reportsTitle": {
+    "message": "Berichte lesen"
+  },
+  "watchlists_basics_reportsContent": {
+    "message": "Öffnen Sie „Berichte“, um erstellte Briefings zu lesen, Audio-Zusammenfassungen anzuhören und Vorlagen anzupassen."
   },
   "monitoring_basics_label": {
     "message": "Überwachungs-Grundlagen"
