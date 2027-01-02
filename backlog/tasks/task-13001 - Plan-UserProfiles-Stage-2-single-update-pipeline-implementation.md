@@ -48,6 +48,7 @@ The master plan defines five sequential, independently reviewed packages: (1) st
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Plan reconciled against origin/dev 2e0d3f1a2cfcad9798008f5bd249d91bbac43f07. Self-review checked every approved design section for a corresponding task, removed interface ellipses/placeholders, added a cycle-free evaluations models module, centralized AuthNZ transaction policy, closed the transitional direct-writer gap, moved FastAPI-free domain taxonomy earlier, and made reservation/apply subprocess ordering explicit. Verification: 18 tasks across 5 work packages; 130 balanced Markdown fence lines; ASCII-only; placeholder scan clean after excluding valid tuple ellipsis; git diff --check clean. Bandit skipped because this task changes planning/tracking Markdown only. No blockers; implementation must start from a fresh then-current origin/dev worktree.
+2026-12-10: The requester chose to split delivery of WP3-WP5 from draft PR #3696. The [split delivery design](../../Docs/superpowers/specs/2026-12-10-userprofiles-stage2-split-design.md) is pending approval and is anchored to the observed dev tip abf356d739. This is planning only; the original runtime draft and its branch remain unchanged. ADR check: no new durable decision for delivery order; preserve accepted ADR-064, ADR-085 and ADR-104 and the two existing Proposed decisions, assigning unused IDs before publication.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
