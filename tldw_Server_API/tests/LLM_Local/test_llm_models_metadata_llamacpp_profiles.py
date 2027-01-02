@@ -12,11 +12,11 @@ from tldw_Server_API.app.api.v1.schemas.llamacpp_admin_schemas import (
     LlamaCppAssetsResponse,
 )
 from tldw_Server_API.app.core.Local_LLM import llamacpp_inventory_service
-from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import ServerError
 from tldw_Server_API.app.core.Local_LLM.llamacpp_runtime_models import (
     LlamaCppProfile,
     LlamaCppProfileMode,
 )
+from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import ServerError
 
 
 class _SupervisorStub:
@@ -58,7 +58,7 @@ def _client_for_profiles(
         return {"providers": [], "default_provider": None, "total_configured": 0}
 
     monkeypatch.setattr(llm_providers, "get_configured_providers_async", _configured_providers)
-    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.apply_llm_provider_overrides_to_listing", lambda result: result)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.apply_llm_provider_overrides_to_listing", lambda result, **_kwargs: result)
     monkeypatch.setattr("tldw_Server_API.app.core.Image_Generation.listing.list_image_models_for_catalog", lambda: [])
     response_or_error = scan_assets_response or LlamaCppAssetsResponse(assets=assets, warnings=[])
 

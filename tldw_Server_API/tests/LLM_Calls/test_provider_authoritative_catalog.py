@@ -220,7 +220,7 @@ def test_model_metadata_keeps_local_catalog_when_credentials_are_unavailable(
         raise ByokResolutionError("credential_store_unavailable", "provider-overrides")
 
     if failure_at == "snapshot":
-        monkeypatch.setattr(overrides, "_get_healthy_override_snapshot", unavailable)
+        monkeypatch.setattr(overrides, "capture_catalog_snapshot", unavailable)
         monkeypatch.setattr(overrides, "get_llm_provider_overrides_snapshot", unavailable)
     elif failure_at == "discovery":
         monkeypatch.setattr(overrides.ProviderOverrideCallSnapshot, "server_fallback", unavailable)
