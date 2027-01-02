@@ -5,11 +5,19 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const routerMock = vi.hoisted(() => ({
   isReady: true,
+  pathname: "/auth/magic-link",
   query: {} as Record<string, unknown>,
   replace: vi.fn(),
   push: vi.fn()
 }))
-vi.mock("next/router", () => ({ useRouter: () => routerMock }))
+vi.mock("next/router", () => ({
+  default: {
+    get router() {
+      return routerMock
+    }
+  },
+  useRouter: () => ({ ...routerMock, query: { ...routerMock.query } })
+}))
 
 const deploymentMock = vi.hoisted(() => ({ hosted: false }))
 vi.mock("@/services/tldw/deployment-mode", () => ({
@@ -52,6 +60,7 @@ describe("/auth/magic-link", () => {
     sessionStorage.clear()
     deploymentMock.hosted = false
     routerMock.isReady = true
+    routerMock.pathname = "/auth/magic-link"
     routerMock.query = { token: link({ email: "alice@example.com", user_id: 7 }) }
     routerMock.replace.mockReset().mockResolvedValue(true)
     clientMock.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "multi-user" })
@@ -407,6 +416,69 @@ describe("/auth/magic-link", () => {
     })
     expect(await screen.findByText(/^This link signs in to bob@example\.com\./)).toBeInTheDocument()
     expect(routerMock.replace).not.toHaveBeenCalledWith("/")
+  })
+
+  it.each([
+    ["/", { email: "alice@example.com", user_id: 7 }, null],
+    ["/settings/sessions", { email: "a@example.com", purpose: "account_unlock", restore_email: false }, "unlocked"]
+  ])("lands on %s when an account change remounts the page during sign-in", async (href, claims, kind) => {
+    routerMock.query = { token: link(claims) }
+    let view!: ReturnType<typeof render>
+    authMock.verifyMagicLink.mockImplementation(async () => {
+      // Signing in to another account remounts the app before the request returns.
+      routerMock.query = {}
+      view.unmount()
+      return { access_token: "a", token_type: "bearer" }
+    })
+    view = render(<MagicLinkPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
+    await waitFor(() => expect(routerMock.replace).toHaveBeenLastCalledWith(href))
+    expect(JSON.parse(sessionStorage.getItem("tldw:unlock-landing") ?? "null"))
+      .toEqual(kind ? { kind, at: expect.any(Number) } : null)
+  })
+
+  it("does not overwrite a replacement link if the prior sign-in remounts the page", async () => {
+    const firstToken = link({ email: "alice@example.com", user_id: 7 })
+    const replacementToken = link({ email: "bob@example.com", user_id: 8 })
+    routerMock.query = { token: firstToken }
+    let resolveVerify!: (value: { access_token: string; token_type: string }) => void
+    authMock.verifyMagicLink.mockImplementation(
+      () => new Promise((resolve) => { resolveVerify = resolve })
+    )
+    const firstView = render(<MagicLinkPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
+    await waitFor(() => expect(authMock.verifyMagicLink).toHaveBeenCalledOnce())
+    firstView.unmount()
+
+    // Remount with replacement link and simulate Next.js shallow replace clearing ?token= from the URL.
+    routerMock.query = { token: replacementToken }
+    const replacementView = render(<MagicLinkPage />)
+    await screen.findByText(/bob@example\.com/)
+    routerMock.query = {}
+
+    await act(async () => {
+      resolveVerify({ access_token: "a", token_type: "bearer" })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(routerMock.replace).not.toHaveBeenCalledWith("/")
+    replacementView.unmount()
+  })
+
+  it("does not hijack navigation if the user leaves the magic-link route before completion", async () => {
+    routerMock.query = { token: link({ email: "alice@example.com", user_id: 7 }) }
+    let view!: ReturnType<typeof render>
+    authMock.verifyMagicLink.mockImplementation(async () => {
+      routerMock.pathname = "/settings"
+      routerMock.query = {}
+      view.unmount()
+      return { access_token: "a", token_type: "bearer" }
+    })
+    view = render(<MagicLinkPage />)
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
+    await waitFor(() => expect(authMock.verifyMagicLink).toHaveBeenCalledOnce())
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(routerMock.replace).not.toHaveBeenCalledWith("/")
+    routerMock.pathname = "/auth/magic-link"
   })
 
   it("keeps the session line when the access token has expired and the refresh token has not", async () => {

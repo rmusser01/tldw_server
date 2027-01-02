@@ -72,8 +72,8 @@ async def test_mfa_end_to_end_flow(tmp_path: Path):
         assert decrypted == secret
 
         totp = pyotp.TOTP(secret)
-        assert service.verify_totp(secret, totp.now())
-        assert not service.verify_totp(secret, "123456")
+        assert service.totp_step(secret, totp.now()) is not None
+        assert service.totp_step(secret, "123456") is None
 
         status = await service.get_user_mfa_status(1)
         assert status == {
@@ -233,7 +233,7 @@ async def test_mfa_secret_and_backup_codes_survive_key_rotation(tmp_path: Path):
         assert decrypted == secret
 
         totp = pyotp.TOTP(decrypted)
-        assert rotated_service.verify_totp(decrypted, totp.now())
+        assert rotated_service.totp_step(decrypted, totp.now()) is not None
 
         assert await rotated_service.verify_backup_code(42, backup_codes[0])
         assert not await rotated_service.verify_backup_code(42, backup_codes[0])

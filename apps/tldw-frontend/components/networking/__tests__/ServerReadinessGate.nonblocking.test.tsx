@@ -278,6 +278,73 @@ describe("ServerReadinessGate non-blocking sessions (W1)", () => {
   })
 })
 
+describe("ServerReadinessGate keeps one tree shape when a session starts or ends", () => {
+  let mounts = 0
+  const Draft = () => {
+    const [draft, setDraft] = React.useState("")
+    React.useEffect(() => { mounts += 1 }, [])
+    return <input aria-label="Draft" value={draft} onChange={event => setDraft(event.target.value)} />
+  }
+  const expectKept = (input: HTMLElement) => {
+    expect(screen.getByRole("textbox", { name: "Draft" })).toBe(input)
+    expect(input).toHaveValue("Keep")
+    expect(mounts).toBe(1)
+  }
+
+  beforeEach(() => {
+    mounts = 0
+    connectionStoreMock.store.state.serverUrl = ""
+    vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "advanced")
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "http://127.0.0.1:8000")
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(okHealth())
+  })
+
+  afterEach(() => {
+    try {
+      localStorage.removeItem("__tldw_allow_offline")
+      localStorage.removeItem("__tldw_test_bypass")
+    } catch {
+      // ignore test storage availability
+    }
+    delete (window as unknown as { __tldwServerReadinessState?: unknown })
+      .__tldwServerReadinessState
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+    vi.resetModules()
+  })
+
+  it("keeps a bypassed route mounted when its session signs in and out", async () => {
+    const { ServerReadinessGate } = await import("../ServerReadinessGate")
+    const { rerender } = render(
+      <ServerReadinessGate bypass configuredServerUrl="http://first.test"><Draft /></ServerReadinessGate>
+    )
+    const input = screen.getByRole("textbox", { name: "Draft" })
+    fireEvent.change(input, { target: { value: "Keep" } })
+
+    rerender(
+      <ServerReadinessGate bypass nonBlocking configuredServerUrl="http://first.test"><Draft /></ServerReadinessGate>
+    )
+    expectKept(input)
+    rerender(
+      <ServerReadinessGate bypass configuredServerUrl="http://first.test"><Draft /></ServerReadinessGate>
+    )
+    expectKept(input)
+  })
+
+  it("keeps a ready route mounted when its session signs in", async () => {
+    const { ServerReadinessGate } = await import("../ServerReadinessGate")
+    const { rerender } = render(<ServerReadinessGate><Draft /></ServerReadinessGate>)
+    const input = await screen.findByRole("textbox", { name: "Draft" })
+    fireEvent.change(input, { target: { value: "Keep" } })
+
+    await act(async () => {
+      rerender(<ServerReadinessGate nonBlocking><Draft /></ServerReadinessGate>)
+    })
+    expectKept(input)
+  })
+})
+
 describe("ServerReadinessGate warmed probe reuse (W1)", () => {
   beforeEach(() => {
     connectionStoreMock.store.state.serverUrl = ""

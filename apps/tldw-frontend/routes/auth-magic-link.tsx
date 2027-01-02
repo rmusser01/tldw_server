@@ -1,6 +1,7 @@
 import React from "react"
 import Head from "next/head"
 import Link from "next/link"
+import SingletonRouter, { useRouter } from "next/router"
 
 import { EMAIL_SHAPE, EmailLinkForm } from "@web/components/auth/EmailLinkForm"
 import { HostedOnlyRoutePlaceholder } from "@web/components/navigation/HostedOnlyRoutePlaceholder"
@@ -14,6 +15,7 @@ import { errorCode, isAccountLockedError, noteUnlockLanding } from "@/services/t
 import { decodeJwtPayload } from "@/utils/media-navigation-scope"
 
 const PAGE_PATH = "/auth/magic-link"
+let activeMagicLinkToken: string | null = null
 const NEUTRAL_LINE =
   "This link does not say which account it is for. Continue only if you asked for it."
 const NO_TOKEN_LINE =
@@ -159,6 +161,22 @@ const NewLinkForm = () => (
 const MagicLinkLanding = ({ ready, token, replacementPending, setRequestPending }: LinkFlow) => {
   const claims = React.useMemo(() => (token ? decodeJwtPayload(token) : null), [token])
   const isUnlock = claims?.purpose === "account_unlock"
+  // Only `replace` is used: it calls the live router, so it still works after an unmount.
+  const router = useRouter()
+  const mounted = React.useRef(false)
+  const replaced = React.useRef(false)
+  if (token) {
+    activeMagicLinkToken = token
+  }
+  if (replacementPending || ("token" in router.query && router.query.token !== token)) {
+    replaced.current = true
+  }
+  React.useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const [session, setSession] = React.useState<string | null>(null)
   const [refusal, setRefusal] = React.useState<Refusal | null>(null)
   const [pending, setPending] = React.useState(false)
@@ -230,6 +248,26 @@ const MagicLinkLanding = ({ ready, token, replacementPending, setRequestPending 
       await (sentCode
         ? tldwAuth.verifyMagicLink(token, connection, sentCode)
         : tldwAuth.verifyMagicLink(token, connection))
+      // Signing in to another account remounts the app, so this page may be gone: land from here.
+      if (!mounted.current) {
+        const liveRouter = SingletonRouter.router ?? router
+        const liveQuery = liveRouter.query ?? {}
+        const tokenSuperseded =
+          (activeMagicLinkToken !== null && activeMagicLinkToken !== token) ||
+          ("token" in liveQuery && liveQuery.token !== token)
+        const livePathname =
+          typeof liveRouter.pathname === "string" && liveRouter.pathname !== ""
+            ? liveRouter.pathname
+            : typeof window !== "undefined"
+              ? window.location.pathname
+              : ""
+        const leftPage = livePathname !== "" && livePathname !== PAGE_PATH
+        if (!replaced.current && !tokenSuperseded && !leftPage) {
+          if (isUnlock) noteUnlockLanding(claims.restore_email === true ? "taken_back" : "unlocked")
+          void router.replace(isUnlock ? "/settings/sessions" : "/").catch(() => undefined)
+        }
+        return
+      }
       setCode("")
       setSignedIn(true)
     } catch (error) {

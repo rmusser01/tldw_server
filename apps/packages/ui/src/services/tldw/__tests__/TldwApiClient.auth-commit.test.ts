@@ -1,4 +1,4 @@
-import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   storage: new Map<string, unknown>(),
   set: vi.fn(),
@@ -25,7 +25,7 @@ vi.mock("@/utils/safe-storage", () => ({
       typeof value === "string" ? JSON.parse(value) : value,
   },
 }));
-import { getQueryClient } from "@/services/query-client";
+import { getQueryAccountGeneration, getQueryClient } from "@/services/query-client";
 import { TldwApiClient, tldwClient, type TldwConfig } from "../TldwApiClient";
 import { tldwAuth } from "../TldwAuth";
 import { createServicePromptScopeChangedError } from "../service-prompt-scope-error";
@@ -44,6 +44,88 @@ const sessionConfig: TldwConfig = {
   ...target, accessToken: "fixture-access", refreshToken: "fixture-refresh",
   apiBearer: "fixture-bearer", authSource: "manual", orgId: 7,
 };
+
+describe("an account boundary from a browser with no account", () => {
+  const jwt = (sub: string) => `header.${btoa(JSON.stringify({ sub }))}.signature`;
+  const key = ["integrations", "personal", "overview"];
+  beforeEach(() => {
+    for (const name of ["VITE_TLDW_API_KEY", "VITE_TLDW_DEFAULT_API_KEY", "NEXT_PUBLIC_X_API_KEY", "NEXT_PUBLIC_API_BEARER"]) vi.stubEnv(name, "");
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("keeps the query client when a signed-out connection signs in", async () => {
+    const before = getQueryClient();
+    const generation = getQueryAccountGeneration();
+    before.setQueryData(key, "anonymous");
+    await new TldwApiClient().updateConfig({ accessToken: jwt("7"), refreshToken: "fixture-refresh-7", orgId: 7 });
+    expect(getQueryClient()).toBe(before);
+    expect(getQueryAccountGeneration()).toBe(generation);
+    expect(before.getQueryData(key)).toBeUndefined();
+  });
+
+  it("keeps the query client on a never-connected browser's first connection", async () => {
+    mocks.storage.clear();
+    const before = getQueryClient();
+    const generation = getQueryAccountGeneration();
+    before.setQueryData(key, "anonymous");
+    await new TldwApiClient().updateConfig({ serverUrl: target.serverUrl, authMode: "multi-user" }, () => {}, () => {});
+    expect(getQueryClient()).toBe(before);
+    expect(getQueryAccountGeneration()).toBe(generation);
+    expect(before.getQueryData(key)).toBeUndefined();
+  });
+
+  it("replaces the query client when the stored config cannot be read before a sign-in", async () => {
+    const client = new TldwApiClient();
+    const internal = client.configService as unknown as {
+      storage: { get: (key: string) => Promise<unknown> };
+    };
+    vi.spyOn(client, "initialize").mockResolvedValue(undefined);
+    vi.spyOn(client, "getConfig").mockResolvedValue(target);
+    // With initialize and getConfig stubbed, the first read is the pre-write account check.
+    vi.spyOn(internal.storage, "get").mockRejectedValueOnce(new Error("storage unavailable"));
+    const before = getQueryClient();
+    const generation = getQueryAccountGeneration();
+    before.setQueryData(key, "anonymous");
+    await client.updateConfig({ accessToken: jwt("7"), refreshToken: "fixture-refresh-7", orgId: 7 });
+    expect(getQueryClient()).not.toBe(before);
+    expect(getQueryAccountGeneration()).toBe(generation + 1);
+    expect(before.getQueryData(key)).toBeUndefined();
+  });
+
+  it("keeps the query client when another account signs in after a sign-out", async () => {
+    mocks.storage.set("tldwConfig", { ...target, accessToken: jwt("7"), refreshToken: "fixture-refresh-7", orgId: 7 });
+    await tldwClient.initialize();
+    getQueryClient().setQueryData(key, "alice");
+    await tldwAuth.logout();
+    const after = getQueryClient();
+    expect(after.getQueryData(key)).toBeUndefined();
+    const generation = getQueryAccountGeneration();
+    await tldwClient.updateConfig({ accessToken: jwt("8"), refreshToken: "fixture-refresh-8", orgId: 8 });
+    expect(getQueryClient()).toBe(after);
+    expect(getQueryAccountGeneration()).toBe(generation);
+  });
+
+  it("replaces the query client when another account signs in over a session", async () => {
+    mocks.storage.set("tldwConfig", sessionConfig);
+    const before = getQueryClient();
+    before.setQueryData(key, "alice");
+    await new TldwApiClient().updateConfig({ accessToken: jwt("8") });
+    expect(getQueryClient()).not.toBe(before);
+    expect(before.getQueryData(key)).toBeUndefined();
+  });
+
+  it("replaces the query client when another account signs in after the session was invalidated", async () => {
+    const storedA = { ...target, accessToken: jwt("7"), refreshToken: "fixture-refresh-7", orgId: 7 };
+    mocks.storage.set("tldwConfig", storedA);
+    await tldwClient.initialize();
+    const before = getQueryClient();
+    before.setQueryData(key, "alice");
+    expect(await tldwClient.invalidateRefreshSession(storedA)).toBe(true);
+    await tldwClient.updateConfig({ accessToken: jwt("8"), refreshToken: "fixture-refresh-8", orgId: 8 });
+    expect(getQueryClient()).not.toBe(before);
+    expect(before.getQueryData(key)).toBeUndefined();
+  });
+});
 
 it("discards inactive protected queries when ordinary sign-out finishes", async () => {
   mocks.storage.set("tldwConfig", sessionConfig);
@@ -346,7 +428,8 @@ it("does not publish an obsolete storage-read snapshot after Bob commits", async
   let first = true;
   vi.spyOn(internal.storage, "get").mockImplementation(async (key) => {
     const value = await originalGet(key);
-    if (first) {
+    // Hold the verification read: the first read after the write.
+    if (first && mocks.set.mock.calls.length) {
       first = false;
       entered();
       await held;
@@ -415,6 +498,8 @@ it.each(["own", "refresh", "foreign", "ABA"] as const)(
     const originalGet = internal.storage.get.bind(internal.storage);
     vi.spyOn(internal.storage, "get").mockImplementation(async (key) => {
       const snapshot = await originalGet(key);
+      // Hold the verification read: the first read after the write.
+      if (!mocks.set.mock.calls.length) return snapshot;
       entered();
       await held;
       return snapshot;
@@ -530,7 +615,12 @@ it("review: keeps a newer verified storage value over a delayed own event", asyn
   };
   vi.spyOn(client, "initialize").mockResolvedValue(undefined);
   vi.spyOn(client, "getConfig").mockResolvedValue(target);
-  vi.spyOn(internal.storage, "get").mockImplementationOnce(async () => {
+  const originalGet = internal.storage.get.bind(internal.storage);
+  let verified = false;
+  vi.spyOn(internal.storage, "get").mockImplementation(async (key) => {
+    // Model the verification read: the first read after the write.
+    if (verified || !mocks.set.mock.calls.length) return await originalGet(key);
+    verified = true;
     // The verification read captures refresh2; an older own-write event arrives
     // while the storage API is resolving that read.
     mocks.storage.set("tldwConfig", refreshed);
@@ -560,7 +650,12 @@ it("review: rejects a verified foreign account despite a delayed own storage eve
   };
   const initSpy = vi.spyOn(client, "initialize").mockResolvedValue(undefined);
   const configSpy = vi.spyOn(client, "getConfig").mockResolvedValue(target);
-  vi.spyOn(internal.storage, "get").mockImplementationOnce(async () => {
+  const originalGet = internal.storage.get.bind(internal.storage);
+  let verified = false;
+  vi.spyOn(internal.storage, "get").mockImplementation(async (key) => {
+    // Model the verification read: the first read after the write.
+    if (verified || !mocks.set.mock.calls.length) return await originalGet(key);
+    verified = true;
     // Bob has committed before this read captures its result. The notification
     // still queued from our older Alice write is delivered during that read.
     mocks.storage.set("tldwConfig", bob);

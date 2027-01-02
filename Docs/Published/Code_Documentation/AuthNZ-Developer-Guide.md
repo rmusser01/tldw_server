@@ -462,18 +462,16 @@ class OAuth2Service:
         pass
 ```
 
-### Adding Two-Factor Authentication
+### Two-Factor Authentication
+TOTP codes are checked by `MFAService` (`app/core/AuthNZ/mfa_service.py`). Each code works once: the matched time step is stored per account, and a code of that step or an earlier one is refused.
 ```python
-# app/core/AuthNZ/two_factor_service.py
-import pyotp
+# app/core/AuthNZ/mfa_service.py
+class MFAService:
+    def totp_step(self, secret: str, token: str) -> int | None:
+        """The time step whose code `token` is, within the window (newest first); None otherwise."""
 
-class TwoFactorService:
-    def generate_secret(self, user_id: int) -> str:
-        return pyotp.random_base32()
-
-    def verify_totp(self, secret: str, token: str) -> bool:
-        totp = pyotp.TOTP(secret)
-        return totp.verify(token, valid_window=1)
+    async def record_totp_step(self, user_id: int, step: int, *, conn) -> bool:
+        """Store the step through AuthnzRateLimitsRepo.set_count_if_greater; False when it is not newer (code used)."""
 ```
 
 ### Custom Rate Limiting Strategy

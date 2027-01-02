@@ -38,8 +38,8 @@ export const subscribeQueryAccount = (listener: () => void) => {
 const stopWatchingAccount = watchChatAccountChanges((invalidated, _config, source) => {
   if (!invalidated) return
   if (source instanceof CustomEvent && source.type === "tldw:config-updated" && source.detail?.firstConnection === true) {
-    // The verified first connection has no previous account. Its composer owns
-    // the unsent draft until the configuration write is acknowledged.
+    // No previous account: a first connection, or a browser that was signed out or never connected.
+    // Nothing is isolated, so reset in place and keep the mounted page.
     void singleton?.resetQueries()
     return
   }
