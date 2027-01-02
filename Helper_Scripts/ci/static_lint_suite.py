@@ -27,33 +27,40 @@ from pathlib import Path
 
 DEV_STATIC_LINT_TESTS: tuple[str, ...] = (
     "tldw_Server_API/tests/lint/test_auth_token_parsing_ratchet.py",
+    "tldw_Server_API/tests/lint/test_core_to_api_import_boundary.py",
     "tldw_Server_API/tests/lint/test_direct_llm_adapter_calls_ratchet.py",
     "tldw_Server_API/tests/lint/test_embeddings_structure_pins.py",
     "tldw_Server_API/tests/lint/test_endpoint_auth_deps_import_boundary.py",
+    "tldw_Server_API/tests/lint/test_keyword_identity_ratchet.py",
     "tldw_Server_API/tests/lint/test_llm_worker_hook_registration.py",
     "tldw_Server_API/tests/lint/test_no_import_time_env_writes.py",
     "tldw_Server_API/tests/lint/test_no_inline_sse_frames.py",
+    "tldw_Server_API/tests/lint/test_no_raw_sql_in_endpoints.py",
     "tldw_Server_API/tests/lint/test_owner_scope_ratchet.py",
+    "tldw_Server_API/tests/lint/test_private_coercion_ratchet.py",
     "tldw_Server_API/tests/lint/test_schemas_config_boundary.py",
     "tldw_Server_API/tests/lint/test_scope_predicate_ratchet.py",
+    "tldw_Server_API/tests/lint/test_test_mode_branch_ratchet.py",
 )
 
-# Pure-AST/stdlib ratchets already red on origin/dev when ADR-324 landed.
-# Reconcile each baseline/regression and move it into DEV_STATIC_LINT_TESTS.
+# Pure-AST/stdlib ratchets currently red on origin/dev (due to prior un-gated
+# dev merges). Reconcile each baseline/regression and move it into
+# DEV_STATIC_LINT_TESTS in subsequent waves.
 PENDING_DEV_PROMOTION_LINT_TESTS: tuple[str, ...] = (
     "tldw_Server_API/tests/CI/test_rls_coverage_ratchet.py",
-    "tldw_Server_API/tests/lint/test_core_to_api_import_boundary.py",
     "tldw_Server_API/tests/lint/test_db_management_logic_imports.py",
     "tldw_Server_API/tests/lint/test_endpoint_monkeypatch_ratchet.py",
     "tldw_Server_API/tests/lint/test_env_read_ratchet.py",
     "tldw_Server_API/tests/lint/test_function_size_ratchet.py",
-    "tldw_Server_API/tests/lint/test_keyword_identity_ratchet.py",
-    "tldw_Server_API/tests/lint/test_layering_contract.py",
-    "tldw_Server_API/tests/lint/test_no_raw_sql_in_endpoints.py",
-    "tldw_Server_API/tests/lint/test_private_coercion_ratchet.py",
-    "tldw_Server_API/tests/lint/test_rag_pipeline_structure_pins.py",
     "tldw_Server_API/tests/lint/test_service_singleton_ratchet.py",
-    "tldw_Server_API/tests/lint/test_test_mode_branch_ratchet.py",
+)
+
+# Intentionally main-only: both spawn subprocesses that import runtime
+# ``tldw_Server_API.app.*`` modules, so they require full app dependencies
+# outside dev's bare-Python budget (ADR-106).
+MAIN_ONLY_SUBPROCESS_LINT_TESTS: tuple[str, ...] = (
+    "tldw_Server_API/tests/lint/test_layering_contract.py",
+    "tldw_Server_API/tests/lint/test_rag_pipeline_structure_pins.py",
 )
 
 
@@ -61,23 +68,29 @@ def build_pytest_command(
     python_executable: str | None = None,
     *,
     cache_dir: str | None = None,
+    config_file: str | None = None,
+    rootdir: str | None = None,
 ) -> list[str]:
     """Build the isolated pytest command for ``DEV_STATIC_LINT_TESTS``."""
     py = python_executable or sys.executable
     resolved_cache = cache_dir or str(Path(tempfile.gettempdir()) / "pytest-cache-dev-static-lint")
-    return [
+    resolved_config = config_file or "/dev/null"
+    cmd = [
         py,
         "-m",
         "pytest",
         "-q",
         "--disable-warnings",
         "-c",
-        "/dev/null",
-        "--confcutdir=tldw_Server_API/tests/lint",
+        resolved_config,
+        "--noconftest",
         "-o",
         f"cache_dir={resolved_cache}",
-        *DEV_STATIC_LINT_TESTS,
     ]
+    if rootdir is not None:
+        cmd.append(f"--rootdir={rootdir}")
+    cmd.extend(DEV_STATIC_LINT_TESTS)
+    return cmd
 
 
 def run_suite(
@@ -87,17 +100,26 @@ def run_suite(
     base_ref: str | None = None,
 ) -> int:
     """Execute ``DEV_STATIC_LINT_TESTS`` in a root-conftest-isolated subprocess."""
+    resolved_root = repo_root.resolve()
     env = os.environ.copy()
     existing_pythonpath = env.get("PYTHONPATH", "")
-    repo_str = str(repo_root)
+    repo_str = str(resolved_root)
     env["PYTHONPATH"] = f"{repo_str}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else repo_str
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     if base_ref:
         env.setdefault("BACKLOG_TASK_FORMAT_BASE", base_ref)
 
     with tempfile.TemporaryDirectory(prefix="tldw-dev-static-lint-") as tmp_dir:
-        cmd = build_pytest_command(python_executable, cache_dir=str(Path(tmp_dir) / "cache"))
-        proc = subprocess.run(cmd, cwd=repo_root, env=env, check=False)  # nosec: B603
+        tmp_path = Path(tmp_dir).resolve()
+        empty_cfg = tmp_path / "pytest.ini"
+        empty_cfg.write_text("", encoding="utf-8")
+        cmd = build_pytest_command(
+            python_executable,
+            cache_dir=str(tmp_path / "cache"),
+            config_file=str(empty_cfg),
+            rootdir=repo_str,
+        )
+        proc = subprocess.run(cmd, cwd=resolved_root, env=env, check=False)  # nosec: B603
         return int(proc.returncode)
 
 
