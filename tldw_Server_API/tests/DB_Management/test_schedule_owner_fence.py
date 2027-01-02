@@ -36,6 +36,10 @@ def test_stale_write(schedules, change):
     stale = replace(row, **change)
     assert not schedules.update_schedule("a", {"name": "wrong"}, expected=stale)
     assert not schedules.delete_schedule("a", expected=stale)
+    assert not schedules.replace_skip_claim("a", None, '{"task_id":"wrong"}', expected_schedule=stale)
+    assert schedules.replace_skip_claim("a", None, '{"task_id":"right"}', expected_schedule=row)
+    assert schedules.get_skip_claim("a", expected_schedule=stale) is None
+    assert schedules.get_skip_claim("a", expected_schedule=row) == '{"task_id":"right"}'
     schedules.set_history("a", expected=stale, last_status="queued")
     assert schedules.get_schedule("a").last_status == row.last_status
     assert schedules.get_schedule("a").name == "a"
@@ -46,7 +50,10 @@ def test_stale_write(schedules, change):
 @pytest.mark.asyncio
 async def test_acp_tenant_boundary(schedules, monkeypatch):
     """The same numeric user in another tenant cannot remove an ACP schedule."""
-    fake = SimpleNamespace(get=schedules.get_schedule, delete=schedules.delete_schedule)
+    fake = SimpleNamespace(
+        get=lambda sid, user_id=None: schedules.get_schedule(sid),
+        delete_existing=lambda row: schedules.delete_schedule(row.id, expected=row),
+    )
     monkeypatch.setattr(acp_schedules, "_get_scheduler", lambda: fake)
     with pytest.raises(HTTPException) as result:
         await acp_schedules.delete_acp_schedule("a", SimpleNamespace(id=2, tenant_id="green"))

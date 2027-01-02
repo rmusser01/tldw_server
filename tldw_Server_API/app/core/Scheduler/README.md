@@ -39,7 +39,36 @@ Related Services/DB
 
 Run `python -m tldw_Server_API.app.core.Scheduler.migrations.migrate status` with `SCHEDULER_DATABASE_URL` or `--database-url`. Status reports a missing database or tasks table, or prints the current task count including zero. It leaves schema initialization to `up`. A failed status query exits with code 1. This includes a SQLite WAL file with a missing shared memory index, which would require creating a file during inspection.
 
+## Schedule lookup by ID
+
+Workflow and ACP requests open the signed-in user's schedule store. Only workflow administrators can search across existing stores by ID. A row owned by another user in a shared store returns HTTP 403. An ID absent from the selected store returns HTTP 404, except workflow deletion returns `{"ok": false}`. ACP edits and deletion always require the owner. Reading digest routes return HTTP 404 for both missing and foreign schedules.
+
 ## Architecture Notes
+
+### Recurring skip and queue modes
+
+In skip mode a schedule reserves a Scheduler task ID before publishing work.
+Cron uses the same stable ID for the queue receipt and the reservation.
+A retry can finish an interrupted publication of that slot. A replay of
+a committed slot returns its existing task ID and leaves later work alone.
+The next occurrence compares that reservation before replacing it. A pending,
+queued, running or retrying task keeps its place. A skipped occurrence records
+`skipped_overlap`. Queue mode keeps accepting independent occurrences.
+
+The Workflows engine can outlive a completed Scheduler task. A guarded workflow
+uses the task UUID without hyphens as its run ID. Only a terminal business run
+(succeeded, failed or cancelled) releases that guard. Waiting and paused runs
+still own their slot. Lease recovery reuses an existing queued run without
+charging quota twice. An engine rejection marks only a still-queued run failed.
+
+Publication is bounded to one minute. If a publisher dies before the queue
+record appears, a later occurrence can recover the reservation after five
+minutes. A missing queue record still requires checking for an active workflow.
+An expired worker lease follows normal Scheduler recovery. For a process crash
+after acknowledgement, allow normal workflow orphan recovery to finish. If a
+queued or running workflow has no recoverable step, confirm its executor has
+stopped and use the workflow run's Cancel action. The next occurrence observes
+the terminal status. Age alone never expires a visible execution.
 
 ### Core Flow
 

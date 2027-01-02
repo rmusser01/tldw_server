@@ -541,7 +541,8 @@ def test_add_acp_job_applies_explicit_concurrency_metadata(monkeypatch):
     assert captured_jobs[1]["id"] == "acp-skip"
     assert captured_jobs[1]["max_instances"] == 1
     assert captured_jobs[1]["coalesce"] is True
-    assert captured_jobs[1]["misfire_grace_time"] == 0
+    # APScheduler rejects 0, so RecurringCronExecutor enforces the delivery second.
+    assert captured_jobs[1]["misfire_grace_time"] is None
     assert history_updates == [
         {"next_run_at": next_run.isoformat(), "expected": queue_schedule},
         {"next_run_at": next_run.isoformat(), "expected": skip_schedule},
@@ -856,7 +857,8 @@ async def test_create_acp_schedule_passes_concurrency_controls(monkeypatch):
             self.create_kwargs = kwargs
             return "acp-concurrency"
 
-        def get(self, _schedule_id: str):
+        def get(self, _schedule_id: str, *, user_id: int):
+            assert user_id == 1
             return WorkflowSchedule(
                 id="acp-concurrency",
                 tenant_id="default",
@@ -922,7 +924,8 @@ async def test_create_acp_schedule_preserves_zero_misfire_grace_sec(monkeypatch)
             self.create_kwargs = kwargs
             return "acp-zero-misfire"
 
-        def get(self, _schedule_id: str):
+        def get(self, _schedule_id: str, *, user_id: int):
+            assert user_id == 1
             return WorkflowSchedule(
                 id="acp-zero-misfire",
                 tenant_id="default",

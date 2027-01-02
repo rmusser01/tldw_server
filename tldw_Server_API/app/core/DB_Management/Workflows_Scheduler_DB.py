@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS workflow_schedules (
     -- Scheduling behavior
     concurrency_mode TEXT NOT NULL DEFAULT 'skip', -- 'skip' or 'queue'
     misfire_grace_sec INTEGER DEFAULT 300,
+    skip_claim TEXT,
     coalesce BOOLEAN NOT NULL DEFAULT TRUE,
     jitter_sec INTEGER NOT NULL DEFAULT 0,
     -- ACP schedule config (when set, schedule fires acp_run instead of workflow_run)
@@ -88,6 +89,7 @@ CREATE TABLE IF NOT EXISTS workflow_schedules (
     -- Scheduling behavior
     concurrency_mode TEXT NOT NULL DEFAULT 'skip', -- 'skip' or 'queue'
     misfire_grace_sec INTEGER DEFAULT 300,
+    skip_claim TEXT,
     coalesce INTEGER NOT NULL DEFAULT 1,
     jitter_sec INTEGER NOT NULL DEFAULT 0,
     -- ACP schedule config (when set, schedule fires acp_run instead of workflow_run)
@@ -105,6 +107,12 @@ CREATE INDEX IF NOT EXISTS idx_wf_sched_user ON workflow_schedules(user_id);
 """
 
 MANAGED_WATCHLIST_FIELDS = frozenset({"cron", "timezone", "enabled", "inputs", "inputs_json"})
+
+
+def _misfire_grace(row: dict[str, Any]) -> int:
+    """Only legacy rows with no value inherit the five-minute default."""
+    value = row.get("misfire_grace_sec")
+    return 300 if value is None else int(value)
 
 
 @dataclass
@@ -282,6 +290,7 @@ class WorkflowsSchedulerDB:
             if backend_type == BackendType.POSTGRESQL:
                 column_sql = {
                     "concurrency_mode": "ALTER TABLE workflow_schedules ADD COLUMN concurrency_mode TEXT NOT NULL DEFAULT 'skip'",
+                    "skip_claim": "ALTER TABLE workflow_schedules ADD COLUMN IF NOT EXISTS skip_claim TEXT",
                     "misfire_grace_sec": "ALTER TABLE workflow_schedules ADD COLUMN misfire_grace_sec INTEGER DEFAULT 300",
                     "coalesce": "ALTER TABLE workflow_schedules ADD COLUMN coalesce BOOLEAN NOT NULL DEFAULT TRUE",
                     "require_online": "ALTER TABLE workflow_schedules ADD COLUMN require_online BOOLEAN NOT NULL DEFAULT FALSE",
@@ -295,6 +304,7 @@ class WorkflowsSchedulerDB:
             else:
                 column_sql = {
                     "concurrency_mode": "ALTER TABLE workflow_schedules ADD COLUMN concurrency_mode TEXT NOT NULL DEFAULT 'skip'",
+                    "skip_claim": "ALTER TABLE workflow_schedules ADD COLUMN skip_claim TEXT",
                     "misfire_grace_sec": "ALTER TABLE workflow_schedules ADD COLUMN misfire_grace_sec INTEGER DEFAULT 300",
                     "coalesce": "ALTER TABLE workflow_schedules ADD COLUMN coalesce INTEGER NOT NULL DEFAULT 1",
                     "require_online": "ALTER TABLE workflow_schedules ADD COLUMN require_online INTEGER NOT NULL DEFAULT 0",
@@ -396,6 +406,41 @@ class WorkflowsSchedulerDB:
         with self.backend.transaction() as conn:
             self.backend.execute(sql, params, connection=conn)
 
+    def get_skip_claim(
+        self, schedule_id: str, *, expected_schedule: WorkflowSchedule | None = None
+    ) -> str | None:
+        """Read the private execution receipt without exposing it in schedule payloads."""
+        sql = "SELECT skip_claim FROM workflow_schedules WHERE id = ?"
+        params: list[Any] = [schedule_id]
+        if expected_schedule is not None:
+            sql += " AND tenant_id = ? AND user_id = ?"
+            params.extend((expected_schedule.tenant_id, expected_schedule.user_id))
+        result = self._read_schedules(sql, tuple(params))
+        rows = self._rows(result)
+        return rows[0]["skip_claim"] if rows else None
+
+    def replace_skip_claim(
+        self,
+        schedule_id: str,
+        expected: str | None,
+        claim: str,
+        *,
+        expected_schedule: WorkflowSchedule | None = None,
+    ) -> bool:
+        """Claim a skip-mode schedule only if no other dispatcher has advanced it."""
+        sql = (
+            "UPDATE workflow_schedules SET skip_claim = ? "
+            "WHERE id = ? AND enabled AND LOWER(concurrency_mode) = 'skip' "
+            "AND COALESCE(skip_claim, '') = ?"
+        )
+        params: list[Any] = [claim, schedule_id, expected or ""]
+        if expected_schedule is not None:
+            sql += " AND tenant_id = ? AND user_id = ?"
+            params.extend((expected_schedule.tenant_id, expected_schedule.user_id))
+        with self.backend.transaction() as conn:
+            result = self.backend.execute(sql, tuple(params), connection=conn)
+            return result.rowcount == 1
+
     def update_schedule(self, id: str, update: dict[str, Any], *, expected: WorkflowSchedule | None = None) -> bool:
         """Keep authorized updates within the original schedule owner and tenant."""
         if not update:
@@ -496,7 +541,7 @@ class WorkflowsSchedulerDB:
             dispatch_cursor=r.get("dispatch_cursor"), cron=r["cron"], timezone=r.get("timezone"), inputs_json=r["inputs_json"], run_mode=r.get("run_mode") or "async",
             validation_mode=r.get("validation_mode") or "block", enabled=bool(r.get("enabled") in (1, True, "1")),
             require_online=bool(r.get("require_online") in (1, True, "1")),
-            concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=int(r.get("misfire_grace_sec") or 300),
+            concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=_misfire_grace(r),
             coalesce=bool(r.get("coalesce") in (1, True, "1")), jitter_sec=int(r.get("jitter_sec") or 0),
             acp_config_json=r.get("acp_config_json"),
             last_run_at=r.get("last_run_at"), next_run_at=r.get("next_run_at"),
@@ -535,7 +580,7 @@ class WorkflowsSchedulerDB:
                     dispatch_cursor=r.get("dispatch_cursor"), cron=r["cron"], timezone=r.get("timezone"), inputs_json=r["inputs_json"], run_mode=r.get("run_mode") or "async",
                     validation_mode=r.get("validation_mode") or "block", enabled=bool(r.get("enabled") in (1, True, "1")),
                     require_online=bool(r.get("require_online") in (1, True, "1")),
-                    concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=int(r.get("misfire_grace_sec") or 300),
+                    concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=_misfire_grace(r),
                     coalesce=bool(r.get("coalesce") in (1, True, "1")), jitter_sec=int(r.get("jitter_sec") or 0),
                     acp_config_json=r.get("acp_config_json"),
                     last_run_at=r.get("last_run_at"), next_run_at=r.get("next_run_at"),
@@ -568,7 +613,7 @@ class WorkflowsSchedulerDB:
                     dispatch_cursor=r.get("dispatch_cursor"), cron=r["cron"], timezone=r.get("timezone"), inputs_json=r["inputs_json"], run_mode=r.get("run_mode") or "async",
                     validation_mode=r.get("validation_mode") or "block", enabled=bool(r.get("enabled") in (1, True, "1")),
                     require_online=bool(r.get("require_online") in (1, True, "1")),
-                    concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=int(r.get("misfire_grace_sec") or 300),
+                    concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=_misfire_grace(r),
                     coalesce=bool(r.get("coalesce") in (1, True, "1")), jitter_sec=int(r.get("jitter_sec") or 0), acp_config_json=r.get("acp_config_json"),
                     last_run_at=r.get("last_run_at"), next_run_at=r.get("next_run_at"),
                     last_status=r.get("last_status"), created_at=r.get("created_at"), updated_at=r.get("updated_at"),
