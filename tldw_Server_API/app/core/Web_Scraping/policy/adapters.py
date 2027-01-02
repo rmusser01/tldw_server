@@ -46,7 +46,7 @@ class DefaultWebOutboundPolicyChecker:
                         url=robots_url, headers={"User-Agent": user_agent or "*"}, timeout_s=5, allow_redirects=True
                     )
                 )
-                return {"text": response.text, "status": response.status}
+                return {"text": response.text, "status": response.status, "headers": response.headers}
 
             robots_kwargs["robots_filter"] = RobotsFilter(user_agent=user_agent or "*", fetch_robots=fetch_robots)
         raw = await decide_web_outbound_policy(

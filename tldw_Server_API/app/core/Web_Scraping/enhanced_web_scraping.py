@@ -96,6 +96,7 @@ from tldw_Server_API.app.core.Web_Scraping.outbound_policy import (
     decide_web_outbound_policy_sync as decide_web_outbound_policy_sync,
 )
 from tldw_Server_API.app.core.Web_Scraping.policy import DefaultWebOutboundPolicyChecker
+from tldw_Server_API.app.core.Web_Scraping.robots import robots_page
 from tldw_Server_API.app.core.Web_Scraping.runtime import RuntimeRequestContext
 from tldw_Server_API.app.core.Web_Scraping.scoring import (
     CompositeScorer as CompositeScorer,
@@ -1224,40 +1225,41 @@ class EnhancedWebScraper:
                     pass
 
             options = preflight_facade.PreflightOptions.from_mapping(self.config or {})
-            try:
-                async with preflight_facade.policy_deadline(options) as deadline:
-                    target = await preflight_facade.evaluate_target(
-                        url,
-                        respect_robots=bool(getattr(plan, "respect_robots", True)),
-                        user_agent=headers.get("User-Agent", DEFAULT_USER_AGENT),
-                        request_context=RuntimeRequestContext(source="enhanced_scrape", stage="pre_fetch"),
-                        config={"web_scraper": self.config or {}},
-                        policy_checker=_ENHANCED_POLICY_CHECKER,
+            with robots_page():
+                try:
+                    async with preflight_facade.policy_deadline(options) as deadline:
+                        target = await preflight_facade.evaluate_target(
+                            url,
+                            respect_robots=bool(getattr(plan, "respect_robots", True)),
+                            user_agent=headers.get("User-Agent", DEFAULT_USER_AGENT),
+                            request_context=RuntimeRequestContext(source="enhanced_scrape", stage="pre_fetch"),
+                            config={"web_scraper": self.config or {}},
+                            policy_checker=_ENHANCED_POLICY_CHECKER,
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS:
+                    logger.error("Outbound policy evaluation failed.")
+                    return _attach_preflight(
+                        {
+                            "url": url,
+                            "error": "Outbound policy evaluation failed. Please contact system administrator.",
+                            "extraction_successful": False,
+                        }
                     )
-            except asyncio.CancelledError:
-                raise
-            except _WEBSCRAPE_NONCRITICAL_EXCEPTIONS:
-                logger.error("Outbound policy evaluation failed.")
-                return _attach_preflight(
-                    {
-                        "url": url,
-                        "error": "Outbound policy evaluation failed. Please contact system administrator.",
-                        "extraction_successful": False,
-                    }
-                )
 
-            if not target.decision.allowed:
-                return _attach_preflight(_blocked_scrape_result(url, target.decision))
+                if not target.decision.allowed:
+                    return _attach_preflight(_blocked_scrape_result(url, target.decision))
 
-            preflight_result = None
-            if options.enabled:
-                context = preflight_facade.build_execution_context(
-                    target,
-                    options,
-                    policy_checker=_ENHANCED_POLICY_CHECKER,
-                    deadline=deadline,
-                )
-                preflight_result = await preflight_facade.run_preflight(target, options, context)
+                preflight_result = None
+                if options.enabled:
+                    context = preflight_facade.build_execution_context(
+                        target,
+                        options,
+                        policy_checker=_ENHANCED_POLICY_CHECKER,
+                        deadline=deadline,
+                    )
+                    preflight_result = await preflight_facade.run_preflight(target, options, context)
             backend_setting = str(getattr(plan, "backend", "auto") or "auto").lower().strip()
             backend_choice, method, preflight_result = preflight_facade.apply_preflight_advice(
                 preflight_result,

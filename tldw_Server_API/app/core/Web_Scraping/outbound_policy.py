@@ -201,11 +201,17 @@ async def decide_web_outbound_policy(
         if credential_free else RobotsFilter(user_agent=user_agent or "*")
     )
     try:
+        resolved_ips = addresses
+        overrides: dict[str, Any] = {}
+        if resolved_ips:
+            overrides["resolved_ips"] = resolved_ips
+        if user_agent and user_agent != robots_filter.user_agent:
+            overrides["user_agent"] = user_agent
         robots_result = await robots_filter.check(
             url,
             skip_egress_check=True,
             fail_open=(mode != "strict"),
-            **({"resolved_ips": addresses} if addresses else {}),
+            **overrides,
         )
     except (ConnectionError, OSError, TimeoutError) as exc:  # pragma: no cover - defensive guard
         logger.bind(
