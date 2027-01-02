@@ -320,3 +320,53 @@ def test_search_rejects_oversized_filters_before_service():
         )
 
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("filters", "reason"),
+    [
+        ({str(i): i for i in range(50)}, None),
+        ({str(i): i for i in range(51)}, "research_discovery_filters_too_many_keys"),
+        ({"x": [[[["v"]]]]}, None),
+        ({"x": [[[[["v"]]]]]}, "research_discovery_filters_too_deep"),
+        ({"x": "é" * 1364}, None),
+        ({"x": "é" * 1364 + "a"}, "research_discovery_filters_too_large"),
+        ({"api_key": "s" * 8192}, "research_discovery_filters_too_large"),
+    ],
+    ids=["keys", "too-many", "depth", "too-deep", "bytes", "too-large", "oversized-before-redaction"],
+)
+async def test_filter_bounds_match_for_http_and_service(tmp_path, filters, reason):
+    from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+    from tldw_Server_API.app.core.Research.discovery.adapters import OpenAlexDiscoveryAdapter
+    from tldw_Server_API.app.core.Research.discovery.catalog import default_source_catalog
+    from tldw_Server_API.app.core.Research.discovery.router import ResearchSourceRouter
+    from tldw_Server_API.app.core.Research.discovery.service import ResearchDiscoveryService
+
+    adapter = OpenAlexDiscoveryAdapter(search_fn=lambda *_a, **_kw: ([], 0, None))
+    service = ResearchDiscoveryService(
+        router=ResearchSourceRouter(catalog=default_source_catalog(), adapters={"openalex": adapter}),
+        snapshot_db=ResearchSessionsDB(tmp_path / "filters.db"),
+    )
+    request = {"query": "test", "source_ids": ["openalex"], "filters": filters}
+    with _client_with_service(service) as client:
+        response = client.post("/api/v1/research/discovery/search", json=request)
+    if reason:
+        assert response.status_code == 422
+        assert reason in response.json()["detail"][0]["msg"]
+        with pytest.raises(ResearchDiscoveryValidationError, match=reason):
+            await service.search(owner_user_id="1", **request)
+    else:
+        response.raise_for_status()
+        direct = await service.search(owner_user_id="1", **request)
+        assert response.json()["effective_config"]["filters"] == direct.effective_config["filters"] == filters
+
+
+def test_internal_request_validation_counts_tuples_and_mappings():
+    from types import MappingProxyType
+
+    from tldw_Server_API.app.api.v1.schemas.research_discovery_schemas import ResearchDiscoverySearchRequest
+
+    nested = {"x": (MappingProxyType({str(i): i for i in range(50)}),)}
+    with pytest.raises(ValueError, match="research_discovery_filters_too_many_keys"):
+        ResearchDiscoverySearchRequest(query="test", filters=nested)

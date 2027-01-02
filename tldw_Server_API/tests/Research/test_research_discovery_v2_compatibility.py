@@ -840,6 +840,7 @@ print(json.dumps({
         "tldw_Server_API.app.core.Research.discovery.identity",
         "tldw_Server_API.app.core.Research.discovery.models",
         "tldw_Server_API.app.core.Research.discovery.oa",
+        "tldw_Server_API.app.core.Research.discovery.payloads",
         "tldw_Server_API.app.core.Research.discovery.router",
         "tldw_Server_API.app.core.Research.discovery.service",
     ]
