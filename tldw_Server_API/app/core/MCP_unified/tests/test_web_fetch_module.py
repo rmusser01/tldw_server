@@ -255,6 +255,35 @@ async def test_text_plain_passthrough(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result["content"] == "plain readable body content"  # nosec B101
 
 
+@pytest.mark.parametrize("output_format", ["markdown", "text"])
+async def test_loop_heartbeat_during_large_html_conversion(monkeypatch: pytest.MonkeyPatch, output_format: str) -> None:
+    """The loop can acknowledge a heartbeat before a running converter returns."""
+    import asyncio
+    from threading import Event
+
+    _allow_policy(monkeypatch)
+    body = b"<html><title>Caf\xe9</title><body>" + b"article " * 125_000 + b"</body></html>"
+    response = _html_response(body, content_type="text/html; charset=iso-8859-1", truncated=True)
+    module = _module(_FakeClient(response))
+    loop = asyncio.get_running_loop()
+    heartbeat = Event()
+
+    def convert(html: str, fmt: str) -> str:
+        loop.call_soon_threadsafe(heartbeat.set)
+        if not heartbeat.wait(timeout=2):
+            pytest.fail("The event loop could not run during HTML extraction")
+        return f"{fmt}: {len(html)}"
+
+    monkeypatch.setattr(module, "_extract_html", convert)
+    result = await module.execute_tool(
+        "web.fetch", {"url": response.final_url, "format": output_format, "max_bytes": len(body)}
+    )
+    assert result["title"] == "Café"  # nosec B101
+    assert result["content"] == f"{output_format}: {len(body)}"  # nosec B101
+    assert result["truncated"] is True  # nosec B101
+    assert result["bytes_fetched"] == len(body)  # nosec B101
+
+
 async def test_unsupported_content_type_returns_empty_content(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow_policy(monkeypatch)
     client = _FakeClient(_html_response(b"\x89PNG\r\n", content_type="image/png"))

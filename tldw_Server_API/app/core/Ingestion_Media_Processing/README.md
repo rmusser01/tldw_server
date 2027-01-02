@@ -28,6 +28,10 @@ The ingestion and media processing hub for video, audio, PDF, EPUB, documents (t
   - `tldw_Server_API/app/api/v1/endpoints/audio/audio_transcriptions.py` - POST `/api/v1/audio/transcriptions` (file STT)
   - `tldw_Server_API/app/api/v1/endpoints/audio/audio_streaming.py` - WS `/api/v1/audio/stream/transcribe` (real-time STT)
 
+### Email child persistence
+
+Loose attachments use a scoped Media DB session per child. Archive children share one worker for the archive, including nested attachments. Both use the same Media write and read back the accepted version for the optional native email graph. If an overwrite is declined, the graph keeps the stored body and metadata. An archive graph failure rolls back that graph transaction while preserving accepted Media rows.
+
 ### Reprocessing stored media
 
 `POST /api/v1/media/{media_id}/reprocess` publishes replacement chunks and processing state together. If the media changes while chunking, the request returns HTTP 409. Retry to process the current revision. A storage failure preserves the previous chunks and processing state.
@@ -41,6 +45,8 @@ Blank source content returns HTTP 422. If a chunker produces zero usable chunks 
   - Chunking integrates with `app/core/Chunking` for consistent strategies and metadata.
   - OCR/VLM are pluggable via registries; backends are optional and auto‑detected.
   - For Docling VLM, `vlm_max_pages` limits conversion to the first requested pages during PDF ingestion and retrieval. Older converters receive a temporary PDF containing only those pages. The VLM summary counts converted pages even when they contain no detections. A truncated or partially converted document remains incomplete. Markdown-only images retain an unknown page.
+  - `GET /api/v1/vlm/backends` reports installed provider modules without initializing the runtimes. Backend selection verifies the imports before use.
+  - Each worker lazily retains up to two VLM resources across PDF ingestion and retrieval. Docling reuses its default converter. The table detector uses the effective `VLM_TABLE_MODEL_NAME`, `VLM_TABLE_REVISION` and `VLM_TABLE_THRESHOLD` as its key. Requests sharing a key run inference serially. Other keys can run concurrently and evict the least recently used idle resource, waiting if both slots are busy. Failed loads can retry. Shutdown releases idle resources immediately and active resources after their last call.
 - Key Classes/Functions (entry points):
   - `tldw_Server_API/app/core/Ingestion_Media_Processing/PDF/PDF_Processing_Lib.py:202` — `process_pdf(...)`
   - `tldw_Server_API/app/core/Ingestion_Media_Processing/Plaintext/Plaintext_Files.py:264` — `process_document_content(...)`

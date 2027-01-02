@@ -74,16 +74,78 @@ def _tokenize_sqlite_fts_query(query: str) -> list[str]:
         if quote_index != -1:
             token_end = _quoted_sqlite_token_end(query, quote_index)
             if token_end != -1:
+                if query[token_end : token_end + 1] == "*":
+                    token_end += 1
                 parts.append(query[index:token_end])
                 index = token_end
                 continue
 
+        if query[index] in "()":
+            parts.append(query[index])
+            index += 1
+            continue
+
         token_start = index
-        while index < query_length and not query[index].isspace():
+        while index < query_length and not query[index].isspace() and query[index] not in "()":
             index += 1
         parts.append(query[token_start:index])
 
     return parts
+
+
+_POSTGRES_OPERATORS = {"AND": "&", "OR": "|", "NOT": "& !", "NEAR": "<->", "+": "<->"}
+_SQLITE_OPERATORS = {"&": "AND", "|": "OR", "<->": "+", "<1>": "+"}
+# Consume a quoted operand in one pass, including doubled delimiters. This
+# prevents punctuation inside it from triggering a dialect switch.
+_EXPRESSION_TOKEN = re.compile(
+    r'-?"(?:[^"]|"")*"\*?'
+    r"|'(?:[^'\\]|''|\\.)*'(?::\*)?"
+    r"|<->|<\d+>|[()&|!]"
+    r'|[^\s()&|!<"]+|\S'
+)
+
+
+def _expression_tokens(query: str) -> list[str]:
+    """Split an expression at operators, even where whitespace is omitted."""
+    return _EXPRESSION_TOKEN.findall(query)
+
+
+_TSQUERY_DISTANCE_RE = re.compile(r"<(?:-|\d+)>")
+_TSQUERY_PREFIX_PREDECESSORS = frozenset({"(", "&", "|", "!", "<->"})
+_TSQUERY_NON_OPERANDS = frozenset({")", "&", "|", "<->"})
+
+
+def _is_tsquery_distance(lexeme: str) -> bool:
+    return _TSQUERY_DISTANCE_RE.fullmatch(lexeme) is not None
+
+
+def _has_tsquery_syntax(query: str) -> bool:
+    """Recognize PostgreSQL syntax only outside double-quoted operands."""
+    tokens = _expression_tokens(query)
+    for index, lexeme in enumerate(tokens):
+        if lexeme in {"&", "|"} or _is_tsquery_distance(lexeme) or lexeme.endswith(":*"):
+            return True
+        if lexeme == "!":
+            prev = tokens[index - 1] if index > 0 else None
+            lookahead = index + 1
+            while lookahead < len(tokens) and tokens[lookahead] == "!":
+                lookahead += 1
+            nxt = tokens[lookahead] if lookahead < len(tokens) else None
+            prev_allows_prefix = (
+                prev is None
+                or prev in _TSQUERY_PREFIX_PREDECESSORS
+                or _is_tsquery_distance(prev)
+            )
+            next_is_operand = (
+                nxt is not None
+                and nxt not in _TSQUERY_NON_OPERANDS
+                and not _is_tsquery_distance(nxt)
+            )
+            if prev_allows_prefix and next_is_operand:
+                return True
+        elif len(tokens) == 1 and len(lexeme) >= 3 and lexeme.startswith("'") and lexeme.endswith("'"):
+            return True
+    return False
 
 
 class FTSQueryTranslator:
@@ -113,140 +175,123 @@ class FTSQueryTranslator:
         return normalized
 
     @staticmethod
-    def sqlite_to_postgres(fts5_query: str, language: str = 'english') -> str:
-        """
-        Convert SQLite FTS5 query to PostgreSQL tsquery format.
+    def sqlite_to_postgres(fts5_query: str, language: str = "english") -> str:
+        """Translate search terms and Boolean operators into a parameter for to_tsquery.
 
-        FTS5 syntax -> PostgreSQL syntax:
-        - word1 word2 -> word1 & word2 (AND)
-        - word1 OR word2 -> word1 | word2 (OR)
-        - "exact phrase" -> 'exact phrase' (phrase)
-        - word* -> word:* (prefix)
-        - -word -> !word (NOT)
-        - word1 NEAR word2 -> word1 <-> word2 (proximity)
-
-        Args:
-            fts5_query: SQLite FTS5 query string
-            language: PostgreSQL text search configuration
-
-        Returns:
-            PostgreSQL tsquery string
+        Operators inside a phrase are data. Quoted words are ordered, with
+        any trailing prefix applying to the last word of the phrase only.
         """
         query = FTSQueryTranslator._sanitize_query(fts5_query)
-        if not query:
-            return ''
-
-        # Handle quoted phrases first
-        # "exact phrase" -> 'exact phrase'
-        phrases = []
-        phrase_pattern = r'"([^"]*)"'
-
-        def save_phrase(match):
-            phrase = match.group(1)
-            placeholder = f"__PHRASE_{len(phrases)}__"
-            phrases.append(phrase.replace(' ', ' <-> '))
-            return placeholder
-
-        query = re.sub(phrase_pattern, save_phrase, query)
-
-        # Handle wildcards
-        # token* -> token:*
-        # Support hyphens and underscores in tokens
-        query = re.sub(r'([A-Za-z0-9_\-]+)\*', r'\1:*', query)
-
-        # Handle NOT operator
-        # -token -> !token
-        query = re.sub(r'\s+-([A-Za-z0-9_\-]+)', r' !\1', query)
-        query = re.sub(r'^-([A-Za-z0-9_\-]+)', r'!\1', query)
-
-        # Handle NEAR operator
-        # token1 NEAR token2 -> token1 <-> token2
-        query = re.sub(r'([A-Za-z0-9_\-]+)\s+NEAR\s+([A-Za-z0-9_\-]+)', r'\1 <-> \2', query, flags=re.IGNORECASE)
-
-        # Handle OR operator (already uses |)
-        query = re.sub(r'\s+OR\s+', ' | ', query, flags=re.IGNORECASE)
-
-        # Handle AND operator (implicit in FTS5, explicit in PostgreSQL)
-        # Replace spaces between words with &
-        # But don't replace spaces that are part of operators
-        words = query.split()
-        result_parts = []
-
-        skip_next = False
-        for i, word in enumerate(words):
-            if skip_next:
-                skip_next = False
+        parts: list[str] = []
+        after_operand = False
+        tokens = _expression_tokens(query)
+        close_negation_at = -1
+        for index, lexeme in enumerate(tokens):
+            if index == close_negation_at:
+                parts.append(")")
+            if lexeme == "NEAR" and index + 1 < len(tokens) and tokens[index + 1] == "(":
+                # Unordered FTS5 distance groups have no single tsquery equivalent.
+                return ""
+            if lexeme == ")":
+                parts.append(lexeme)
+                after_operand = True
+                continue
+            if lexeme in _POSTGRES_OPERATORS:
+                parts.append(_POSTGRES_OPERATORS[lexeme])
+                if lexeme == "NOT":
+                    # In FTS5 a phrase or implicit conjunction binds more tightly
+                    # than binary NOT. PostgreSQL's unary ! binds first instead.
+                    end = index + 1
+                    while end < len(tokens):
+                        word = tokens[end]
+                        if word in {"AND", "OR", "NOT", "(", ")"} or word.startswith("-"):
+                            break
+                        end += 1
+                    if end > index + 2:
+                        parts.append("(")
+                        close_negation_at = end
+                after_operand = False
                 continue
 
-            if word in ('|', '&', '<->', '!') or i < len(words) - 1 and words[i + 1] in ('|', '<->'):
-                result_parts.append(word)
-            elif i < len(words) - 1 and words[i + 1] not in ('|', '&', '<->', '!'):
-                result_parts.append(word + ' &')
+            if after_operand:
+                parts.append("&")
+            if lexeme == "(":
+                parts.append(lexeme)
+                after_operand = False
+                continue
+
+            negative = lexeme.startswith("-") and len(lexeme) > 1
+            if negative:
+                lexeme = lexeme[1:]
+            prefix = lexeme.endswith("*")
+            if prefix:
+                lexeme = lexeme[:-1]
+            if lexeme.startswith('"'):
+                words = re.findall(r"\w+", lexeme)
+                if not words:
+                    return ""
+                operand = "(" + " <-> ".join(words) + (":*" if prefix else "") + ")"
             else:
-                result_parts.append(word)
-
-        query = ' '.join(result_parts)
-
-        # Restore phrases
-        for i, phrase in enumerate(phrases):
-            query = query.replace(f"__PHRASE_{i}__", f"({phrase})")
-
-        # Clean up extra spaces and operators
-        query = re.sub(r'\s+', ' ', query)
-        query = re.sub(r'&\s+&', '&', query)
-        query = re.sub(r'\|\s+\|', '|', query)
-        query = query.strip(' &|')
-
-        return query
+                # A hyphenated term is a single tsquery input lexeme. Keep
+                # punctuation such as apostrophes inside a quoted lexeme.
+                if not re.fullmatch(r"[\w-]+", lexeme):
+                    lexeme = "'" + lexeme.replace("\\", "\\\\").replace("'", "''") + "'"
+                operand = lexeme + (":*" if prefix else "")
+            parts.append(("!" if negative else "") + operand)
+            after_operand = True
+        if close_negation_at == len(tokens):
+            parts.append(")")
+        return " ".join(parts)
 
     @staticmethod
     def postgres_to_sqlite(tsquery: str) -> str:
+        """Translate tsquery operators to FTS5, including ordered phrase concatenation.
+
+        FTS5 has only binary NOT. A complement without a positive operand,
+        weighted lexemes and non-adjacent distances have no exact equivalent.
+        The empty FTS5 phrase matches nothing in those cases.
         """
-        Convert PostgreSQL tsquery to SQLite FTS5 format.
-
-        PostgreSQL syntax -> FTS5 syntax:
-        - word1 & word2 -> word1 word2 (AND is implicit)
-        - word1 | word2 -> word1 OR word2
-        - !word -> -word (NOT)
-        - word:* -> word* (prefix)
-        - word1 <-> word2 -> word1 NEAR word2 (proximity)
-
-        Args:
-            tsquery: PostgreSQL tsquery string
-
-        Returns:
-            SQLite FTS5 query string
-        """
+        parts: list[str] = []
+        depth = 0
+        after_operand = False
         query = FTSQueryTranslator._sanitize_query(tsquery)
+        for lexeme in _expression_tokens(query):
+            if lexeme == "(":
+                if after_operand or (parts and parts[-1] == "+") or depth >= 32:
+                    return '""'
+                depth += 1
+                parts.append("(")
+            elif lexeme == ")":
+                if not after_operand or not depth:
+                    return '""'
+                depth -= 1
+                parts.append(")")
+            elif lexeme == "!":
+                if not parts or parts[-1] != "AND":
+                    return '""'
+                parts[-1] = "NOT"
+            elif lexeme in _SQLITE_OPERATORS:
+                if not after_operand or (parts[-1] == ")" and lexeme in {"<->", "<1>"}):
+                    return '""'
+                parts.append(_SQLITE_OPERATORS[lexeme])
+                after_operand = False
+            else:
+                if lexeme.startswith("<") or after_operand:
+                    return '""'
+                prefix = lexeme.endswith(":*")
+                if prefix:
+                    lexeme = lexeme[:-2]
+                if lexeme.startswith("'") and lexeme.endswith("'"):
+                    lexeme = re.sub(r"\\(.)", r"\1", lexeme[1:-1].replace("''", "'"))
+                elif ":" in lexeme:
+                    return '""'
+                if lexeme in SQLITE_FTS_OPERATOR_TOKENS or not SQLITE_FTS_SAFE_TOKEN_RE.fullmatch(lexeme):
+                    lexeme = '"' + lexeme.replace('"', '""') + '"'
+                parts.append(lexeme + ("*" if prefix else ""))
+                after_operand = True
         if not query:
-            return ''
-
-        # Handle prefix searches
-        # word:* -> word*
-        query = re.sub(r'(\w+):\*', r'\1*', query)
-
-        # Handle NOT operator
-        # !word -> -word
-        query = re.sub(r'!(\w+)', r'-\1', query)
-
-        # Handle proximity operator
-        # word1 <-> word2 -> word1 NEAR word2
-        query = re.sub(r'(\w+)\s*<->\s*(\w+)', r'\1 NEAR \2', query)
-
-        # Handle OR operator
-        # | -> OR
-        query = re.sub(r'\s*\|\s*', ' OR ', query)
-
-        # Handle AND operator (remove it, as it's implicit in FTS5)
-        # & -> space
-        query = re.sub(r'\s*&\s*', ' ', query)
-
-        # Handle parentheses (keep them for grouping)
-        # Clean up extra spaces
-        query = re.sub(r'\s+', ' ', query)
-        query = query.strip()
-
-        return query
+            return ""
+        return " ".join(parts) if not depth and after_operand else '""'
 
     @staticmethod
     def _quote_sqlite_fts_token(token: str) -> str:
@@ -265,84 +310,44 @@ class FTSQueryTranslator:
         column_aliases: Optional[dict[str, str]] = None,
     ) -> str:
         """Protect plain text SQLite FTS5 searches from punctuation parsing."""
+        if not column_aliases and re.match(r"NEAR\s*\(", query):
+            return query
         parts = _tokenize_sqlite_fts_query(query)
-        normalized_parts = []
-        last_allows_not = False
-        has_operand = False
-
+        normalized_parts: list[str] = []
+        after_exclusion = False
         for part in parts:
-            if part in SQLITE_FTS_OPERATOR_TOKENS:
+            if part in SQLITE_FTS_OPERATOR_TOKENS or part in {"(", ")", "+"}:
                 normalized_parts.append(part)
-                last_allows_not = part != 'NOT' and has_operand
+                after_exclusion = False
                 continue
 
-            if part.startswith('"') and part.endswith('"'):
-                normalized_parts.append(part)
-                last_allows_not = True
-                has_operand = True
-                continue
-
-            if part.startswith('-') and len(part) > 1:
-                body = part[1:]
-                column_match = SQLITE_FTS_COLUMN_TOKEN_RE.fullmatch(body)
-                if column_match:
-                    column, value = column_match.groups()
-                    if column_aliases:
-                        column = column_aliases.get(column.lower())
-                    if column:
-                        operand = (
-                            f'{column}:{value}'
-                            if value.startswith('"') and value.endswith('"')
-                            else f'{column}:{FTSQueryTranslator._quote_sqlite_fts_token(value)}'
-                        )
-                    else:
-                        operand = (
-                            value
-                            if value.startswith('"') and value.endswith('"')
-                            else FTSQueryTranslator._quote_sqlite_fts_token(value)
-                        )
-                elif body.startswith('"') and body.endswith('"'):
-                    operand = body
-                elif last_allows_not:
-                    operand = FTSQueryTranslator._quote_sqlite_fts_token(body)
-                else:
-                    operand = FTSQueryTranslator._quote_sqlite_fts_token(part)
-                if last_allows_not:
-                    normalized_parts.extend(['NOT', operand])
-                else:
-                    normalized_parts.append(operand)
-                last_allows_not = True
-                has_operand = True
-                continue
+            negative = part.startswith("-") and len(part) > 1 and bool(normalized_parts)
+            if after_exclusion and not negative:
+                # FTS5 implicit AND binds before NOT. A minus excludes only the next term.
+                normalized_parts.append("AND")
+            after_exclusion = negative
+            if negative:
+                # FTS5 NOT is binary. "AND NOT" and "OR NOT" both fail
+                # to parse, and the latter has no positive left operand.
+                if normalized_parts[-1] == "AND":
+                    normalized_parts.pop()
+                if not normalized_parts or normalized_parts[-1] in {"(", "OR", "NOT"}:
+                    return '""'
+                normalized_parts.append("NOT")
+                part = part[1:]
 
             column_match = SQLITE_FTS_COLUMN_TOKEN_RE.fullmatch(part)
+            scope = ""
             if column_match:
-                column, value = column_match.groups()
+                column, part = column_match.groups()
                 if column_aliases:
-                    column = column_aliases.get(column.lower())
-                    if not column:
-                        normalized_parts.append(
-                            value
-                            if value.startswith('"') and value.endswith('"')
-                            else FTSQueryTranslator._quote_sqlite_fts_token(value)
-                        )
-                        last_allows_not = True
-                        has_operand = True
-                        continue
-                normalized_parts.append(
-                    f'{column}:{value}'
-                    if value.startswith('"') and value.endswith('"')
-                    else f'{column}:{FTSQueryTranslator._quote_sqlite_fts_token(value)}'
-                )
-                last_allows_not = True
-                has_operand = True
-                continue
-
-            normalized_parts.append(FTSQueryTranslator._quote_sqlite_fts_token(part))
-            last_allows_not = True
-            has_operand = True
-
-        return ' '.join(normalized_parts)
+                    column = column_aliases.get(column.lower(), "")
+                if column:
+                    scope = f"{column}:"
+            if not (part.startswith('"') and part.removesuffix("*").endswith('"')):
+                part = FTSQueryTranslator._quote_sqlite_fts_token(part)
+            normalized_parts.append(scope + part)
+        return " ".join(normalized_parts)
 
     @staticmethod
     def normalize_query(
@@ -368,24 +373,13 @@ class FTSQueryTranslator:
         if not query:
             return ''
 
-        # Try to detect query format
-        is_postgres = any(op in query for op in ['&', '|', '<->', ':*', '!'])
-        is_sqlite = any(op in query for op in ['NEAR', 'OR']) or query.startswith('-')
-
-        if backend == 'postgresql':
-            if is_sqlite and not is_postgres:
-                return FTSQueryTranslator.sqlite_to_postgres(query)
-            elif not is_postgres:
-                # Assume simple word query, convert to PostgreSQL
-                words = query.split()
-                return ' & '.join(words)
-            return query
-
-        elif backend == 'sqlite':
-            if is_postgres and not is_sqlite:
-                query = FTSQueryTranslator.postgres_to_sqlite(query)
+        is_postgres = _has_tsquery_syntax(query)
+        if backend == "postgresql":
+            return query if is_postgres else FTSQueryTranslator.sqlite_to_postgres(query)
+        if backend == "sqlite":
+            if is_postgres:
+                return FTSQueryTranslator.postgres_to_sqlite(query)
             return FTSQueryTranslator._normalize_sqlite_query(query, sqlite_column_aliases)
-
         return query
 
     @staticmethod
@@ -579,17 +573,27 @@ def postgres_note_search_tsquery(term: str) -> str:
 
 # FTS syntax a search box passes through: upper-case boolean and proximity
 # operators, -word, column:word, word*, parentheses and the tsquery operators.
-_SEARCH_OPERATOR_RE = re.compile(r"[*()^&|]|<->|(?:^|\s)-\S|\b[A-Za-z_]\w*:\S|\b(?:AND|OR|NOT|NEAR)\b")
+_SEARCH_OPERATOR_RE = re.compile(r"[*()^&|]|\s\+(?=\s)|<->|<\d+>|(?:^|\s)!(?=[\w(])|(?:^|\s)-\S|\b[A-Za-z_]\w*:\S|\b(?:AND|OR|NOT|NEAR)\b")
 
 
 def uses_search_operators(term: str) -> bool:
     """Whether search box text uses FTS operators rather than plain words.
 
     Prose punctuation (``it's``, ``c++``, ``hello!``, ``re: budget``) and quotes
-    are plain text, which follows ``note_search_phrases``. ``!`` alone is not an
-    operator here, although tsquery reads it as NOT: people type it in prose.
+    are plain text, which follows ``note_search_phrases``. Only a leading
+    exclamation mark on a term or group indicates a tsquery complement.
     """
     return _SEARCH_OPERATOR_RE.search(str(term or "")) is not None
+
+
+def sqlite_match_expression(term: str) -> str:
+    """Translate tsquery for callers that already accept native FTS5 and handle its literal fallback."""
+    query = FTSQueryTranslator._sanitize_query(term)
+    if _has_tsquery_syntax(query):
+        return FTSQueryTranslator.postgres_to_sqlite(query)
+    if any(part.startswith("-") and len(part) > 1 for part in _tokenize_sqlite_fts_query(query)[1:]):
+        return FTSQueryTranslator._normalize_sqlite_query(query)
+    return query
 
 
 def sqlite_fts_rejected(query: str, error: Exception) -> bool:

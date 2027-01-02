@@ -25,6 +25,14 @@ When a role has a positive `max_jobs_per_day`, manual imports and syncs share th
 
 Checkpoint writes preserve webhook state and the active job reservation. Subscription renewals preserve the cursor. Omitting a field keeps its current value, while an explicit null clears a nullable field.
 
+### Google Drive watch renewal
+
+The worker keeps the current notification channel active while registering a replacement. It validates the new channel and expiry, then saves the replacement and the pending stop together before asking Drive to stop the previous channel. If registration fails, the current channel remains usable until its own expiry.
+
+Only the saved channel routes notifications. The callback still checks the channel token and deduplicates delivery receipts. The connector scheduler requests an incremental sync after the switch to cover notifications that arrived during renewal. It also retries unfinished stops without creating another replacement. A stop that reports the channel already absent counts as successful.
+
+Keep the connector scheduler and worker running for automatic recovery. If the worker exits between remote registration and saving the replacement, the unrecorded channel may remain at Drive until it expires. Its notifications cannot select the source.
+
 ## Resuming a Quick Ingest collection
 
 The WebUI keeps its plan key with the draft and uses a stable source key for each queue row. The authenticated account owns the plan. A fresh draft may import the same URL into a separate collection.
@@ -39,6 +47,25 @@ The WebUI keeps its plan key with the draft and uses a stable source key for eac
 If the setup response is lost, repeat the `PUT` with the same keys. A completed source returns its saved Media ID. An accepted job returns its existing job ID. Replaying setup preserves edited metadata and source order. After a dispatch with an uncertain outcome, read the source receipt before taking further action. A Jobs admission rejection with HTTP 429 and the code `plan_jobs_quota_rejected` changes the source to `fallback_ready`. Only then can the client use the planned `add` fallback. A native file rejected during upload validation has a failed receipt. The user can correct it and request a new attempt on the same source. A confirmed analysis-quota refusal before processing also leaves that source eligible for an explicit retry.
 
 When a web crawl ends in failure before saving any article, the planned web endpoint returns the crawler’s HTTP error and records a failed source receipt. If the crawler confirms cancellation before the Media save begins, the receipt records the source as cancelled. Both outcomes allow an explicit retry in the same collection and source row. When policy refuses an article summary before storage, the planned web endpoint returns the original HTTP 400. The source receipt retains up to 1,000 characters of the refusal detail. Reading that receipt does not request another summary. After a disconnect during a save, read the receipt. A source that still shows processing has an unconfirmed outcome, and the server blocks another write for that attempt.
+
+## OneDrive browse pagination
+
+Call `GET /api/v1/connectors/providers/onedrive/sources/browse` with
+`account_id` and optionally `parent_remote_id`. Pass the returned
+`next_cursor` unchanged as `cursor` for the same account and folder.
+The signed position expires after 15 minutes. Treat it as private.
+It remains valid through an access-token refresh.
+
+Restart from the first page after HTTP 400 (`Invalid OneDrive cursor`).
+This includes old raw URLs, an expired position, a changed account or
+folder, and positions issued before a connector secret rotation. Pagination
+requires the same `CONNECTOR_ONEDRIVE_CLIENT_SECRET` on all workers. An
+unavailable signing configuration returns HTTP 503 when a cursor is needed.
+
+Background sync keeps the source's existing Graph delta checkpoint. It
+does not use browse cursors. Both paths check the HTTPS Graph origin and
+resource before following a continuation and do not follow redirects.
+An invalid link in a browse response produces HTTP 502.
 
 ## Endpoints
 
@@ -97,7 +124,8 @@ When conversion fails or returns no saved item, the job records a failure. A tem
 - Env flags:
   - `MEDIA_INGEST_JOBS_WORKER_ENABLED`: `true|false` (default follows the `media` route policy; set `false` to disable the in-process worker)
   - `MEDIA_INGEST_JOBS_QUEUE`: queue name (default `default`)
-  - `JOBS_DB_URL` or `JOBS_DB_PATH`: Jobs backend (Postgres DSN or SQLite path)
+  - Set the same Jobs configuration on the API and worker. A PostgreSQL DSN in `JOBS_DB_URL` takes precedence over `JOBS_DB_PATH`.
+  - For SQLite, use `JOBS_DB_PATH` to select the file (default `Databases/jobs.db` under the project root). The filename in a SQLite URL is ignored. The shared API dependency warns on an unsupported URL scheme and falls back to the configured SQLite path or default.
 
 ## Staging
 

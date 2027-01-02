@@ -21,7 +21,9 @@ Config (LlamaCppConfig/LlamafileConfig)
 - port_autoselect: bool (default True)
   - If the requested port is busy, probe a small range for a free port.
 - port_probe_max: int (default 10)
-  - Number of ports to probe beyond the starting port.
+  - Number of ports to probe beyond the starting port. Probes stop at 65535.
+  - If no candidate is free, the legacy handlers return the requested port. The managed runner reports an unavailable port.
+  - Managed profiles with explicit ports reserve the same address whether IPv6 brackets are present or absent. A wildcard conflicts with every address on that port. Disabled and automatic profiles do not reserve a fixed port.
 - allowed_paths: list[Path] (optional)
   - Additional base directories permitted for file flags (grammar_file, lora, caches, logs, etc.).
 

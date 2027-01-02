@@ -14,7 +14,8 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 
 from .modules import *
 
-# Compatibility wrapper: expose retrieve_message_details and role mapping
+# Compatibility wrapper: expose retrieve_message_details, post_character_completion, and role mapping
+from .modules.character_chat import post_character_completion as post_character_completion
 from .modules.character_chat import retrieve_message_details as _retrieve_msg_basic
 from .modules.character_utils import map_sender_to_role as map_sender_to_role
 
@@ -92,6 +93,7 @@ from .modules.character_chat import (
     update_conversation_metadata,
     delete_conversation_by_id,
     search_conversations_by_title_query,
+    post_character_completion,
     post_message_to_conversation,
     retrieve_message_details,
     retrieve_conversation_messages_for_ui,
@@ -174,6 +176,7 @@ MODULE_STRUCTURE = {
             "update_conversation_metadata",
             "delete_conversation_by_id",
             "search_conversations_by_title_query",
+            "post_character_completion",
             "post_message_to_conversation",
             "retrieve_message_details",
             "retrieve_conversation_messages_for_ui",
@@ -252,6 +255,7 @@ __all__ = [
     'update_conversation_metadata',
     'delete_conversation_by_id',
     'search_conversations_by_title_query',
+    'post_character_completion',
     'post_message_to_conversation',
     'retrieve_message_details',
     'retrieve_conversation_messages_for_ui',

@@ -16,6 +16,8 @@ from tldw_Server_API.app.core.DB_Management.Connectors_DB import (
     ensure_connectors_tables,
     execute_binding_upsert,
     fetch_owner_source_health,
+    insert_owned_source,
+    update_owned_tokens,
 )
 from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
@@ -785,34 +787,10 @@ async def update_account_tokens(db, user_id: int, account_id: int, new_tokens: d
     refresh_token_store = None if env else refresh_token_value
     scopes_store = new_tokens.get("scope") or None
 
-    if is_pg:
-        # Ensure ownership
-        r = await db.fetchrow("SELECT id FROM external_accounts WHERE id = $1 AND user_id = $2", account_id, user_id)
-        if not r:
-            return False
-        await db.execute(
-            """
-            UPDATE external_accounts
-            SET access_token = $1,
-                refresh_token = COALESCE($2, refresh_token),
-                updated_at = CURRENT_TIMESTAMP,
-                scopes = COALESCE($3, scopes),
-                provider_metadata = COALESCE($4, provider_metadata)
-            WHERE id = $5
-            """,
-            access_token_store, refresh_token_store, scopes_store, provider_metadata_value, account_id,
-        )
-        return True
-    # SQLite path
-    cur = await db.execute("SELECT id FROM external_accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
-    if not await cur.fetchone():
-        return False
-    await db.execute(
-        "UPDATE external_accounts SET access_token = ?, refresh_token = COALESCE(?, refresh_token), scopes = COALESCE(?, scopes), provider_metadata = COALESCE(?, provider_metadata), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        (access_token_store, refresh_token_store, scopes_store, provider_metadata_value, account_id),
+    return await update_owned_tokens(
+        db, is_postgres=is_pg, account_id=account_id, user_id=user_id,
+        values=(access_token_store, refresh_token_store, scopes_store, provider_metadata_value),
     )
-    await getattr(db, "commit", lambda: None)()
-    return True
 
 
 async def get_source_by_id(db, user_id: int, source_id: int) -> dict[str, Any] | None:
@@ -883,6 +861,63 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
     if not is_pg:
         await db.commit()
     return _normalize_sync_state_row(row) or {}
+
+
+async def save_drive_watch(
+    db: Any,
+    *,
+    source_id: int,
+    job_id: str,
+    expected: str,
+    channel_id: str | None,
+    expires_at: str | datetime | None,
+    metadata: dict[str, Any],
+) -> None:
+    """Publish a complete channel registration only while the job owns its source."""
+    from tldw_Server_API.app.core.DB_Management.Connectors_DB import publish_drive_watch
+
+    expiry = _naive_utc_timestamp(expires_at)
+    if not channel_id or expiry is None:
+        raise ValueError("Incomplete Drive watch")
+    postgres = _is_postgres_connection(db)
+    if not await publish_drive_watch(
+        db,
+        is_postgres=postgres,
+        source_id=source_id,
+        job_id=job_id,
+        expected=expected,
+        channel_id=channel_id,
+        expires_at=expiry if postgres else expires_at,
+        metadata=json.dumps(metadata),
+    ):
+        raise SourceSyncReservationLost()
+
+
+async def acknowledge_drive_watch_sync(
+    db: Any,
+    *,
+    source_id: int,
+    job_id: str,
+    previous: dict[str, Any] | None,
+) -> None:
+    """Consume the one catch-up requested for notifications overlapping a Drive handoff."""
+    row = previous or {}
+    metadata = dict(row.get("webhook_metadata") or {})
+    if not metadata.pop("_drive_sync_pending", False):
+        return
+    channel_id = row.get("webhook_subscription_id")
+    expires_at = row.get("webhook_expires_at")
+    if not channel_id or expires_at is None:
+        return
+    await save_drive_watch(
+        db,
+        source_id=source_id,
+        job_id=job_id,
+        expected=channel_id,
+        channel_id=channel_id,
+        expires_at=expires_at,
+        metadata=metadata,
+    )
 
 
 async def get_source_by_webhook_subscription(
@@ -2017,6 +2052,7 @@ async def create_source(
     db,
     *,
     account_id: int,
+    user_id: int | None = None,
     provider: str,
     remote_id: str,
     type_: str,
@@ -2036,6 +2072,13 @@ async def create_source(
     elif normalized_type == "collection":
         raise ValueError("Source type 'collection' is only supported for reference-manager providers.")
     encoded_options = _json_parameter(normalized_options)
+    if user_id is not None:
+        row = await insert_owned_source(
+            db, is_postgres=is_pg, user_id=user_id, account_id=account_id, provider=provider,
+            remote_id=remote_id, type_=type_, path=path, options=encoded_options, enabled=enabled,
+        )
+        return _source_row(row)
+    # Legacy account-only imports have no request principal. HTTP callers always supply one.
     if is_pg:
         row = await db.fetchrow(
             """
@@ -2294,17 +2337,26 @@ async def update_source(db, user_id: int, source_id: int, *, enabled: bool | Non
     return _source_row(r2)
 
 
+class SourceJobPolicyConflict(TransactionPassthroughError):
+    """An active source job cannot serve a different organization."""
+
+
 async def create_import_job(
     user_id: int,
     source_id: int,
     *,
     request_id: str | None = None,
     job_type: str = "import",
+    policy_org_id: int | None = None,
     max_jobs_per_day: int = 0,
 ) -> dict[str, Any]:
-    """Reuse owned source work or atomically admit a new connector job under the daily limit."""
+    """Reuse owned source work for the same policy scope or atomically admit a new connector job."""
     from tldw_Server_API.app.core.exceptions import DailyJobQuotaCheckError, DailyJobQuotaExceeded
 
+    def existing_job(active: dict[str, Any]) -> dict[str, Any]:
+        if policy_org_id is not None and (active.get("payload") or {}).get("policy_org_id") != policy_org_id:
+            raise SourceJobPolicyConflict()
+        return _format_connectors_job(active, source_id=source_id, default_type=job_type)
     try:
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
         from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -2320,7 +2372,7 @@ async def create_import_job(
             if active_job_id:
                 active_job = await _active_source_job(jm, active_job_id, user_id, source_id)
                 if active_job:
-                    return _format_connectors_job(active_job, source_id=source_id, default_type=job_type)
+                    return existing_job(active_job)
                 await finish_source_sync_job(
                     db,
                     source_id=source_id,
@@ -2328,14 +2380,15 @@ async def create_import_job(
                     outcome="cleared",
                 )
 
-        payload: dict[str, int | str] = {
-            "source_id": source_id,
-            "user_id": user_id,
-        }
+        payload: dict[str, Any] = {"source_id": source_id, "user_id": user_id}
+        scope = ""
+        if policy_org_id is not None:
+            payload["policy_org_id"] = policy_org_id
+            scope = f":org:{policy_org_id}"
         if request_id:
             payload["request_id"] = request_id
         idempotency_key = (
-            f"connectors-source:{source_id}:job:{job_type}:request:{request_id}"
+            f"connectors-source:{source_id}{scope}:job:{job_type}:request:{request_id}"
             if request_id
             else None
         )
@@ -2367,7 +2420,7 @@ async def create_import_job(
                     await asyncio.to_thread(jm.cancel_job, int(job_id), reason="superseded_by_active_source_job")
                 active_job = await _active_source_job(jm, reserved_job_id, user_id, source_id)
                 if active_job:
-                    return _format_connectors_job(active_job, source_id=source_id, default_type=job_type)
+                    return existing_job(active_job)
         return _format_connectors_job(job, source_id=source_id, default_type=job_type)
     except (DailyJobQuotaCheckError, DailyJobQuotaExceeded):
         raise

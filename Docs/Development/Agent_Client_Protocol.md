@@ -232,6 +232,19 @@ for support-safe sharing. The current release posture is:
   `acp_sessions.db`; prompt and assistant raw payloads are also retained so
   session detail, event replay, artifacts, diagnostics, forking, and run-history
   inspection can reconstruct what happened.
+- Each worker probes registered agents every 60 seconds by default. Probes run
+  before the shared SQLite write transaction. A probe exception counts as one
+  failed reading and the pass continues with the remaining agents.
+- Workers sharing `acp_sessions.db` record one periodic reading per agent per
+  configured interval, measured from the last sample. A failure or recovery
+  that changes availability is recorded immediately and starts a new interval.
+  Consecutive failure counts follow the shared readings. Explicit checks still
+  record every observation.
+- Startup and five-minute maintenance keep the newest 1,440 health samples per
+  agent for at most seven days. At the default cadence this covers about one
+  day of steady availability. Transitions and explicit checks also count toward
+  the limit. Cleanup includes retired agents and leaves live monitor state
+  unchanged.
 - `ACP_SESSION_TTL_SECONDS` and `ACP_MAX_SESSION_DURATION_SECONDS` close active
   sessions through the ACP session cleanup task. `ACP_SESSION_RETENTION_DAYS`
   then hard-deletes closed/error sessions older than the retention window, with
@@ -543,6 +556,25 @@ Tools are classified into permission tiers based on their risk level:
 | `auto` | Auto-approved (read-only) | `fs.read`, `git.status`, `search.grep` |
 | `batch` | Approve multiple at once | `fs.write`, `git.commit`, `git.add` |
 | `individual` | Review each one | `fs.delete`, `exec.run`, `git.push` |
+
+### Stored decisions and policy refresh
+
+Both native and sandbox ACP runners check the current owner's remembered
+decisions for each permission request. Global decisions take precedence over
+session decisions. Newer matches win within each scope. Expired and revoked
+entries no longer apply. A remembered denial blocks the request. A remembered
+approval can replace ordinary heuristic review only when the tool is allowed
+and no explicit approval policy requires review.
+
+Low-risk calls reuse a resolved policy for at most five seconds per worker,
+measured from the start of resolution. A changed or missing session fingerprint,
+a refresh error, or a higher-risk call triggers revalidation. If resolution
+fails the request is refused. No restart is needed after editing a policy.
+
+Scopes use inclusive UTC dates, session labels (including agent type and workspace),
+the prompt connection's server-resolved IP address, and typed delegation ancestry.
+Network restrictions are evaluated per prompt, even when policy content is cached.
+If a grant's context is missing or malformed, the grant cannot authorize a call.
 
 ### Tier Determination Heuristics
 

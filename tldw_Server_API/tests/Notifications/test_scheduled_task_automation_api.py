@@ -1597,7 +1597,7 @@ def test_storage_schema_per_database(scheduled_tasks_client, auth_headers, tmp_p
     service._repo(880)
     with repo._connect() as conn:
         conn.execute("DROP INDEX idx_scheduled_task_idempotency_expiry")
-    assert service._repo(880).schema_present()  # nosec B101
+    assert service._repo(880)._schema_current()  # nosec B101
     replacement = tmp_path / "replacement.db"
     replacement.touch()
     replacement.replace(repo.db_path)

@@ -15,6 +15,7 @@ from .sync_adapter import FileSyncChange, FileSyncWebhookSubscription
 
 class GoogleDriveConnector(BaseConnector):
     name = "drive"
+    _OAUTH_URL = "https://oauth2.googleapis.com/token"
     _DRIVE_FILE_LINK_RE = re.compile(r"/file/d/([^/]+)")
 
     def __init__(self, client_id: str | None = None, client_secret: str | None = None, redirect_base: str | None = None):
@@ -49,7 +50,6 @@ class GoogleDriveConnector(BaseConnector):
         return f"https://accounts.google.com/o/oauth2/v2/auth?{urlencode(params)}"
 
     async def exchange_code(self, code: str, redirect_uri: str) -> dict[str, Any]:
-        token_url = "https://oauth2.googleapis.com/token"
         data = {
             "code": code,
             "client_id": self.client_id,
@@ -57,7 +57,7 @@ class GoogleDriveConnector(BaseConnector):
             "redirect_uri": redirect_uri,
             "grant_type": "authorization_code",
         }
-        resp = await afetch(method="POST", url=token_url, data=data, timeout=30)
+        resp = await afetch(method="POST", url=self._OAUTH_URL, data=data, timeout=30)
         try:
             resp.raise_for_status()
             tok = resp.json()
@@ -81,14 +81,13 @@ class GoogleDriveConnector(BaseConnector):
         """Exchange a refresh_token for a new access_token."""
         if not (self.client_id and self.client_secret and refresh_token):
             return None
-        token_url = "https://oauth2.googleapis.com/token"
         data = {
             "client_id": self.client_id,
             "client_secret": self.client_secret,
             "refresh_token": refresh_token,
             "grant_type": "refresh_token",
         }
-        resp = await afetch(method="POST", url=token_url, data=data, timeout=30)
+        resp = await afetch(method="POST", url=self._OAUTH_URL, data=data, timeout=30)
         try:
             resp.raise_for_status()
             tok = resp.json()
@@ -319,7 +318,7 @@ class GoogleDriveConnector(BaseConnector):
             metadata["clientState"] = client_state
         return FileSyncWebhookSubscription(
             subscription_id=str(data.get("id") or channel_id),
-            expires_at=self._expiration_millis_to_iso(data.get("expiration") or expiration_millis),
+            expires_at=self._expiration_millis_to_iso(data.get("expiration")),
             metadata=metadata,
         )
 
@@ -333,11 +332,11 @@ class GoogleDriveConnector(BaseConnector):
         callback_url = str(metadata.get("callback_url") or "").strip()
         if not callback_url:
             return None
-        with_client_state = str(metadata.get("clientState") or "").strip() or None
+        with_client_state = str(metadata.get("clientState") or metadata.get("token") or "").strip() or None
         page_token = str(metadata.get("pageToken") or "").strip() or await self.get_start_page_token(account)
         if not page_token:
             return None
-        await self.revoke_webhook(account, subscription=subscription)
+        # The worker retires the predecessor only after the new route commits.
         resource = {"pageToken": page_token}
         if with_client_state:
             resource["clientState"] = with_client_state
@@ -366,6 +365,9 @@ class GoogleDriveConnector(BaseConnector):
             timeout=30,
         )
         try:
+            # A retry can follow a successful stop whose acknowledgement was lost.
+            if getattr(resp, "status_code", None) in {404, 410}:
+                return True
             resp.raise_for_status()
             return True
         finally:

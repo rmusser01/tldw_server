@@ -10,7 +10,6 @@ from pydantic import BaseModel, Field
 
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
-from tldw_Server_API.app.services.mcp_hub_policy_resolver import McpHubPolicyResolver
 
 
 def _utcnow_iso() -> str:
@@ -79,6 +78,9 @@ class ACPRuntimePolicyService:
 
     async def _get_policy_resolver(self) -> Any:
         if self.policy_resolver is None:
+            # The resolver imports ACP utilities during its own initialization.
+            from tldw_Server_API.app.services.mcp_hub_policy_resolver import McpHubPolicyResolver
+
             repo = McpHubRepo(await get_db_pool())
             self.policy_resolver = McpHubPolicyResolver(repo)
         return self.policy_resolver
@@ -285,6 +287,15 @@ class ACPRuntimePolicyService:
             "source_kinds": source_kinds,
         }
         context_summary = dict(metadata)
+        # Only the server's session record can supply labels and delegation.
+        record_labels = getattr(session_record, "labels", None)
+        labels = dict(record_labels) if isinstance(record_labels, dict) else {}
+        for key in ("agent_type", "workspace_id", "workspace_group_id", "persona_id", "scope_snapshot_id"):
+            value = getattr(session_record, key, None)
+            if isinstance(value, str) and value:
+                labels[key] = value
+        context_summary["labels"] = labels
+        context_summary["ancestry_chain"] = getattr(session_record, "ancestry_chain", None) or []
         fingerprint_payload = {
             "context_summary": context_summary,
             "resolved_policy_document": resolved_policy_document,
@@ -294,7 +305,7 @@ class ACPRuntimePolicyService:
         fingerprint = hashlib.sha256(_canonical_json(fingerprint_payload).encode("utf-8")).hexdigest()
 
         return ACPRuntimePolicySnapshot(
-            session_id=str(getattr(session_record, "session_id")),
+            session_id=str(session_record.session_id),
             user_id=int(user_id),
             policy_snapshot_version=str(effective_policy.get("policy_version") or "resolved-v1"),
             policy_snapshot_fingerprint=fingerprint,
