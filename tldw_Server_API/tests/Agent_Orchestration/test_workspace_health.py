@@ -229,3 +229,30 @@ async def test_discovery_and_refresh_share_child_budget(svc, tmp_path, monkeypat
     assert [item.root_path for item in discovered] == [str(root.resolve()) for root in roots]
     assert [result.workspace_id for result in refreshed] == list(range(100))
     assert db.update_workspace_health.call_count == 100
+
+
+@pytest.mark.parametrize("refresh_all", [False, True])
+async def test_health_metadata_is_safe_before_persistence(svc, tmp_path, monkeypatch, refresh_all):
+    """Single and batch health checks must both return a public repository identity."""
+    from tldw_Server_API.app.services import workspace_discovery_service
+
+    async def run_git(cwd, *args):
+        if args == ("remote", "get-url", "origin"):
+            return "https://reader:fixture-only@host.test/org/repo.git"
+        return None
+
+    monkeypatch.setattr(workspace_discovery_service, "_run_git_command", run_git)
+    (tmp_path / ".git").mkdir()
+    db = OrchestrationDB(user_id=1, db_dir=tmp_path)
+    try:
+        workspace = db.create_workspace(name="Fixture", root_path=str(tmp_path))
+        if refresh_all:
+            [result] = await svc.refresh_all(db)
+            row = db._get_conn().execute("SELECT git_remote_url FROM acp_workspaces").fetchone()
+            assert row[0] == "https://host.test/org/repo.git"
+        else:
+            result = await svc.check_health(workspace)
+        assert result.git_remote_url == "https://host.test/org/repo.git"
+        assert "fixture-only" not in str(result.to_dict())
+    finally:
+        db.close()
