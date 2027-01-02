@@ -2742,6 +2742,82 @@ def _migrate_from_v103_to_v104_sqlite(ctx, conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE db_schema_version SET version=104 WHERE schema_name=? AND version=103", (ctx.schema_name,))
 
 
+def _migrate_from_v104_to_v105_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Scope conversation_clusters by client_id with composite primary key (client_id, cluster_id)."""
+    table_exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_clusters'"
+    ).fetchone()
+    if not table_exists:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS conversation_clusters(
+              client_id TEXT NOT NULL,
+              cluster_id TEXT NOT NULL,
+              title TEXT,
+              centroid TEXT,
+              size INTEGER NOT NULL DEFAULT 0,
+              created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY (client_id, cluster_id)
+            )
+            """
+        )
+    else:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(conversation_clusters)").fetchall()}
+        if "client_id" not in cols:
+            conn.execute("DROP TABLE IF EXISTS conversation_clusters_legacy_v104")
+            conn.execute("ALTER TABLE conversation_clusters RENAME TO conversation_clusters_legacy_v104")
+            conn.execute(
+                """
+                CREATE TABLE conversation_clusters(
+                  client_id TEXT NOT NULL,
+                  cluster_id TEXT NOT NULL,
+                  title TEXT,
+                  centroid TEXT,
+                  size INTEGER NOT NULL DEFAULT 0,
+                  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  PRIMARY KEY (client_id, cluster_id)
+                )
+                """
+            )
+            # Backfill per client_id that has conversations referencing the cluster.
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO conversation_clusters
+                  (client_id, cluster_id, title, centroid, size, created_at, updated_at)
+                SELECT
+                  c.client_id,
+                  cc.cluster_id,
+                  cc.title,
+                  cc.centroid,
+                  SUM(CASE WHEN c.deleted = 0 AND c.scope_type = 'global' THEN 1 ELSE 0 END),
+                  cc.created_at,
+                  cc.updated_at
+                FROM conversation_clusters_legacy_v104 cc
+                JOIN conversations c ON c.cluster_id = cc.cluster_id
+                WHERE c.client_id IS NOT NULL AND c.client_id != ''
+                GROUP BY c.client_id, cc.cluster_id, cc.title, cc.centroid, cc.created_at, cc.updated_at
+                """
+            )
+            # Preserve unreferenced legacy rows on per-user SQLite with size=0.
+            fallback_owner = str(ctx.client_id or "default")
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO conversation_clusters
+                  (client_id, cluster_id, title, centroid, size, created_at, updated_at)
+                SELECT ?, cc.cluster_id, cc.title, cc.centroid, 0, cc.created_at, cc.updated_at
+                FROM conversation_clusters_legacy_v104 cc
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM conversation_clusters m WHERE m.cluster_id = cc.cluster_id
+                )
+                """,
+                (fallback_owner,),
+            )
+            conn.execute("DROP TABLE conversation_clusters_legacy_v104")
+    conn.execute("UPDATE db_schema_version SET version=105 WHERE schema_name=? AND version=104", (ctx.schema_name,))
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2847,4 +2923,5 @@ SQLITE_STEPS: dict[int, str] = {
     101: "_migrate_from_v101_to_v102_sqlite",
     102: "_migrate_from_v102_to_v103_sqlite",
     103: "_migrate_from_v103_to_v104_sqlite",
+    104: "_migrate_from_v104_to_v105_sqlite",
 }
