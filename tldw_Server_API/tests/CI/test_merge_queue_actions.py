@@ -1485,8 +1485,16 @@ def test_rebase_approves_only_after_the_new_head_appears():
 class RebaseConflictGh(FakeGh):
     """GitHub rejects replaying the commits but may accept merging dev into the PR."""
 
-    def __init__(self, nodes, *, merge_error=None, **kwargs):
+    def __init__(
+        self,
+        nodes,
+        *,
+        rebase_error="gh api graphql -f failed: gh: PullRequest::RebaseConflictError",
+        merge_error=None,
+        **kwargs,
+    ):
         super().__init__(nodes, **kwargs)
+        self.rebase_error = rebase_error
         self.merge_error = merge_error
         self.merge_query = ""
 
@@ -1495,7 +1503,7 @@ class RebaseConflictGh(FakeGh):
             return super().graphql(query, **v)
         if "updateMethod: REBASE" in query:
             self._record(("rebase", v["id"], v["oid"]))
-            raise mq.GhError("gh api graphql -f failed: gh: PullRequest::RebaseConflictError")
+            raise mq.GhError(self.rebase_error)
         self.merge_query = query
         self._record(("merge-update", v["id"], v["oid"]))
         if self.merge_error:
@@ -1516,6 +1524,60 @@ def test_rebase_conflict_merges_dev_and_starts_gates_on_the_new_head():
     assert [c[1] for c in gh.calls if c[0] == "approve"] == [str(run["id"]) for run in held]
     assert ("disarm", "PR_1") not in gh.calls
     assert "Merged `dev` into this branch" in gh.calls[-1][2]
+
+
+def test_rebase_base_changed_merges_dev_and_starts_gates_on_the_new_head():
+    held = _held_gates()
+    gh = RebaseConflictGh(
+        [_node(1)],
+        rebase_error="gh api graphql -f failed: gh: base changed",
+        runs={NEW: held},
+    )
+    _run(gh)
+
+    assert gh.calls[:2] == [("rebase", "PR_1", OLD), ("merge-update", "PR_1", OLD)]
+    assert "updateMethod: MERGE" in gh.merge_query
+    assert "expectedHeadOid: $oid" in gh.merge_query
+    assert gh.dispatched() == [("dispatch", LICENSE_GATE, {"ref": "dev", "inputs[pr]": "1", "inputs[head]": NEW})]
+    assert [c[1] for c in gh.calls if c[0] == "approve"] == [str(run["id"]) for run in held]
+    assert ("disarm", "PR_1") not in gh.calls
+    assert "Merged `dev` into this branch" in gh.calls[-1][2]
+
+
+def test_rebase_base_changed_on_dirty_pr_evicts_as_conflict():
+    gh = RebaseConflictGh(
+        [_node(1)],
+        rebase_error="gh api graphql -f failed: gh: base changed",
+        reread={1: _node(1, state="DIRTY")},
+    )
+    _run(gh)
+
+    assert [c[0] for c in gh.calls] == ["rebase", "comment", "disarm"]
+    assert f"merge-queue:evict-conflict:{OLD}" in gh.calls[1][2]
+
+
+def test_rebase_base_changed_when_merge_update_also_fails_warns_instead_of_looping():
+    gh = RebaseConflictGh(
+        [_node(1)],
+        rebase_error="gh api graphql -f failed: gh: base changed",
+        merge_error="gh api graphql -f failed: gh: base changed",
+    )
+    _run(gh)
+
+    assert gh.calls[:2] == [("rebase", "PR_1", OLD), ("merge-update", "PR_1", OLD)]
+    assert [c[0] for c in gh.calls] == ["rebase", "merge-update", "comment"]
+    assert f"merge-queue:merge-update-failed:{OLD}" in gh.calls[2][2]
+
+
+def test_rebase_base_changed_with_moved_head_stands_down():
+    gh = RebaseConflictGh(
+        [_node(1)],
+        rebase_error="gh api graphql -f failed: gh: base changed",
+        reread={1: _node(1, head=NEW)},
+    )
+    _run(gh)
+
+    assert gh.calls == [("rebase", "PR_1", OLD)]
 
 
 @pytest.mark.parametrize("fresh", [
