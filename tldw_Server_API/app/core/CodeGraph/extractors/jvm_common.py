@@ -11,8 +11,8 @@ from tldw_Server_API.app.core.CodeGraph.models import (
     CodeGraphEdge,
     CodeGraphNode,
     CodeGraphUnresolvedRef,
+    allocate_node_identity,
     make_edge_id,
-    make_node_id,
 )
 
 
@@ -96,25 +96,20 @@ def make_jvm_node(
     """Create a stable CodeGraph node for a JVM Tree-sitter node."""
     resolved_start = start_line or line(node)
     start_column = column(node)
-    identity_key = f"{workspace_key}:{language_id}:{file_path}:{kind}:{qualified_name_value}:{resolved_start}"
     # Builders visit declarations in source order. Disambiguate before callers
     # record this ID on edges or deferred references, keeping the first ID intact.
-    collision_column = None
-    if identity_key in seen_identities:
-        collision_column = start_column
-        identity_key = f"{identity_key}:{start_column}"
-    else:
-        seen_identities.add(identity_key)
+    node_id, identity_key = allocate_node_identity(
+        seen_identities,
+        workspace_key,
+        language_id,
+        file_path,
+        kind,
+        qualified_name_value,
+        resolved_start,
+        start_column,
+    )
     return CodeGraphNode(
-        id=make_node_id(
-            workspace_key,
-            language_id,
-            file_path,
-            kind,
-            qualified_name_value,
-            resolved_start,
-            collision_column=collision_column,
-        ),
+        id=node_id,
         identity_key=identity_key,
         kind=kind,
         name=name,

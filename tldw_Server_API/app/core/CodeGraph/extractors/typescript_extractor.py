@@ -19,7 +19,7 @@ class TypeScriptTreeSitterExtractor:
     """Extract conservative TypeScript and TSX symbols with Tree-sitter."""
 
     language_id = "typescript"
-    extraction_version = 3  # Refresh import and export metadata in existing workspaces.
+    extraction_version = 4  # Refresh top-level default exports and same-line identities.
 
     def __init__(self, *, workspace_root: Path | None = None) -> None:
         self.workspace_root = workspace_root
@@ -33,7 +33,7 @@ class TypeScriptTreeSitterExtractor:
         workspace_root: Path | None = None,
     ) -> ExtractionResult:
         """Parse one TypeScript/TSX file and return symbols, calls, unresolved refs, and errors."""
-        parser_language = "tsx" if file_path.endswith(".tsx") else "typescript"
+        parser_language = "tsx" if file_path.lower().endswith(".tsx") else "typescript"
         parser_result = load_parser(parser_language)
         if parser_result.missing:
             return ExtractionResult(errors=(f"Missing Tree-sitter dependencies: {', '.join(parser_result.missing)}",))
@@ -69,12 +69,12 @@ class _TypeScriptGraphBuilder(JavaScriptGraphBuilder):
         "enum_declaration": "enum",
     }
 
-    def _visit(self, node: Any, *, exported: bool = False) -> None:
+    def _visit(self, node: Any, *, exported: bool = False, top_level: bool = False) -> None:
         kind = self._TYPE_DECLARATION_KINDS.get(node.type)
         if kind is not None:
             self._visit_type_declaration(node, kind=kind, exported=exported)
             return
-        super()._visit(node, exported=exported)
+        super()._visit(node, exported=exported, top_level=top_level)
 
     def _visit_type_declaration(self, node: Any, *, kind: str, exported: bool) -> None:
         name_node = (

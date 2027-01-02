@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -37,13 +38,21 @@ _LANGUAGE_MODULES: dict[str, tuple[str, str]] = {
 }
 
 
-_run_parsers: ContextVar[dict[tuple[str, str], ParserLoadResult] | None] = ContextVar("codegraph_parsers", default=None)
+@dataclass(frozen=True)
+class _ParserCache:
+    """Thread-bound parser cache for a single sequential index or sync run."""
+
+    thread_id: int
+    parsers: dict[tuple[str, str], ParserLoadResult]
+
+
+_run_parsers: ContextVar[_ParserCache | None] = ContextVar("codegraph_parsers", default=None)
 
 
 @contextmanager
 def cache_parsers() -> Iterator[None]:
-    """Share native parsers only within one sequential index or sync run."""
-    token = _run_parsers.set({})
+    """Share native parsers only within one sequential index or sync run on the creating thread."""
+    token = _run_parsers.set(_ParserCache(threading.get_ident(), {}))
     try:
         yield
     finally:
@@ -57,12 +66,17 @@ def load_parser(language_id: str) -> ParserLoadResult:
         return ParserLoadResult(error=f"Unsupported Tree-sitter language: {language_id}")
 
     cache = _run_parsers.get()
-    if cache is None:
+    if cache is None or cache.thread_id != threading.get_ident():
         return _build_parser(*parser_package)
     # TS and TSX share a package but have different grammar factories.
-    if parser_package not in cache:
-        cache[parser_package] = _build_parser(*parser_package)
-    return cache[parser_package]
+    if parser_package not in cache.parsers:
+        cache.parsers[parser_package] = _build_parser(*parser_package)
+        return cache.parsers[parser_package]
+    cached = cache.parsers[parser_package]
+    reset = getattr(cached.parser, "reset", None)
+    if callable(reset):
+        reset()
+    return cached
 
 
 def _build_parser(module_name: str, language_function: str) -> ParserLoadResult:
