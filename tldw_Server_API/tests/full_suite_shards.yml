@@ -242,6 +242,7 @@ shards:
       - tldw_Server_API/tests/Admin/test_postgresql_offline_recovery.py
       - tldw_Server_API/tests/Admin/test_postgresql_restore_interruption.py
       - tldw_Server_API/tests/Admin/test_backup_run_recovery.py
+      - tldw_Server_API/tests/Admin/test_backup_schedule_lifecycle.py
   admin-conflicts-data-admin:
     paths:
       - tldw_Server_API/tests/Admin/test_admin_c*.py
