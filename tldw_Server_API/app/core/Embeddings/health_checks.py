@@ -287,10 +287,16 @@ class HealthChecker:
         """Check cache system health"""
         try:
             policy = getattr(getattr(self, "config", None), "cache", None)
-            cache = get_multi_tier_cache(policy) if policy is not None else get_multi_tier_cache()
-            if cache is None:
+
+            def _read_cache_stats() -> dict[str, Any] | None:
+                cache = get_multi_tier_cache(policy) if policy is not None else get_multi_tier_cache()
+                if cache is None:
+                    return None
+                return cache.get_statistics()
+
+            stats = await asyncio.to_thread(_read_cache_stats)
+            if stats is None:
                 return ComponentHealth(name="cache", status=HealthStatus.HEALTHY, message="Cache disabled")
-            stats = cache.get_statistics()
 
             # Check L1 cache
             l1_stats = stats['l1']

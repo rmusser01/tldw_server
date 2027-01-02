@@ -188,3 +188,15 @@ async def test_service_per_text_batches_respect_bypass(storage, parallel):
         )
         assert actual == [[1.0], [2.0]]
     assert sorted(provider.requests) == ["a", "a", "bc", "bc"]
+
+
+def test_invalidation_removes_shared_disk_entry_on_reopen(storage) -> None:
+    """Invalidation must reach the shared index and keep unrelated entries."""
+    cache = caches.MultiTierCache()
+    assert cache.set("drop", [1.0])
+    assert cache.set("keep", [2.0])
+    cache.invalidate("drop")
+    reopened = caches.MultiTierCache()
+    assert reopened.l2.get("drop") is None
+    assert reopened.l2.get("keep") == [2.0]
+    assert cache.get("drop") is None
