@@ -19,6 +19,37 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 def store(request, tmp_path, monkeypatch):
     """Only the test backend owns records. PostgreSQL has no local mirror."""
     pg = request.param == "postgresql"
+    backend = request.getfixturevalue("pg_restricted_backend") if pg else None
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", request.param)
+    monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(content_backend, "get_content_backend", lambda config: backend)
+    monkeypatch.setattr(service.DatabasePaths, "get_media_db_path", lambda uid: tmp_path / f"media-{uid}.db")
+    monkeypatch.setattr(service.DatabasePaths, "get_chacha_db_path", lambda uid: tmp_path / f"chat-{uid}.db")
+    yield backend
+
+
+@pytest.fixture
+def pg_chat_env(monkeypatch, tmp_path, pg_database_config):
+    """Configure a disposable PostgreSQL content backend with no local ChaCha mirror."""
+    from tldw_Server_API.app.core.config import load_comprehensive_config
+
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
+    monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setenv("TLDW_CONTENT_PG_DSN", pg_database_config.postgres_connection_string())
+    monkeypatch.setattr(service.DatabasePaths, "get_chacha_db_path", lambda uid: tmp_path / f"chat-{uid}.db")
+    backend = content_backend.get_content_backend(load_comprehensive_config())
+    try:
+        yield backend, tmp_path
+    finally:
+        content_backend.clear_cached_backend()
+
+
+@pytest.fixture(params=["sqlite", "postgresql"])
+def admin_store(request, tmp_path, monkeypatch):
+    """Store fixture supporting superuser-seeded pre-RLS drift scenarios."""
+    pg = request.param == "postgresql"
     backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config")) if pg else None
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", request.param)
     monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
@@ -122,6 +153,24 @@ async def test_media_removes_derivatives_and_fts_only_for_subject(store):
             db.close_connection()
 
 
+async def test_media_erasure_removes_soft_deleted_rows(store):
+    """Soft-deleted Media and its derivatives must still be hard-deleted by DSR erasure."""
+    with scoped_context(user_id=7):
+        db = MediaDatabase(
+            str(service.DatabasePaths.get_media_db_path(7)), client_id="7", backend=store
+        )
+        try:
+            media_id = _seed(db, 7)
+            db.soft_delete_media(media_id)
+            with scoped_context(user_id=8, is_admin=True):
+                assert await service._count_media_records(7) == 0
+                assert await service._erase_media_records(7) == 1
+            with scoped_context(user_id=7, is_admin=True):
+                _assert_rows(db, media_id, False)
+        finally:
+            db.close_connection()
+
+
 async def test_incomplete_media_delete_rolls_back(tmp_path, monkeypatch):
     path = tmp_path / "media.db"
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
@@ -140,68 +189,59 @@ async def test_incomplete_media_delete_rolls_back(tmp_path, monkeypatch):
         assert conn.execute("SELECT id FROM Media").fetchall() == [(1,)]
 
 
-async def test_postgres_chat_and_notes_have_no_local_mirror(monkeypatch, tmp_path, pg_database_config):
-    from tldw_Server_API.app.core.config import load_comprehensive_config
+async def test_postgres_chat_and_notes_have_no_local_mirror(pg_chat_env):
     from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
-    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
-    monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
-    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
-    monkeypatch.setenv("TLDW_CONTENT_PG_DSN", pg_database_config.postgres_connection_string())
-    monkeypatch.setattr(service.DatabasePaths, "get_chacha_db_path", lambda uid: tmp_path / f"chat-{uid}.db")
-    backend = content_backend.get_content_backend(load_comprehensive_config())
-    try:
-        for owner in (7, 8):
-            with scoped_context(user_id=owner), chacha_operation(independent=True):
-                db = CharactersRAGDB(tmp_path / f"chat-{owner}.db", client_id=str(owner), backend=backend)
-                try:
-                    db.add_note(title="Sample", content=f"Note {owner}")
-                    cid = db.add_conversation({"title": f"Conversation {owner}"})
-                    db.add_message({"conversation_id": cid, "sender": "user", "content": "Test"})
+    backend, tmp_path = pg_chat_env
+    for owner in (7, 8):
+        with scoped_context(user_id=owner), chacha_operation(independent=True):
+            db = CharactersRAGDB(tmp_path / f"chat-{owner}.db", client_id=str(owner), backend=backend)
+            try:
+                db.add_note(title="Sample", content=f"Note {owner}")
+                cid = db.add_conversation({"title": f"Conversation {owner}"})
+                db.add_message({"conversation_id": cid, "sender": "user", "content": "Test"})
+                with db.transaction() as conn:
+                    conn.execute(
+                        "INSERT INTO sync_log(entity,entity_id,operation,timestamp,client_id,version,payload) "
+                        "SELECT 'notes',id,'create',CURRENT_TIMESTAMP,client_id,1,'{}' FROM notes WHERE client_id=?",
+                        (str(owner),),
+                    )
+                    conn.execute(
+                        "INSERT INTO sync_log(entity,entity_id,operation,timestamp,client_id,version,payload) "
+                        "SELECT 'messages',id,'create',CURRENT_TIMESTAMP,client_id,1,'{}' FROM messages WHERE conversation_id=?",
+                        (cid,),
+                    )
+                if owner == 7:
                     with db.transaction() as conn:
                         conn.execute(
-                            "INSERT INTO sync_log(entity,entity_id,operation,timestamp,client_id,version,payload) "
-                            "SELECT 'notes',id,'create',CURRENT_TIMESTAMP,client_id,1,'{}' FROM notes WHERE client_id=?",
-                            (str(owner),),
+                            "INSERT INTO workspace_chat_startup_receipts"
+                            "(owner_user_id,key_digest,request_fingerprint,binding_digest,workspace_id,conversation_id) "
+                            "VALUES (?,?,?,?,?,?)",
+                            ("7", "a" * 64, "b" * 64, "c" * 64, "ws", cid),
                         )
-                        conn.execute(
-                            "INSERT INTO sync_log(entity,entity_id,operation,timestamp,client_id,version,payload) "
-                            "SELECT 'messages',id,'create',CURRENT_TIMESTAMP,client_id,1,'{}' FROM messages WHERE conversation_id=?",
-                            (cid,),
-                        )
-                    if owner == 7:
-                        with db.transaction() as conn:
-                            conn.execute(
-                                "INSERT INTO workspace_chat_startup_receipts"
-                                "(owner_user_id,key_digest,request_fingerprint,binding_digest,workspace_id,conversation_id) "
-                                "VALUES (?,?,?,?,?,?)",
-                                ("7", "a" * 64, "b" * 64, "c" * 64, "ws", cid),
-                            )
-                            conn.execute("UPDATE conversations SET client_id='8' WHERE id=?", (cid,))
-                finally:
-                    db.close_connection()
-        with scoped_context(user_id=8, is_admin=True):
-            assert await service._count_chat_messages(8) == 1
-            assert await service._count_chat_messages(7) == 1
-            assert await service._count_notes(7) == 1
-            assert await service._erase_chat_messages(7) == 2
-            assert await service._count_chat_messages(7) == 0
-            assert (
-                backend.execute(
-                    "SELECT conversation_id FROM workspace_chat_startup_receipts WHERE owner_user_id='7'"
-                ).one["conversation_id"]
-                is None
-            )
-            assert await service._count_notes(7) == 1
-            assert await service._erase_notes(7) == 1
-            assert await service._count_notes(7) == 0
-            assert await service._count_chat_messages(8) == 1
-            assert await service._count_notes(8) == 1
-            events = backend.execute("SELECT entity,client_id FROM sync_log WHERE entity IN ('messages','notes')").rows
-            assert {(e["entity"], e["client_id"]) for e in events} == {("messages", "8"), ("notes", "8")}
-    finally:
-        content_backend.clear_cached_backend()
+                        conn.execute("UPDATE conversations SET client_id='8' WHERE id=?", (cid,))
+            finally:
+                db.close_connection()
+    with scoped_context(user_id=8, is_admin=True):
+        assert await service._count_chat_messages(8) == 1
+        assert await service._count_chat_messages(7) == 1
+        assert await service._count_notes(7) == 1
+        assert await service._erase_chat_messages(7) == 2
+        assert await service._count_chat_messages(7) == 0
+        assert (
+            backend.execute(
+                "SELECT conversation_id FROM workspace_chat_startup_receipts WHERE owner_user_id='7'"
+            ).one["conversation_id"]
+            is None
+        )
+        assert await service._count_notes(7) == 1
+        assert await service._erase_notes(7) == 1
+        assert await service._count_notes(7) == 0
+        assert await service._count_chat_messages(8) == 1
+        assert await service._count_notes(8) == 1
+        events = backend.execute("SELECT entity,client_id FROM sync_log WHERE entity IN ('messages','notes')").rows
+        assert {(e["entity"], e["client_id"]) for e in events} == {("messages", "8"), ("notes", "8")}
 
 
 @pytest.mark.parametrize("broken", [False, True])
@@ -291,8 +331,8 @@ async def test_sqlite_chat_receipt_precedes_another_owners_writer_label(tmp_path
         ]
 
 
-async def test_postgres_conflicting_snapshot_owner_rolls_back(pg_database_config, tmp_path, monkeypatch):
-    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+async def test_postgres_conflicting_snapshot_owner_rolls_back(pg_restricted_backend, tmp_path, monkeypatch):
+    backend = pg_restricted_backend
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
     monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
     monkeypatch.setattr(content_backend, "get_content_backend", lambda config: backend)
@@ -300,30 +340,31 @@ async def test_postgres_conflicting_snapshot_owner_rolls_back(pg_database_config
         db = MediaDatabase(str(tmp_path / "sample.db"), client_id="7", backend=backend)
         try:
             media_id = _seed(db, 7)
-            db.execute_query(
-                "INSERT INTO sync_log(entity,entity_uuid,operation,timestamp,client_id,version,payload) "
-                "SELECT 'Media',uuid,'create',CURRENT_TIMESTAMP,'8',1,'{}' FROM Media WHERE id=?",
-                (media_id,),
-                commit=True,
-            )
+            media_uuid = db.execute_query("SELECT uuid FROM Media WHERE id=?", (media_id,)).fetchone()["uuid"]
+            with scoped_context(user_id=8):
+                backend.execute(
+                    "INSERT INTO sync_log(entity,entity_uuid,operation,timestamp,client_id,version,payload) "
+                    "VALUES ('Media',?, 'create', CURRENT_TIMESTAMP, '8', 1, '{}')",
+                    (media_uuid,),
+                )
             with pytest.raises(RuntimeError, match="Unresolved sync snapshots"):
                 await service._erase_media_records(7)
             _assert_rows(db, media_id, True)
             assert _snapshots(db, 7)
-            assert any(e["client_id"] == "8" for e in db.get_sync_log_entries())
+            with scoped_context(user_id=8):
+                assert any(e["client_id"] == "8" for e in db.get_sync_log_entries())
         finally:
             db.close_connection()
-            backend.get_pool().close_all()
 
 
 @pytest.mark.parametrize("preview", [True, False], ids=["preview", "erase"])
-async def test_conflicting_chat_receipts_block_the_entire_category(store, tmp_path, preview):
+async def test_conflicting_chat_receipts_block_the_entire_category(admin_store, tmp_path, preview):
     """An owner cannot receive a successful partial result for a disputed conversation."""
     from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
     with scoped_context(user_id=7, is_admin=True), chacha_operation(independent=True):
-        db = CharactersRAGDB(tmp_path / "chat-7.db", client_id="7", backend=store)
+        db = CharactersRAGDB(tmp_path / "chat-7.db", client_id="7", backend=admin_store)
         try:
             disputed = db.add_conversation({"title": "Disputed"})
             owned = db.add_conversation({"title": "Owned"})

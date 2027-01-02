@@ -38,9 +38,11 @@ def stage_snapshot_cleanup(
             return lambda: None
         by_id = category != "media"
     else:
+        if not exists("SELECT 1 WHERE to_regclass('sync_log') IS NOT NULL"):
+            return lambda: None
         # Either Media or ChaCha can initialize the shared sync table first.
         by_id = exists(
-            "SELECT 1 FROM pg_attribute WHERE attrelid='sync_log'::regclass AND attname='entity_id' AND NOT attisdropped"
+            "SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('sync_log') AND attname='entity_id' AND NOT attisdropped"
         )
 
     execute("CREATE TEMP TABLE dsr_snapshot_keys(entity TEXT, ref TEXT NOT NULL)", ())

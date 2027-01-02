@@ -575,8 +575,10 @@ async def test_create_hides_out_of_scope_requesters_before_counting(monkeypatch,
 
 @pytest.mark.asyncio
 async def test_execute_rechecks_admin_scope_and_prevents_replay(monkeypatch, tmp_path, fresh_services):
-    from tldw_Server_API.app.api.v1.endpoints.admin import admin_data_ops
-    from tldw_Server_API.app.services import admin_data_subject_requests_service as service
+    from tldw_Server_API.app.services import (
+        admin_data_subject_requests_service as service,
+        admin_scope_service,
+    )
 
     _setup_env(tmp_path)
     await _reset_auth_state()
@@ -594,12 +596,12 @@ async def test_execute_rechecks_admin_scope_and_prevents_replay(monkeypatch, tmp
         assert recorded.status_code == 200
         path = f"{url}/{recorded.json()['item']['id']}/execute"
 
-        async def deny(_principal, target, *, require_hierarchy):
+        async def deny(_principal, target, *, require_hierarchy, **_kwargs):
             assert require_hierarchy and target == subject
             raise HTTPException(status_code=403)
 
         with monkeypatch.context() as local:
-            local.setattr(admin_data_ops, "_enforce_admin_user_scope", deny)
+            local.setattr(admin_scope_service, "enforce_admin_user_scope", deny)
             assert client.post(path).status_code == 403
 
         assert await service._count_media_records(subject) == 2

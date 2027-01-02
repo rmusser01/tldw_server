@@ -717,9 +717,14 @@ async def execute_dsr_erasure(
                 )
 
             completed = await checkpoint("executing")
+            executed_by = (
+                getattr(principal, "principal_id", None) or getattr(principal, "user_id", None)
+                if principal is not None
+                else None
+            )
             logger.info(
                 "DSR erasure started: request_id={} user_id={} executed_by={}",
-                request_id, user_id, getattr(principal, "user_id", None),
+                request_id, user_id, executed_by,
             )
             results: dict[str, Any] = {}
             errors: dict[str, str] = {}
