@@ -408,6 +408,69 @@ describe("public article capture through actual scoped direct transport", () => 
     await expect(pending).rejects.toMatchObject({ name: "AbortError" })
   })
 
+  const source = {
+    id: `web-clipper:${clipId}`,
+    media_id: 71,
+    title: "Article",
+    source_type: "article"
+  }
+
+  it("creates a workspace source with the captured owner and payload", async () => {
+    await new TldwApiClient().addWorkspaceSource("ws", source, options())
+    expect(boundary.fetch).toHaveBeenCalledTimes(1)
+    const [url, init] = boundary.fetch.mock.calls[0]
+    expect(String(url)).toBe("https://clips.example/api/v1/workspaces/ws/sources")
+    expect(init.method).toBe("POST")
+    expect(JSON.parse(init.body)).toEqual(source)
+    const headers = new Headers(init.headers)
+    expect(headers.get("Content-Type")).toBe("application/json")
+    expect(headers.get("X-TLDW-Expected-User-ID")).toBe("7")
+    expect(headers.get("Authorization")).toBe(`Bearer ${config().accessToken}`)
+    expect(init.signal).toBeInstanceOf(AbortSignal)
+    expect(boundary.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it("forwards a workspace source write to the shared extension worker with captured authority", async () => {
+    boundary.runtimeId = "extension-fixture"
+    const captured = options()
+    await new TldwApiClient().addWorkspaceSource("ws", source, captured)
+    expect(boundary.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "tldw:request",
+        payload: expect.objectContaining({
+          path: "/api/v1/workspaces/ws/sources",
+          method: "POST",
+          body: source,
+          servicePromptConfig: {
+            ...captured.requestScope.config,
+            expectedUserId: 7
+          },
+          headers: {
+            "Content-Type": "application/json",
+            "X-TLDW-Expected-User-ID": "7"
+          }
+        })
+      })
+    )
+    expect(boundary.fetch).not.toHaveBeenCalled()
+  })
+
+  it("rejects a workspace source write after an owner change", async () => {
+    boundary.get.mockImplementation(async (key: string) =>
+      key === "tldwConfig"
+        ? { ...config(8), refreshToken: "capture-refresh" }
+        : null
+    )
+    for (const runtimeId of [null, "extension-fixture"] as const) {
+      boundary.runtimeId = runtimeId
+      await expect(
+        new TldwApiClient().addWorkspaceSource("ws", source, options())
+      ).rejects.toMatchObject({ status: 412 })
+    }
+    expect(boundary.fetch).not.toHaveBeenCalled()
+    expect(boundary.sendMessage).not.toHaveBeenCalled()
+  })
+
   it.each([
     ["/api/v1/media/71/versions", { content: "Edited capture", prompt: "", analysis_content: "" }],
     [
