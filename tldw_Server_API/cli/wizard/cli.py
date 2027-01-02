@@ -11,8 +11,11 @@ import socket
 import subprocess  # nosec B404
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -42,7 +45,7 @@ _WIZARD_NONCRITICAL_EXCEPTIONS = (
     json.JSONDecodeError,
     subprocess.SubprocessError,
 )
-_ENV_GITIGNORE_ENTRIES = [".env", ".env.*.bak", ".env.local", "wizard.log"]
+_ENV_GITIGNORE_ENTRIES = [".env", ".env.*.bak", ".env.lock", ".env.local", "wizard.log"]
 
 
 def _emit(result: dict[str, Any], use_json: bool) -> None:
@@ -479,6 +482,42 @@ def _deployment_env(env_path: Path) -> dict[str, str]:
     return env
 
 
+@contextmanager
+def _locked_env_writer(
+    *,
+    profile: profile_utils.SetupProfile | None = None,
+    start_dir: Path | None = None,
+    explicit_env_file: Path | None = None,
+    dry_run: bool = False,
+) -> Iterator[tuple[Path, partial[env_utils.EnvUpdateResult]]]:
+    """Resolve the deployment .env target under lock so checkout first runs cannot split across two files."""
+    if dry_run:
+        env_path = profile_utils.resolve_env_path(
+            profile=profile, start_dir=start_dir, explicit_env_file=explicit_env_file
+        )
+        yield env_path, partial(env_utils._write_env, env_path, dry_run=True)
+        return
+
+    with ExitStack() as stack:
+        repo_root = None if explicit_env_file is not None else profile_utils.resolve_repo_root(start_dir)
+        if repo_root is not None:
+            configured = repo_root / "tldw_Server_API" / "Config_Files" / ".env"
+            configured_write = stack.enter_context(env_utils.env_writer(configured, dry_run=False))
+            env_path = profile_utils.resolve_env_path(profile=profile, start_dir=start_dir, explicit_env_file=None)
+            if env_path == configured:
+                yield env_path, configured_write
+                return
+            write_env = stack.enter_context(env_utils.env_writer(env_path, dry_run=False))
+            yield env_path, write_env
+            return
+
+        env_path = profile_utils.resolve_env_path(
+            profile=profile, start_dir=start_dir, explicit_env_file=explicit_env_file
+        )
+        write_env = stack.enter_context(env_utils.env_writer(env_path, dry_run=False))
+        yield env_path, write_env
+
+
 def _initialize_authnz(
     env_path: Path, *, docker: bool, dry_run: bool, yes: bool, non_interactive: bool, json_out: bool
 ) -> dict[str, Any]:
@@ -503,9 +542,10 @@ def _initialize_authnz(
         cmd.append("--non-interactive")
     stream = subprocess.DEVNULL if quiet else None
     try:
-        proc = subprocess.run(  # nosec B603
-            cmd, check=False, env=_deployment_env(env_path), stdout=stream, stderr=stream
-        )
+        with env_utils.env_writer(env_path, dry_run=False):
+            proc = subprocess.run(  # nosec B603
+                cmd, check=False, env=_deployment_env(env_path), stdout=stream, stderr=stream
+            )
     except OSError:
         return {**action, "status": "failed", "reason": "Could not start the AuthNZ initializer."}
     return {**action, "status": "failed" if proc.returncode else "completed", "returncode": proc.returncode}
@@ -569,96 +609,100 @@ def init(
         _emit(result, json_out)
         raise typer.Exit(2) from exc
 
-    env_path = profile_utils.resolve_env_path(profile=setup_profile, start_dir=base, explicit_env_file=env_file)
-    actions = []
-    if not env_path.exists():
-        actions.append({"create": str(env_path)})
-    actions.append({"ensure_gitignore": _ENV_GITIGNORE_ENTRIES})
+    with _locked_env_writer(profile=setup_profile, start_dir=base, explicit_env_file=env_file, dry_run=dry_run) as (
+        env_path,
+        write_env,
+    ):
+        actions = []
+        if not env_path.exists():
+            actions.append({"create": str(env_path)})
+        actions.append({"ensure_gitignore": _ENV_GITIGNORE_ENTRIES})
 
-    uses_structured_postgres = bool(setup_profile and profile_utils.profile_uses_structured_postgres(setup_profile))
-    existing_env = env_utils.load_env(env_path, raw_values=uses_structured_postgres)
-    updates: dict[str, str] = {}
-    if setup_profile:
-        requested_admin_username = admin_username or os.getenv("ADMIN_USERNAME")
-        try:
-            updates.update(
-                profile_utils.build_profile_env(
-                    profile=setup_profile,
-                    existing_env=existing_env,
-                    admin_username=requested_admin_username,
-                    admin_password=admin_password or os.getenv("ADMIN_PASSWORD"),
-                    admin_email=admin_email or os.getenv("ADMIN_EMAIL"),
+        uses_structured_postgres = bool(setup_profile and profile_utils.profile_uses_structured_postgres(setup_profile))
+        existing_env = env_utils.load_env(env_path, raw_values=uses_structured_postgres)
+        updates: dict[str, str] = {}
+        if setup_profile:
+            requested_admin_username = admin_username or os.getenv("ADMIN_USERNAME")
+            try:
+                updates.update(
+                    profile_utils.build_profile_env(
+                        profile=setup_profile,
+                        existing_env=existing_env,
+                        admin_username=requested_admin_username,
+                        admin_password=admin_password or os.getenv("ADMIN_PASSWORD"),
+                        admin_email=admin_email or os.getenv("ADMIN_EMAIL"),
+                    )
                 )
+            except ValueError as exc:
+                result = {
+                    "command": "init",
+                    "status": "error",
+                    "facts": facts,
+                    "actions": [{"admin_username": {"valid": False, "reason": str(exc)}}],
+                    "notes": [str(exc)],
+                }
+                result["paths"] = {"env": str(env_path)}
+                _emit(result, json_out)
+                raise typer.Exit(2) from exc
+            auth_mode = updates["AUTH_MODE"]
+        else:
+            auth_mode = (
+                existing_env.get("AUTH_MODE") or os.getenv("AUTH_MODE") or ("single_user" if default or yes else "")
             )
-        except ValueError as exc:
-            result = {
-                "command": "init",
-                "status": "error",
-                "facts": facts,
-                "actions": [{"admin_username": {"valid": False, "reason": str(exc)}}],
-                "notes": [str(exc)],
-            }
-            result["paths"] = {"env": str(env_path)}
-            _emit(result, json_out)
-            raise typer.Exit(2) from exc
-        auth_mode = updates["AUTH_MODE"]
-    else:
-        auth_mode = existing_env.get("AUTH_MODE") or os.getenv("AUTH_MODE") or ("single_user" if default or yes else "")
-        uses_structured_postgres = auth_mode == "multi_user" and _structured_postgres(existing_env)
-    initializer_action: dict[str, Any] | None = None
-    validation_action: dict[str, Any] | None = None
-    if auth_mode:
-        updates["AUTH_MODE"] = auth_mode
-    if auth_mode == "single_user":
-        existing_key = (
-            updates.get("SINGLE_USER_API_KEY")
-            or existing_env.get("SINGLE_USER_API_KEY")
-            or os.getenv("SINGLE_USER_API_KEY")
-            or os.getenv("API_KEY")
-        )
-        if not existing_key:
-            existing_key = env_utils.generate_single_user_api_key()
-        updates["SINGLE_USER_API_KEY"] = existing_key
-    if auth_mode == "multi_user":
-        db_url = _resolve_database_url(updates if setup_profile else existing_env)
-        if not db_url:
-            result = {
-                "command": "init",
-                "status": "error",
-                "facts": facts,
-                "actions": [{"validate_database_url": {"present": False, "valid": False, "reason": "missing"}}],
-                "notes": ["DATABASE_URL is required for multi_user mode."],
-            }
-            result["paths"] = {"env": str(env_path)}
-            _emit(result, json_out)
-            raise typer.Exit(2)
-        valid, reason = _validate_database_url(db_url)
-        if not valid:
-            result = {
-                "command": "init",
-                "status": "error",
-                "facts": facts,
-                "actions": [{"validate_database_url": {"present": True, "valid": False, "reason": reason}}],
-                "notes": [f"DATABASE_URL invalid for multi_user: {reason}"],
-            }
-            result["paths"] = {"env": str(env_path)}
-            _emit(result, json_out)
-            raise typer.Exit(2)
-        validation_action = {"validate_database_url": {"present": True, "valid": True, "reason": None}}
-        if not uses_structured_postgres:
-            updates["DATABASE_URL"] = db_url
-    if not dry_run:
-        env_result = env_utils.ensure_env(
-            env_path,
-            updates=updates,
-            remove_keys={"DATABASE_URL", "JOBS_DB_URL"} if uses_structured_postgres else None,
-            raw_values=uses_structured_postgres,
-        )
-        if env_result.backup_path:
-            actions.append({"backup": str(env_result.backup_path)})
-        files_utils.ensure_gitignore(
-            (profile_utils.resolve_repo_root(base) or base) / ".gitignore", entries=_ENV_GITIGNORE_ENTRIES
-        )
+            uses_structured_postgres = auth_mode == "multi_user" and _structured_postgres(existing_env)
+        initializer_action: dict[str, Any] | None = None
+        validation_action: dict[str, Any] | None = None
+        if auth_mode:
+            updates["AUTH_MODE"] = auth_mode
+        if auth_mode == "single_user":
+            existing_key = (
+                updates.get("SINGLE_USER_API_KEY")
+                or existing_env.get("SINGLE_USER_API_KEY")
+                or os.getenv("SINGLE_USER_API_KEY")
+                or os.getenv("API_KEY")
+            )
+            if not existing_key:
+                existing_key = env_utils.generate_single_user_api_key()
+            updates["SINGLE_USER_API_KEY"] = existing_key
+        if auth_mode == "multi_user":
+            db_url = _resolve_database_url(updates if setup_profile else existing_env)
+            if not db_url:
+                result = {
+                    "command": "init",
+                    "status": "error",
+                    "facts": facts,
+                    "actions": [{"validate_database_url": {"present": False, "valid": False, "reason": "missing"}}],
+                    "notes": ["DATABASE_URL is required for multi_user mode."],
+                }
+                result["paths"] = {"env": str(env_path)}
+                _emit(result, json_out)
+                raise typer.Exit(2)
+            valid, reason = _validate_database_url(db_url)
+            if not valid:
+                result = {
+                    "command": "init",
+                    "status": "error",
+                    "facts": facts,
+                    "actions": [{"validate_database_url": {"present": True, "valid": False, "reason": reason}}],
+                    "notes": [f"DATABASE_URL invalid for multi_user: {reason}"],
+                }
+                result["paths"] = {"env": str(env_path)}
+                _emit(result, json_out)
+                raise typer.Exit(2)
+            validation_action = {"validate_database_url": {"present": True, "valid": True, "reason": None}}
+            if not uses_structured_postgres:
+                updates["DATABASE_URL"] = db_url
+        if not dry_run:
+            env_result = write_env(
+                updates=updates,
+                remove_keys={"DATABASE_URL", "JOBS_DB_URL"} if uses_structured_postgres else None,
+                raw_values=uses_structured_postgres,
+            )
+            if env_result.backup_path:
+                actions.append({"backup": str(env_result.backup_path)})
+            files_utils.ensure_gitignore(
+                (profile_utils.resolve_repo_root(base) or base) / ".gitignore", entries=_ENV_GITIGNORE_ENTRIES
+            )
 
     if auth_mode == "multi_user":
         initializer_action = _initialize_authnz(
@@ -704,62 +748,63 @@ def auth(
     if mode not in {"single_user", "multi_user"}:
         typer.echo("Invalid mode. Use single_user or multi_user.")
         raise typer.Exit(2)
-    env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
-    existing_env = env_utils.load_env(env_path)
-    updates: dict[str, str | None] = {"AUTH_MODE": mode}
-    notes = []
-    actions = []
-    validation: dict[str, Any] = {}
-    initializer_action: dict[str, Any] | None = None
-    if mode == "single_user":
-        existing_key = (
-            existing_env.get("SINGLE_USER_API_KEY") or os.getenv("SINGLE_USER_API_KEY") or os.getenv("API_KEY")
-        )
-        if not existing_key:
-            if dry_run:
-                notes.append("would_generate_single_user_api_key")
-            else:
-                existing_key = env_utils.generate_single_user_api_key()
-        if existing_key:
-            updates["SINGLE_USER_API_KEY"] = existing_key
-    if mode == "multi_user":
-        db_url = _resolve_database_url(existing_env)
-        if not db_url:
-            validation = {"database_url": {"present": False, "valid": False, "reason": "missing"}}
-            notes.append("DATABASE_URL is required for multi_user mode.")
-            result = {
-                "command": "auth",
-                "status": "error",
-                "mode": mode,
-                "actions": [{"validate_database_url": validation}],
-                "dry_run": dry_run,
-                "notes": notes,
-                "paths": {"env": str(env_path)},
-            }
-            _emit(result, json_out)
-            raise typer.Exit(2)
-        valid, reason = _validate_database_url(db_url)
-        validation = {"database_url": {"present": True, "valid": valid, "reason": reason or None}}
-        if not valid:
-            notes.append(f"DATABASE_URL invalid for multi_user: {reason}")
-            result = {
-                "command": "auth",
-                "status": "error",
-                "mode": mode,
-                "actions": [{"validate_database_url": validation}],
-                "dry_run": dry_run,
-                "notes": notes,
-                "paths": {"env": str(env_path)},
-            }
-            _emit(result, json_out)
-            raise typer.Exit(2)
-        if not _structured_postgres(existing_env):
-            updates["DATABASE_URL"] = db_url
-    env_result = None if dry_run else env_utils.ensure_env(env_path, updates=updates)
+    with _locked_env_writer(explicit_env_file=env_file, dry_run=dry_run) as (env_path, write_env):
+        existing_env = env_utils.load_env(env_path)
+        updates: dict[str, str | None] = {"AUTH_MODE": mode}
+        notes = []
+        actions = []
+        validation: dict[str, Any] = {}
+        initializer_action: dict[str, Any] | None = None
+        if mode == "single_user":
+            existing_key = (
+                existing_env.get("SINGLE_USER_API_KEY") or os.getenv("SINGLE_USER_API_KEY") or os.getenv("API_KEY")
+            )
+            if not existing_key:
+                if dry_run:
+                    notes.append("would_generate_single_user_api_key")
+                else:
+                    existing_key = env_utils.generate_single_user_api_key()
+            if existing_key:
+                updates["SINGLE_USER_API_KEY"] = existing_key
+        if mode == "multi_user":
+            db_url = _resolve_database_url(existing_env)
+            if not db_url:
+                validation = {"database_url": {"present": False, "valid": False, "reason": "missing"}}
+                notes.append("DATABASE_URL is required for multi_user mode.")
+                result = {
+                    "command": "auth",
+                    "status": "error",
+                    "mode": mode,
+                    "actions": [{"validate_database_url": validation}],
+                    "dry_run": dry_run,
+                    "notes": notes,
+                    "paths": {"env": str(env_path)},
+                }
+                _emit(result, json_out)
+                raise typer.Exit(2)
+            valid, reason = _validate_database_url(db_url)
+            validation = {"database_url": {"present": True, "valid": valid, "reason": reason or None}}
+            if not valid:
+                notes.append(f"DATABASE_URL invalid for multi_user: {reason}")
+                result = {
+                    "command": "auth",
+                    "status": "error",
+                    "mode": mode,
+                    "actions": [{"validate_database_url": validation}],
+                    "dry_run": dry_run,
+                    "notes": notes,
+                    "paths": {"env": str(env_path)},
+                }
+                _emit(result, json_out)
+                raise typer.Exit(2)
+            if not _structured_postgres(existing_env):
+                updates["DATABASE_URL"] = db_url
+        env_result = None if dry_run else write_env(updates=updates)
+        uses_structured_postgres = _structured_postgres(existing_env)
     if mode == "multi_user":
         initializer_action = _initialize_authnz(
             env_path,
-            docker=_structured_postgres(existing_env),
+            docker=uses_structured_postgres,
             dry_run=dry_run,
             yes=yes,
             non_interactive=False,
@@ -1001,104 +1046,112 @@ def providers(
     ),
 ):
     """Collect/store provider keys."""
-    env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
-    existing_env = env_utils.load_env(env_path)
+    has_shell_provider_env = any(
+        os.getenv(env_key) for provider in _PROVIDER_SOURCES for env_key in provider["env_keys"]
+    )
     actions: list[dict[str, Any]] = []
     notes: list[str] = []
     env_updates: dict[str, str] = {}
     config_updates: dict[str, str] = {}
     provider_status: list[dict[str, Any]] = []
 
-    for provider in _PROVIDER_SOURCES:
-        value = None
-        source = None
-        used_key = None
-        for env_key in provider["env_keys"]:
-            env_value = os.getenv(env_key)
-            if env_value:
-                value = env_value
-                source = "env"
-                used_key = env_key
-                break
-        if value is None:
+    with _locked_env_writer(
+        explicit_env_file=env_file,
+        dry_run=dry_run or not (has_shell_provider_env or write_config),
+    ) as (env_path, write_env):
+        existing_env = env_utils.load_env(env_path)
+
+        for provider in _PROVIDER_SOURCES:
+            value = None
+            source = None
+            used_key = None
             for env_key in provider["env_keys"]:
-                env_value = existing_env.get(env_key)
+                env_value = os.getenv(env_key)
                 if env_value:
                     value = env_value
-                    source = "env_file"
+                    source = "env"
                     used_key = env_key
                     break
+            if value is None:
+                for env_key in provider["env_keys"]:
+                    env_value = existing_env.get(env_key)
+                    if env_value:
+                        value = env_value
+                        source = "env_file"
+                        used_key = env_key
+                        break
 
-        if value:
-            provider_status.append(
-                {
-                    "provider": provider["name"],
-                    "label": provider["label"],
-                    "env_key": used_key,
-                    "source": source,
-                    "status": "found",
-                }
-            )
-            if source == "env":
-                env_updates[used_key] = value
-            if write_config:
-                config_updates[provider["config_key"]] = value
-        else:
-            provider_status.append(
-                {
-                    "provider": provider["name"],
-                    "label": provider["label"],
-                    "env_key": provider["env_keys"][0],
-                    "status": "missing",
-                }
-            )
-
-    actions.append({"providers": provider_status})
-
-    if env_updates:
-        env_result = env_utils.ensure_env(env_path, updates=env_updates, dry_run=dry_run)
-        actions.append({"set_env": env_utils.mask_env_values(env_updates)})
-        if env_result.backup_path:
-            actions.append({"backup": str(env_result.backup_path)})
-    else:
-        notes.append("No provider keys found in environment variables.")
-
-    if write_config:
-        from tldw_Server_API.app.core.config_paths import resolve_config_file
-
-        config_path = resolve_config_file()
-        config_content = config_path.read_bytes().decode("utf-8") if config_path.exists() else ""
-        created = False
-        if not config_path.exists():
-            minimal = "[API]\n"
-            if not dry_run:
-                files_utils.atomic_write(config_path, minimal)
-            config_content = minimal
-            created = True
-
-        masked_updates = {key: env_utils.mask_value(value) for key, value in config_updates.items()}
-        updated_content, changed, _missing = _update_ini_section(config_content, "API", config_updates)
-        config_action: dict[str, Any] = {
-            "path": str(config_path),
-            "created": created,
-            "updated_keys": list(masked_updates.keys()),
-        }
-        if changed:
-            if dry_run:
-                config_action["status"] = "would_update"
-                config_action["diff"] = "\n".join(f"Update [API] {key}" for key in config_updates)
+            if value:
+                provider_status.append(
+                    {
+                        "provider": provider["name"],
+                        "label": provider["label"],
+                        "env_key": used_key,
+                        "source": source,
+                        "status": "found",
+                    }
+                )
+                if source == "env":
+                    env_updates[used_key] = value
+                if write_config:
+                    config_updates[provider["config_key"]] = value
             else:
-                backup_path = None
-                if config_path.exists() and config_content:
-                    backup_path = _timestamped_backup(config_path, config_content)
-                files_utils.atomic_write(config_path, updated_content, newline="")
-                config_action["status"] = "updated"
-                if backup_path:
-                    config_action["backup"] = str(backup_path)
+                provider_status.append(
+                    {
+                        "provider": provider["name"],
+                        "label": provider["label"],
+                        "env_key": provider["env_keys"][0],
+                        "status": "missing",
+                    }
+                )
+
+        actions.append({"providers": provider_status})
+
+        if env_updates:
+            env_result = write_env(updates=env_updates)
+            actions.append({"set_env": env_utils.mask_env_values(env_updates)})
+            if env_result.backup_path:
+                actions.append({"backup": str(env_result.backup_path)})
         else:
-            config_action["status"] = "unchanged"
-        config_action["masked_values"] = masked_updates
-        actions.append({"config_txt": config_action})
+            notes.append("No provider keys found in environment variables.")
+
+        if write_config:
+            from tldw_Server_API.app.core.config_paths import resolve_config_file
+
+            config_path = resolve_config_file()
+            with env_utils.file_lock(config_path, dry_run=dry_run):
+                config_content = config_path.read_bytes().decode("utf-8") if config_path.exists() else ""
+                created = False
+                if not config_path.exists():
+                    minimal = "[API]\n"
+                    if not dry_run:
+                        files_utils.atomic_write(config_path, minimal)
+                    config_content = minimal
+                    created = True
+
+                masked_updates = {key: env_utils.mask_value(value) for key, value in config_updates.items()}
+                updated_content, changed, _missing = _update_ini_section(config_content, "API", config_updates)
+                config_action: dict[str, Any] = {
+                    "path": str(config_path),
+                    "created": created,
+                    "updated_keys": list(masked_updates.keys()),
+                }
+                if changed:
+                    if dry_run:
+                        config_action["status"] = "would_update"
+                        config_action["diff"] = "\n".join(f"Update [API] {key}" for key in config_updates)
+                    else:
+                        backup_path = None
+                        if config_path.exists() and config_content:
+                            backup_path = _timestamped_backup(config_path, config_content)
+                        files_utils.atomic_write(config_path, updated_content, newline="")
+                        config_action["status"] = "updated"
+                        if backup_path:
+                            config_action["backup"] = str(backup_path)
+                else:
+                    config_action["status"] = "unchanged"
+                config_action["masked_values"] = masked_updates
+                actions.append({"config_txt": config_action})
 
     should_check = check_provider or is_truthy(os.getenv("TLDW_CHECK_PROVIDER"))
     if should_check:
@@ -1590,73 +1643,76 @@ def doctor(
     else:
         notes.append("Non-interactive session; use --yes to apply fixes.")
 
-    env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
-    existing_env = env_utils.load_env(env_path)
-    env_exists = env_path.exists()
-    updates: dict[str, str] = {}
-    env_action: dict[str, Any] = {"path": str(env_path), "status": "ok"}
-    missing_keys: list[str] = []
+    env_action: dict[str, Any] = {"status": "ok"}
+    try:
+        with _locked_env_writer(explicit_env_file=env_file, dry_run=not apply_fixes) as (env_path, write_env):
+            env_action["path"] = str(env_path)
+            existing_env = env_utils.load_env(env_path)
+            env_exists = env_path.exists()
+            updates: dict[str, str] = {}
+            missing_keys: list[str] = []
 
-    auth_mode = existing_env.get("AUTH_MODE") or os.getenv("AUTH_MODE")
-    if not auth_mode:
-        auth_mode = "single_user"
-        missing_keys.append("AUTH_MODE")
-        updates["AUTH_MODE"] = auth_mode
-    else:
-        if "AUTH_MODE" not in existing_env and os.getenv("AUTH_MODE"):
-            updates["AUTH_MODE"] = auth_mode
+            auth_mode = existing_env.get("AUTH_MODE") or os.getenv("AUTH_MODE")
+            if not auth_mode:
+                auth_mode = "single_user"
+                missing_keys.append("AUTH_MODE")
+                updates["AUTH_MODE"] = auth_mode
+            else:
+                if "AUTH_MODE" not in existing_env and os.getenv("AUTH_MODE"):
+                    updates["AUTH_MODE"] = auth_mode
 
-    if auth_mode == "single_user":
-        existing_key = (
-            existing_env.get("SINGLE_USER_API_KEY")
-            or existing_env.get("API_KEY")
-            or os.getenv("SINGLE_USER_API_KEY")
-            or os.getenv("API_KEY")
-        )
-        if not existing_key:
-            missing_keys.append("SINGLE_USER_API_KEY")
-            updates["SINGLE_USER_API_KEY"] = env_utils.generate_single_user_api_key()
-        else:
-            if "SINGLE_USER_API_KEY" not in existing_env and os.getenv("SINGLE_USER_API_KEY"):
-                updates["SINGLE_USER_API_KEY"] = existing_key
-    elif auth_mode == "multi_user":
-        db_url = _resolve_database_url(existing_env)
-        if not db_url:
-            actions.append({"validate_database_url": {"present": False, "valid": False, "reason": "missing"}})
-        else:
-            valid, reason = _validate_database_url(db_url)
-            actions.append({"validate_database_url": {"present": True, "valid": valid, "reason": reason or None}})
-            if valid and "DATABASE_URL" not in existing_env and not _structured_postgres(existing_env):
-                updates["DATABASE_URL"] = db_url
+            if auth_mode == "single_user":
+                existing_key = (
+                    existing_env.get("SINGLE_USER_API_KEY")
+                    or existing_env.get("API_KEY")
+                    or os.getenv("SINGLE_USER_API_KEY")
+                    or os.getenv("API_KEY")
+                )
+                if not existing_key:
+                    missing_keys.append("SINGLE_USER_API_KEY")
+                    updates["SINGLE_USER_API_KEY"] = env_utils.generate_single_user_api_key()
+                else:
+                    if "SINGLE_USER_API_KEY" not in existing_env and os.getenv("SINGLE_USER_API_KEY"):
+                        updates["SINGLE_USER_API_KEY"] = existing_key
+            elif auth_mode == "multi_user":
+                db_url = _resolve_database_url(existing_env)
+                if not db_url:
+                    actions.append({"validate_database_url": {"present": False, "valid": False, "reason": "missing"}})
+                else:
+                    valid, reason = _validate_database_url(db_url)
+                    actions.append(
+                        {"validate_database_url": {"present": True, "valid": valid, "reason": reason or None}}
+                    )
+                    if valid and "DATABASE_URL" not in existing_env and not _structured_postgres(existing_env):
+                        updates["DATABASE_URL"] = db_url
 
-    if not env_exists:
-        env_action["status"] = "missing"
-    if missing_keys:
-        env_action["missing_keys"] = missing_keys
+            if not env_exists:
+                env_action["status"] = "missing"
+            if missing_keys:
+                env_action["missing_keys"] = missing_keys
 
-    port_raw = existing_env.get("TLDW_SERVER_PORT") or os.getenv("TLDW_SERVER_PORT")
-    port = int(port_raw) if port_raw and port_raw.isdigit() else 8000
-    if not _port_available(port):
-        suggested = _pick_free_port()
-        actions.append({"port": {"status": "in_use", "port": port, "suggested_port": suggested}})
-        updates["TLDW_SERVER_PORT"] = str(suggested)
+            port_raw = existing_env.get("TLDW_SERVER_PORT") or os.getenv("TLDW_SERVER_PORT")
+            port = int(port_raw) if port_raw and port_raw.isdigit() else 8000
+            if not _port_available(port):
+                suggested = _pick_free_port()
+                actions.append({"port": {"status": "in_use", "port": port, "suggested_port": suggested}})
+                updates["TLDW_SERVER_PORT"] = str(suggested)
 
-    if updates:
-        masked = env_utils.mask_env_values(updates)
-        if apply_fixes:
-            try:
-                env_result = env_utils.ensure_env(env_path, updates=updates, dry_run=False)
-                env_action["status"] = "created" if env_result.created else "updated"
-                actions.append({"set_env": masked})
-                if env_result.backup_path:
-                    actions.append({"backup": str(env_result.backup_path)})
-            except _WIZARD_NONCRITICAL_EXCEPTIONS as exc:
-                env_action["status"] = "error"
-                env_action["error"] = str(exc)
-                had_error = True
-        else:
-            env_action["status"] = "would_update" if dry_run else "recommended"
-            actions.append({"set_env": masked})
+            if updates:
+                masked = env_utils.mask_env_values(updates)
+                if apply_fixes:
+                    env_result = write_env(updates=updates)
+                    env_action["status"] = "created" if env_result.created else "updated"
+                    actions.append({"set_env": masked})
+                    if env_result.backup_path:
+                        actions.append({"backup": str(env_result.backup_path)})
+                else:
+                    env_action["status"] = "would_update" if dry_run else "recommended"
+                    actions.append({"set_env": masked})
+    except _WIZARD_NONCRITICAL_EXCEPTIONS as exc:
+        env_action["status"] = "error"
+        env_action["error"] = str(exc)
+        had_error = True
 
     if env_action.get("status") != "ok":
         actions.append({"env": env_action})
