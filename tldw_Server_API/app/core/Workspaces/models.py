@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Literal, TypedDict
 
+from tldw_Server_API.app.core.Utils.workspace_flags import workspace_is_archived as workspace_is_archived
+
 WorkspaceProfile = Literal["research", "project"]
 WorkspaceKind = Literal["research_workspace", "project_workspace"]
 WorkspaceAttentionState = Literal[

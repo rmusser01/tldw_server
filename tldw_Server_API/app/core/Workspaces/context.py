@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.Workspaces.models import (
     normalize_workspace_profile,
     workspace_attention_state,
     workspace_file_inventory_available,
+    workspace_is_archived,
     workspace_kind_for_profile,
 )
 
@@ -56,6 +57,15 @@ def build_workspace_core_context(
         workspace_services=workspace_services,
         base_allowed_actions=base_allowed_actions,
     )
+
+    # Apply the lifecycle constraint last so ready roots and service overrides cannot reopen writes.
+    if workspace_is_archived(workspace_dict):
+        for name in (
+            "add_sources", "manage_tools", "write_files", "create_preview", "index_file_content",
+            "scan_files", "run_sandbox", "use_sandbox", "run_mcp_tools", "use_mcp_tools", "use_acp_agents",
+        ):
+            if name in allowed_actions:
+                allowed_actions[name] = fail_closed_action("workspace_archived")
 
     return {
         "workspace_id": workspace_id,
@@ -232,7 +242,7 @@ def _workspace_attention_state(
         project_root_state=project_root.get("state"),
         inventory_state=inventory_state,
         service_errors=service_errors,
-        archived=bool(workspace.get("archived")),
+        archived=workspace_is_archived(workspace),
     )
 
 
