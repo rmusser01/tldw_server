@@ -730,6 +730,10 @@ Quick start (local dev):
 - `WORKFLOWS_ALLOW_UNSAFE_FILE_ACCESS`: `true|false` - allow workflow file access outside the per-user base dir, but only under allowlisted base directories (default `false`).
 - `WORKFLOWS_FILE_ALLOWLIST`: Comma- or newline-separated list of allowed base directories for unsafe file access; relative paths resolve from the project root.
 - `WORKFLOWS_FILE_ALLOWLIST_<TENANT>`: Optional per-tenant override (uppercase, `-` replaced by `_`); when set, it replaces the global allowlist for that tenant (comma- or newline-separated).
+- `WORKFLOWS_S3_CONNECT_TIMEOUT`: Connect timeout in seconds for Workflows S3 upload/download clients (positive float, default `10.0`).
+- `WORKFLOWS_S3_READ_TIMEOUT`: Read timeout in seconds for Workflows S3 upload/download clients (positive float, default `30.0`).
+- `WORKFLOWS_S3_MAX_ATTEMPTS`: Maximum retry attempts for Workflows S3 clients (integer `>= 1`, default `3`).
+- `WORKFLOWS_S3_MAX_DOWNLOAD_BYTES`: Maximum downloaded object size in bytes for Workflows `s3_download` when `max_bytes` is not set in step config (integer `>= 0`, default `52428800` / 50 MiB).
 
 ## Scheduler
 - `SCHEDULER_DATABASE_URL`: Database URL for the core task scheduler. Defaults to `sqlite:///PROJECT_ROOT/Databases/scheduler.db` (test mode uses a per-process temp file). Set this to place the scheduler DB alongside other DBs.

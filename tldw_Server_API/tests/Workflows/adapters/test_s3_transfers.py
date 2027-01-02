@@ -149,7 +149,7 @@ async def test_cancelling_await_keeps_file_open_until_worker_returns(sdk: Mock, 
 
     def open_source(path, *args, **kwargs):
         handle = original(path, *args, **kwargs)
-        if path == source:
+        if path.resolve() == source.resolve():
             close = handle.close
 
             def close_source():
@@ -172,4 +172,55 @@ async def test_cancelling_await_keeps_file_open_until_worker_returns(sdk: Mock, 
         finally:
             release.set()
         assert await asyncio.to_thread(finished.wait, 3)  # nosec B101 - pytest
+    client.close.assert_called_once_with()
+
+
+async def test_custom_endpoint_enforces_egress_and_blocks_ambient_credentials(
+    sdk: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Custom endpoint_url must pass egress check and never fall back to server AWS env credentials (#5156 C1)."""
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "server-ak")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "server-sk")
+    monkeypatch.setattr(storage, "is_url_allowed_for_tenant", lambda url, _tid: "allowed.example" in url)
+
+    blocked = await storage.run_s3_download_adapter(
+        {**_TARGET, "endpoint_url": "http://169.254.169.254/latest"},
+        {"tenant_id": "t1"},
+    )
+    assert blocked == {"error": "blocked_egress", "content": None}  # nosec B101 - pytest
+    sdk.client.assert_not_called()
+
+    missing_creds = await storage.run_s3_upload_adapter(
+        {**_TARGET, "endpoint_url": "https://allowed.example", "content": "hi"},
+        {"tenant_id": "t1"},
+    )
+    assert missing_creds == {"error": "missing_credentials", "uploaded": False}  # nosec B101 - pytest
+    sdk.client.assert_not_called()
+
+
+async def test_percent_encoded_file_uri_and_non_regular_file_rejection(
+    sdk: Mock, tmp_path: Path
+) -> None:
+    """file_uri with percent-encoded spaces/UTF-8 works while non-regular files are rejected (#5156 I1/I3)."""
+    spaced = tmp_path / "my report café.txt"
+    spaced.write_bytes(b"hello")
+    client = sdk.client.return_value
+    client.put_object.return_value = {}
+    ok = await storage.run_s3_upload_adapter({**_TARGET, "file_uri": spaced.as_uri()}, {})
+    assert ok == {**_TARGET, "uploaded": True, "size_bytes": 5}  # nosec B101 - pytest
+
+    subdir = tmp_path / "not_a_file"
+    subdir.mkdir()
+    rejected = await storage.run_s3_upload_adapter({**_TARGET, "file_path": str(subdir)}, {})
+    assert rejected == {"error": "file_read_error", "uploaded": False}  # nosec B101 - pytest
+
+
+async def test_download_enforces_max_bytes_limit_and_closes_body(sdk: Mock) -> None:
+    """Oversized S3 downloads fail closed with response_too_large and release resources (#5156 I2)."""
+    body = io.BytesIO(b"x" * 2048)
+    client = sdk.client.return_value
+    client.get_object.return_value = {"Body": body}
+    res = await storage.run_s3_download_adapter({**_TARGET, "max_bytes": 512}, {})
+    assert res == {"error": "response_too_large", "content": None}  # nosec B101 - pytest
+    assert body.closed  # nosec B101 - pytest
     client.close.assert_called_once_with()

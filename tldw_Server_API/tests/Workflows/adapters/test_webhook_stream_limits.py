@@ -128,3 +128,110 @@ async def test_declared_length_does_not_replace_chunk_counting(dispatch, tmp_pat
     assert result["error"] == "response_too_large"  # nosec B101 - pytest
     assert body.closed  # nosec B101 - pytest
     assert not (tmp_path / "webhook_response_body.json").exists()  # nosec B101 - pytest
+
+
+async def test_gzip_decompression_bomb_is_bounded_and_requests_identity(dispatch, tmp_path):
+    """Single-chunk gzip bomb cannot decompress past max_bytes and Accept-Encoding: identity is sent (#5157 C1)."""
+    import gzip
+    import tracemalloc
+
+    bomb = gzip.compress(b"\x00" * (4 * 1024 * 1024))
+    seen_accept_encoding: list[str | None] = []
+    body = CountingBody(bomb)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen_accept_encoding.append(request.headers.get("accept-encoding"))
+        return httpx.Response(
+            200,
+            headers={"content-encoding": "gzip", "content-length": str(len(bomb))},
+            stream=body,
+        )
+
+    tracemalloc.start()
+    try:
+        result = await dispatch(handle, max_bytes=4096)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert seen_accept_encoding == ["identity"]  # nosec B101 - pytest
+    assert result == {"dispatched": False, "status_code": 200, "error": "response_too_large"}  # nosec B101 - pytest
+    assert body.closed  # nosec B101 - pytest
+    # Must NOT have decompressed the 4 MiB payload into RAM.
+    assert peak < 1024 * 1024  # nosec B101 - pytest
+
+
+async def test_httpx_errors_are_caught_and_invalid_max_bytes_fails_closed(dispatch):
+    """httpx.HTTPError subclasses are sanitized and invalid max_bytes never fails open (#5157 I2/I4)."""
+    for bad in ("10kb", -1, True):
+        out = await dispatch(lambda _: httpx.Response(200, content=b"ok"), max_bytes=bad)
+        assert out == {"dispatched": False, "error": "invalid_max_bytes"}  # nosec B101 - pytest
+
+    def _timeout(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("secret-url-token")
+
+    res_timeout = await dispatch(_timeout, max_bytes=64)
+    assert res_timeout == {"dispatched": False, "error": "Workflow webhook dispatch timed out"}  # nosec B101 - pytest
+
+    def _read_err(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadError("secret-url-token")
+
+    res_err = await dispatch(_read_err, max_bytes=64)
+    assert res_err == {"dispatched": False, "error": "Workflow webhook dispatch failed"}  # nosec B101 - pytest
+
+
+async def test_redirect_hardening_strips_cross_origin_headers_blocks_downgrade_and_honors_zero_redirects(dispatch):
+    """Redirects honor max_redirects=0, block HTTPS->HTTP downgrade, and strip cross-origin/body headers (#5157 I5)."""
+    # max_redirects=0 must reject the very first redirect.
+    zero_res = await dispatch(
+        lambda _: httpx.Response(302, headers={"location": "/next"}),
+        follow_redirects=True,
+        max_redirects=0,
+    )
+    assert zero_res == {"dispatched": False, "error": "redirects_exceeded"}  # nosec B101 - pytest
+
+    # HTTPS -> HTTP downgrade must be rejected.
+    downgrade_res = await dispatch(
+        lambda _: httpx.Response(302, headers={"location": "http://example.test/insecure"}),
+        follow_redirects=True,
+        max_redirects=2,
+    )
+    assert downgrade_res == {"dispatched": False, "error": "redirect_scheme_downgrade"}  # nosec B101 - pytest
+
+    # Cross-origin 302 strips Authorization, X-API-KEY, X-Workflows-Signature, and Content-Type.
+    hop_headers: list[dict[str, str]] = []
+
+    def handle_cross(request: httpx.Request) -> httpx.Response:
+        hop_headers.append({k.lower(): v for k, v in request.headers.items()})
+        if len(hop_headers) == 1:
+            return httpx.Response(302, headers={"location": "https://other.example/dest"})
+        return httpx.Response(200, json={"ok": True})
+
+    res_cross = await dispatch(
+        handle_cross,
+        follow_redirects=True,
+        max_redirects=2,
+        headers={"Authorization": "Bearer secret", "X-API-KEY": "k", "Content-Type": "application/json"},
+        signing={"secret": "my-secret"},
+    )
+    assert res_cross["dispatched"] is True  # nosec B101 - pytest
+    assert "authorization" in hop_headers[0] and "x-workflows-signature" in hop_headers[0]  # nosec B101 - pytest
+    for stripped in ("authorization", "x-api-key", "x-workflows-signature", "x-hub-signature-256", "content-type"):
+        assert stripped not in hop_headers[1]  # nosec B101 - pytest
+
+
+async def test_max_bytes_none_does_not_set_bounded_extension_and_head_ignores_content_length(dispatch):
+    """max_bytes=None preserves http_client error-body sampling and HEAD ignores Content-Length (#5157 I1/M2)."""
+    seen_extensions: list[dict] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen_extensions.append(dict(request.extensions))
+        return httpx.Response(200, headers={"content-length": "999999"}, content=b"")
+
+    out_unbounded = await dispatch(handle, max_bytes=None)
+    assert out_unbounded["dispatched"] is True  # nosec B101 - pytest
+    assert "tldw_bounded_response" not in seen_extensions[0]  # nosec B101 - pytest
+
+    out_head = await dispatch(handle, method="HEAD", max_bytes=16)
+    assert out_head["dispatched"] is True  # nosec B101 - pytest
+    assert seen_extensions[1].get("tldw_bounded_response") is True  # nosec B101 - pytest
