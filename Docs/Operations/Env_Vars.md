@@ -316,6 +316,7 @@ The worker reads these positive integers locally for queued indexing and sync. A
 
 ## Chatbooks
 - `CHATBOOKS_JOBS_BACKEND`: Backend is fixed to "core"; this environment variable exists for compatibility and is ignored.
+- `CHATBOOKS_JOBS_MAX_IDLE_SERVICES`: Maximum number of idle per-user `ChatbookService` handles retained by the standalone Chatbooks Jobs worker (default `8`; `0` closes handles immediately after each attempt).
 - `CHATBOOKS_CORE_WORKER_ENABLED`: Enable the in-process Chatbooks worker outside sidecar mode (default `true`).
 - `CHATBOOKS_SIGNED_URLS`: Require HMAC-signed download URLs (`true|false`, default `false`).
 - `CHATBOOKS_SIGNING_SECRET`: Secret key used for download URL signing (required when signed URLs are enabled).

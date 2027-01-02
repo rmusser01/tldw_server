@@ -8,7 +8,7 @@ Chatbooks Jobs worker (Phase 2):
 Job contract (domain/queue/job_type):
 - domain = "chatbooks"
 - queue = os.getenv("CHATBOOKS_JOBS_QUEUE", "default")
-- job_type = "export" | "import"
+- job_type = "export" | "import" | "openwebui_attachment_hydration"
 
 Payload fields:
 - action: "export" | "import" (legacy; job_type preferred)
@@ -21,6 +21,10 @@ Payload fields:
 - file_token (preferred) or file_path (legacy), source_format, selected_openwebui_user_id,
   conflict_resolution, prefix_imported, import_media, import_embeddings
 
+Idle resource retention:
+  CHATBOOKS_JOBS_MAX_IDLE_SERVICES defaults to 8. Set 0 to close after each job.
+  Active attempts have exclusive services and do not count toward this limit.
+
 Usage:
   python -m tldw_Server_API.app.core.Chatbooks.services.jobs_worker
 """
@@ -31,10 +35,14 @@ import asyncio
 import contextlib
 import os
 import re
+from collections import Counter, OrderedDict
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+from anyio import CancelScope
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
@@ -61,12 +69,18 @@ from tldw_Server_API.app.core.Chatbooks.leased_execution import (
 from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
 )
+from tldw_Server_API.app.core.config_sections.jobs import chatbooks_jobs_max_idle_services
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.factory import reset_managed_sqlite_backends
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.worker_owner import resolve_worker_owner
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 
 _CHATBOOKS_DOMAIN = "chatbooks"
 _MAX_HYDRATION_JOB_WARNINGS = 100
@@ -92,10 +106,6 @@ class ChatbooksJobError(RuntimeError):
             self.backoff_seconds = backoff_seconds
 
 
-_SERVICE_CACHE: dict[str, ChatbookService] = {}
-_DB_CACHE: dict[str, CharactersRAGDB] = {}
-
-
 def _jobs_manager() -> JobManager:
     db_url = (os.getenv("JOBS_DB_URL") or "").strip()
     if not db_url:
@@ -113,9 +123,6 @@ def _normalize_user_id(value: Any) -> str:
 
 
 def _get_db(user_id: str) -> CharactersRAGDB:
-    cached = _DB_CACHE.get(user_id)
-    if cached is not None:
-        return cached
     user_id_int: int | None
     try:
         user_id_int = int(user_id)
@@ -124,20 +131,102 @@ def _get_db(user_id: str) -> CharactersRAGDB:
     if user_id_int is None:
         raise ChatbooksJobError("Chatbooks worker requires numeric user_id", retryable=False)
     db_path = DatabasePaths.get_chacha_db_path(user_id_int)
-    db = CharactersRAGDB(db_path=str(db_path), client_id=str(user_id))
-    _DB_CACHE[user_id] = db
-    return db
+    return CharactersRAGDB(db_path=str(db_path), client_id=str(user_id))
 
 
 def _get_service(user_id: str) -> ChatbookService:
-    cached = _SERVICE_CACHE.get(user_id)
-    if cached is not None:
-        return cached
+    """Construct one service and release its database if setup fails."""
     db = _get_db(user_id)
-    user_id_int = _coerce_int(user_id, 0) or None
-    service = ChatbookService(user_id, db, user_id_int=user_id_int)
-    _SERVICE_CACHE[user_id] = service
-    return service
+    try:
+        return ChatbookService(user_id, db, user_id_int=_coerce_int(user_id, 0) or None)
+    except Exception:
+        db.close_all_connections()
+        raise
+
+
+def _close_service(service: ChatbookService, *, evict_sqlite_media_backend: bool = False) -> None:
+    """Retire initialized handles without opening unused stores or closing shared pools."""
+    # EvaluationsDatabase uses per-operation connections. Some facade versions
+    # also provide a close method, so honor it when available.
+    for name in ("_prompts_db", "_media_db", "_evaluations_db", "_explainer_db", "_chroma_manager", "db"):
+        handle = getattr(service, name, None)
+        if handle is None:
+            continue
+        for method in ("close_all_connections", "close_connection", "close"):
+            close = getattr(handle, method, None)
+            if callable(close):
+                try:
+                    close()
+                except Exception as exc:
+                    logger.warning("Chatbook worker could not release {} ({})", name, type(exc).__name__)
+                break
+    if evict_sqlite_media_backend:
+        media_db = getattr(service, "_media_db", None)
+        media_backend = getattr(media_db, "backend", None)
+        if (
+            media_db is not None
+            and getattr(media_db, "backend_type", None) == BackendType.SQLITE
+            and media_backend is not None
+        ):
+            try:
+                reset_managed_sqlite_backends(mode="hard", backends=[media_backend])
+            except Exception as exc:
+                logger.warning("Chatbook worker could not evict SQLite media backend ({})", type(exc).__name__)
+
+
+class _WorkerServices:
+    """One event loop's idle services. A borrowed service cannot be evicted."""
+
+    def __init__(self, capacity: int) -> None:
+        self._capacity = max(0, capacity)
+        self._idle: OrderedDict[str, ChatbookService] = OrderedDict()
+        self._active: Counter[str] = Counter()
+
+    @contextlib.asynccontextmanager
+    async def borrow(self, owner: str) -> AsyncIterator[ChatbookService]:
+        """Concurrent attempts, even for the same owner, never share mutable handles."""
+        service = self._idle.pop(owner, None)
+        if service is None:
+            service = await asyncio.to_thread(_get_service, owner)
+        self._active[owner] += 1
+        try:
+            yield service
+        finally:
+            self._active[owner] -= 1
+            if self._active[owner] <= 0:
+                self._active.pop(owner, None)
+            to_close: list[tuple[str, ChatbookService]] = []
+            if not self._capacity or owner in self._idle:
+                to_close.append((owner, service))
+            else:
+                self._idle[owner] = service
+                while len(self._idle) > self._capacity:
+                    to_close.append(self._idle.popitem(last=False))
+            if to_close:
+                with CancelScope(shield=True):
+                    for close_owner, close_service in to_close:
+                        evict = close_owner not in self._active and close_owner not in self._idle
+                        await asyncio.to_thread(
+                            _close_service, close_service, evict_sqlite_media_backend=evict
+                        )
+
+    def close(self) -> None:
+        """Drain idle handles synchronously and retire any outstanding borrowers on return."""
+        self._capacity = 0
+        while self._idle:
+            owner, service = self._idle.popitem()
+            _close_service(service, evict_sqlite_media_backend=owner not in self._active)
+
+    async def aclose(self) -> None:
+        """Drain idle handles off the event loop and retire any outstanding borrowers on return."""
+        self._capacity = 0
+        drained: list[tuple[str, ChatbookService]] = []
+        while self._idle:
+            drained.append(self._idle.popitem())
+        for owner, service in drained:
+            await asyncio.to_thread(
+                _close_service, service, evict_sqlite_media_backend=owner not in self._active
+            )
 
 
 def _map_content_selections(raw: Any) -> dict[ContentType, list]:
@@ -532,17 +621,28 @@ async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_
 
 
 @owns_chacha_checkouts
-async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
+async def _handle_job(job: dict[str, Any], *, services: _WorkerServices | None = None) -> dict[str, Any]:
     payload = job.get("payload") or {}
     if not isinstance(payload, dict):
         payload = {}
 
-    user_id = _normalize_user_id(job.get("owner_user_id") or payload.get("user_id"))
-    service = _get_service(user_id)
+    try:
+        user_id = resolve_worker_owner(job, payload)
+    except ValueError as exc:
+        raise ChatbooksJobError(str(exc), retryable=False) from exc
+    pool = services if services is not None else _WorkerServices(0)
+    with scoped_context(user_id=int(user_id), is_admin=False):
+        async with pool.borrow(user_id) as service:
+            return await _dispatch_job(service, job, payload)
 
+
+async def _dispatch_job(service: ChatbookService, job: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    """Dispatch only while the attempt owns its handles."""
     action = str(payload.get("action") or job.get("job_type") or "").lower()
     if action == OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE:
-        return await _handle_openwebui_attachment_hydration(service, payload, job)
+        # A cancelled to_thread call continues running. Drain it before releasing
+        # the attempt, as leased_execution.execute does for imports and exports.
+        return await await_owned_worker(_handle_openwebui_attachment_hydration(service, payload, job))
 
     chatbooks_job_id = str(payload.get("chatbooks_job_id") or "").strip()
     if not chatbooks_job_id:
@@ -583,7 +683,11 @@ async def main() -> None:
     jm = _jobs_manager()
     sdk = WorkerSDK(jm, cfg)
     logger.info(f"Chatbooks Jobs worker starting (queue={queue}, worker_id={worker_id})")
-    await sdk.run(handler=_handle_job)
+    services = _WorkerServices(chatbooks_jobs_max_idle_services())
+    try:
+        await sdk.run(handler=partial(_handle_job, services=services))
+    finally:
+        await services.aclose()
 
 
 if __name__ == "__main__":

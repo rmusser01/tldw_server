@@ -1123,6 +1123,8 @@ async def test_worker_processes_registered_original_once_after_opt_in(
 
     monkeypatch.setattr(local_directory, "process_pdf", extract)
 
+    services = jobs_worker._WorkerServices(1)
+
     async def run(job_id: int, enabled: bool) -> dict[str, Any]:
         return await jobs_worker._handle_job({
             "id": job_id,
@@ -1133,50 +1135,53 @@ async def test_worker_processes_registered_original_once_after_opt_in(
                 "scope": {"conversation_ids": ["conv-a"], "source_user_id": "ow-user"},
                 "process_supported_files": enabled,
             },
-        })
+        }, services=services)
 
     def item() -> dict[str, Any]:
         metadata = real_hydration_db.get_message_metadata("msg-a")
         registered, = metadata["extra"]["openwebui_import"]["hydration"]["items"]
         return registered
 
-    first = await run(1, start_enabled)
-    assert first["registered_media_files"] == 1
-    original = item()
-    media_id = original["media_id"]
-    owned = storage / original["storage_path"]
-    source.write_bytes(PDF_BYTES + b"source changed")
-    if not start_enabled:
-        assert original["processing_status"] == "skipped"
-        assert first["processed_files"] == 0
-        assert calls == []
-        failed = await run(2, True)
-        assert failed["warnings"] == ["paper:processing_failed"]
-        assert failed["processed_files"] == 0
-        assert item()["processing_status"] == "failed"
-        assert media_db.get_media_file(media_id)["uuid"] == original["media_file_id"]
-        assert owned.read_bytes() == PDF_BYTES
-        success = await run(3, True)
-        assert success["already_hydrated"] == 1
-    else:
-        success = first
-    assert success["processed_files"] == 1
-    assert success["warnings"] == []
-    assert item()["processing_status"] == "completed"
-    assert not item().get("warning_code")
-    assert media_db.get_media_by_id(media_id)["content"] == "Extracted paper"
-    _add_hydration_message(real_hydration_db, "msg-b")
-    real_hydration_db.add_message_metadata("msg-b", extra=_metadata(refs=[{"id": "paper"}])["extra"])
-    replay = await run(4, True)
-    assert replay["processed_files"] == 0
-    assert replay["already_hydrated"] == 2
-    linked = real_hydration_db.get_message_metadata("msg-b")["extra"]["openwebui_import"]["hydration"]
-    assert linked["items"][0]["processing_status"] == "completed"
-    assert item()["media_id"] == media_id
-    assert item()["processing_status"] == "completed"
-    row, = media_db.get_media_files(media_id)
-    assert row["uuid"] == original["media_file_id"] == item()["media_file_id"]
-    assert calls == [(owned, PDF_BYTES)] * (1 if start_enabled else 2)
+    try:
+        first = await run(1, start_enabled)
+        assert first["registered_media_files"] == 1
+        original = item()
+        media_id = original["media_id"]
+        owned = storage / original["storage_path"]
+        source.write_bytes(PDF_BYTES + b"source changed")
+        if not start_enabled:
+            assert original["processing_status"] == "skipped"
+            assert first["processed_files"] == 0
+            assert calls == []
+            failed = await run(2, True)
+            assert failed["warnings"] == ["paper:processing_failed"]
+            assert failed["processed_files"] == 0
+            assert item()["processing_status"] == "failed"
+            assert media_db.get_media_file(media_id)["uuid"] == original["media_file_id"]
+            assert owned.read_bytes() == PDF_BYTES
+            success = await run(3, True)
+            assert success["already_hydrated"] == 1
+        else:
+            success = first
+        assert success["processed_files"] == 1
+        assert success["warnings"] == []
+        assert item()["processing_status"] == "completed"
+        assert not item().get("warning_code")
+        assert media_db.get_media_by_id(media_id)["content"] == "Extracted paper"
+        _add_hydration_message(real_hydration_db, "msg-b")
+        real_hydration_db.add_message_metadata("msg-b", extra=_metadata(refs=[{"id": "paper"}])["extra"])
+        replay = await run(4, True)
+        assert replay["processed_files"] == 0
+        assert replay["already_hydrated"] == 2
+        linked = real_hydration_db.get_message_metadata("msg-b")["extra"]["openwebui_import"]["hydration"]
+        assert linked["items"][0]["processing_status"] == "completed"
+        assert item()["media_id"] == media_id
+        assert item()["processing_status"] == "completed"
+        row, = media_db.get_media_files(media_id)
+        assert row["uuid"] == original["media_file_id"] == item()["media_file_id"]
+        assert calls == [(owned, PDF_BYTES)] * (1 if start_enabled else 2)
+    finally:
+        await services.aclose()
 
 
 def test_hydration_extracts_text_but_preserves_user_edits_and_unsupported_files(
