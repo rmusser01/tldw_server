@@ -5,7 +5,9 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.Character_Chat.modules.character_chat import post_message_to_conversation
+from tldw_Server_API.app.core.DB_Management.backends.publication_control import PublicationControlError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, InputError
 from tldw_Server_API.tests.Character_Chat_NEW.integration.character_completion_fixtures import (
     character_db as character_db,
 )
@@ -111,3 +113,81 @@ def test_saved_completion_survives_invalid_stored_memory_interval(
     assert response.status_code == 200, response.text
     assert response.json()["user_message_id"] == user["id"]
     assert response.json()["assistant_message_id"] == assistant["id"]
+
+
+def test_completion_is_refused_when_the_chat_moves_to_a_workspace_meanwhile(
+    test_client: TestClient,
+    auth_headers: dict[str, str],
+    character_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reply takes a while, so ownership and scope are checked again under the lock."""
+    chat_id = create_character_chat(test_client, auth_headers)
+    character_db.workspace_store.upsert_workspace("fixture", "Fixture")
+    store = character_db.message_store
+    before = store.get_messages_for_conversation(chat_id)
+
+    def provider(**kwargs: Any) -> dict[str, Any]:
+        with character_db.transaction() as conn:
+            conn.execute(
+                "UPDATE conversations SET scope_type = 'workspace', workspace_id = 'fixture' WHERE id = ?", (chat_id,)
+            )
+        return {"choices": [{"message": {"content": "Answer"}}]}
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/complete-v2",
+        headers=auth_headers,
+        json={"provider": "llama", "model": "fixture", "append_user_message": "Ask", "save_to_db": True},
+    )
+    assert response.status_code == 404, response.text
+    assert store.get_messages_for_conversation(chat_id) == before
+
+
+@pytest.mark.parametrize("error", [InputError("refused"), PublicationControlError()])
+def test_saved_completion_survives_a_refused_metadata_update(
+    test_client: TestClient,
+    auth_headers: dict[str, str],
+    character_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    """An error after the commit would invite a retry that saves the turn twice."""
+    chat_id = create_character_chat(test_client, auth_headers)
+    store = character_db.message_store
+    before = len(store.get_messages_for_conversation(chat_id))
+    attempts = []
+
+    def refuse(*args: Any, **kwargs: Any) -> bool:
+        attempts.append(args)
+        raise error
+
+    monkeypatch.setattr(character_db.conversation_store, "update_conversation", refuse)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+        lambda **kwargs: {"choices": [{"message": {"content": "Answer"}}]},
+    )
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/complete-v2",
+        headers=auth_headers,
+        json={"provider": "llama", "model": "fixture", "append_user_message": "Ask", "save_to_db": True},
+    )
+    assert attempts
+    assert response.status_code == 200, response.text
+    assert len(store.get_messages_for_conversation(chat_id)) == before + 2
+
+
+def test_a_post_without_a_caller_transaction_keeps_its_files(
+    test_client: TestClient, auth_headers: dict[str, str], character_db: CharactersRAGDB
+) -> None:
+    """A files-only message is valid, so its files must reach the database."""
+    chat_id = create_character_chat(test_client, auth_headers)
+    message_id = post_message_to_conversation(
+        character_db, chat_id, "Vision Character", "", True,
+        original_files=[{"display_name": "a.txt", "mime_type": "text/plain", "data": b"note"}],
+    )
+    with character_db.transaction() as conn:
+        row = conn.execute(
+            "SELECT display_name, size_bytes FROM message_files WHERE message_id = ?", (message_id,)
+        ).fetchone()
+    assert (row["display_name"], row["size_bytes"]) == ("a.txt", 4)
