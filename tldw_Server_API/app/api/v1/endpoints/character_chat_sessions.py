@@ -8239,7 +8239,7 @@ async def character_chat_completion(
     except ConflictError as e:
         logger.warning(f"Conflict in character chat completion for {chat_id}: {e}")
         raise map_db_error_to_http(e) from e
-    except CharactersRAGDBError as e:
+    except (CharactersRAGDBError, NotFoundError) as e:
         logger.error(f"DB error in character chat completion for {chat_id}: {e}")
         raise map_db_error_to_http(e, default_detail="Failed to complete character chat") from e
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:

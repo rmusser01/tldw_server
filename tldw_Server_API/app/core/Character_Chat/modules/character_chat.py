@@ -1177,6 +1177,10 @@ def search_conversations_by_title_query(
         return []
 
 
+# The messages are already saved here, so an error would invite a retry that duplicates them.
+_METADATA_BUMP_EXCEPTIONS = (CharactersRAGDBError, InputError, BackendDatabaseError, sqlite3.Error)
+
+
 def _bump_conversation_metadata(
     db: CharactersRAGDB,
     conversation_id: str,
@@ -1186,11 +1190,11 @@ def _bump_conversation_metadata(
     for attempt in range(1, max_attempts + 1):
         try:
             conversation_meta = db.get_conversation_by_id(conversation_id)
-        except CharactersRAGDBError as meta_exc:
+        except _METADATA_BUMP_EXCEPTIONS as meta_exc:
             logger.warning(
                 'Non-fatal: unable to fetch conversation {} for metadata update: {}',
                 conversation_id,
-                meta_exc,
+                type(meta_exc).__name__,
             )
             return
 
@@ -1213,11 +1217,11 @@ def _bump_conversation_metadata(
                     conv_exc,
                 )
                 return
-        except CharactersRAGDBError as conv_exc:
+        except _METADATA_BUMP_EXCEPTIONS as conv_exc:
             logger.debug(
                 'Non-fatal: failed to bump conversation metadata for {}: {}',
                 conversation_id,
-                conv_exc,
+                type(conv_exc).__name__,
             )
             return
 
@@ -1387,6 +1391,11 @@ def post_character_completion(
     # Match the quota-before-transaction lock order of standalone user posts.
     try:
         with get_message_publication_lock(conversation_id), db.transaction() as conn:
+            # The chat may have moved to a workspace or been deleted while the reply was generated.
+            if not db.conversation_store.lock_owned_global_conversation(
+                conversation_id, str(owner_user_id), conn=conn
+            ):
+                raise NotFoundError("Conversation not found")
             count = store.count_messages_for_conversation(conversation_id)
             check_message_limit(conversation_id, count + (2 if user else 1))
             if user:
@@ -1455,12 +1464,12 @@ def post_message_to_conversation(
         original_files=original_files,
     )
     sender_name = msg_payload["sender"]
+    if original_files:
+        msg_payload["original_files"] = original_files
 
     if conn is not None:
         require_managed_transaction_connection(db, conn)
         require_keyword_publication(db, conn)
-        if original_files:
-            msg_payload["original_files"] = original_files
         created_id = db.add_message(msg_payload, conn=conn)
         if not created_id:
             raise CharactersRAGDBError("Message publication returned no message ID")
