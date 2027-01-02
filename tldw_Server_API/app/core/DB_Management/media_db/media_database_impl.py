@@ -295,6 +295,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_state_ops imp
     _update_email_backfill_progress,
     get_email_legacy_backfill_state,
     get_email_sync_state,
+    get_email_sync_states,
     mark_email_sync_run_failed,
     mark_email_sync_run_started,
     mark_email_sync_run_succeeded,
@@ -2253,6 +2254,7 @@ class MediaDatabase:
     _resolve_email_sync_source_row_id = _resolve_email_sync_source_row_id
     _fetch_email_sync_state_row = _fetch_email_sync_state_row
     get_email_sync_state = get_email_sync_state
+    get_email_sync_states = get_email_sync_states
     mark_email_sync_run_started = mark_email_sync_run_started
     mark_email_sync_run_succeeded = mark_email_sync_run_succeeded
     mark_email_sync_run_failed = mark_email_sync_run_failed
