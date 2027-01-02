@@ -12,11 +12,12 @@ import re
 from collections import OrderedDict
 from collections.abc import Iterable
 from datetime import date
+from sqlite3 import Error as SQLiteError
 from typing import Any, Optional
 
 from loguru import logger
 
-from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
 from ....Notes.organization_capture import (
     active_coordinator,
     capture_note_tombstone,
@@ -158,7 +159,7 @@ class NotesModule(BaseModule):
             client_id=f"mcp_notes_{self.config.name}",
             factory=CharactersRAGDB,
             read=lambda db: db.get_note_by_id("nonexistent"),
-            errors=_NOTES_MODULE_NONCRITICAL_EXCEPTIONS,
+            errors=(*_NOTES_MODULE_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError, SQLiteError),
             close=lambda db: db.close_all_connections(),
         )
         return checks

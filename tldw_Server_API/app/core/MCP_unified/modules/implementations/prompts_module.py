@@ -12,6 +12,7 @@ from loguru import logger
 
 from ....DB_Management.Prompts_DB import PromptsDatabase
 from ....exception_types import PromptCatalogError
+from ....exceptions import PromptsDatabaseError
 from ...persona_scope import assert_identifier_in_scope
 from ..base import BaseModule, create_tool_definition
 from ..disk_space import get_free_disk_space_gb
@@ -30,6 +31,7 @@ from .prompts_catalog import (
 )
 
 _PROMPTS_HEALTHCHECK_EXCEPTIONS = (
+    PromptsDatabaseError,
     OSError,
     RuntimeError,
     SQLiteError,

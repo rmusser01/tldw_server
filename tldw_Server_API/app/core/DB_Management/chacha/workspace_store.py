@@ -985,7 +985,11 @@ class WorkspaceStore:
         """Keep visibility predicates and bind limits identical for both projections."""
         unique_ids = list(dict.fromkeys(workspace_ids))
         columns = "id, name, archived" if inbox_only else "*"
-        decode = dict if inbox_only else self._workspace_row_to_dict
+        decode = (
+            (lambda row: {"id": row["id"], "name": row["name"], "archived": bool(row["archived"])})
+            if inbox_only
+            else self._workspace_row_to_dict
+        )
         items: list[dict[str, Any]] = []
         for chunk_start in range(0, len(unique_ids), 500):
             chunk = unique_ids[chunk_start : chunk_start + 500]

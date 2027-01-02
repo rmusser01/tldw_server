@@ -6,7 +6,7 @@ from contextlib import closing
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc, utc_iso_sort_key
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -43,6 +43,7 @@ _POSTGRES = (
 """
     + _ORDER
 )
+_SQLITE_ORDER = " ORDER BY sla_utc_sort(j.created_at) NULLS LAST, j.id"
 _SQLITE = (
     _MATCHING_JOBS.replace("%s", "?")
     + """
@@ -55,7 +56,7 @@ _SQLITE = (
          COALESCE(sla_elapsed(j.started_at, ?), sla_elapsed(j.acquired_at, ?)) > p.max_duration_seconds)
     )
 """
-    + _ORDER
+    + _SQLITE_ORDER
 )
 
 
@@ -77,12 +78,16 @@ def list_sla_breach_candidates(
     job_type: str | None,
 ) -> list[dict[str, Any]]:
     """Join enabled policies and active jobs at the report's single clock instant."""
+    now_utc = parse_iso_utc(now)
+    if now_utc is None:
+        raise ValueError("now must be a valid datetime")
     filters = (domain or None, queue or None, job_type or None)
     with closing(manager._connect()) as conn:
         if manager.backend == "postgres":
-            with manager._pg_cursor(conn) as cursor:
-                cursor.execute(_POSTGRES, (*filters, now, now))
+            with manager._pg_transaction(conn), manager._pg_cursor(conn) as cursor:
+                cursor.execute(_POSTGRES, (*filters, now_utc, now_utc))
                 return [dict(row) for row in cursor]
         conn.create_function("sla_elapsed", 2, _sqlite_elapsed, deterministic=True)
-        instant = now.isoformat()
+        conn.create_function("sla_utc_sort", 1, utc_iso_sort_key, deterministic=True)
+        instant = now_utc.isoformat()
         return [dict(row) for row in conn.execute(_SQLITE, (*filters, instant, instant, instant))]

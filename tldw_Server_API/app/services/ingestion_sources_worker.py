@@ -459,8 +459,21 @@ async def _apply_snapshot_changes(
     # Snapshot legacy aliases once before moving any bindings in this attempt.
     # Two paths in the same batch must not both act as the last owner.
     changes = _iter_changes(diff_result)
+    candidate_media_ids: set[int] = set()
+    if sink_type == "media" and changes and all_rows:
+        for _event_type, raw_change in changes:
+            rel_path = str(raw_change.get("relative_path") or "").strip()
+            existing_row = all_rows.get(rel_path)
+            raw_mid = (existing_row.get("binding") or {}).get("media_id") if existing_row else None
+            if raw_mid is not None:
+                try:
+                    candidate_media_ids.add(int(raw_mid))
+                except (TypeError, ValueError):
+                    continue
     shared_ids = (
-        await shared_source_media_ids(db, source_id) if sink_type == "media" and changes and all_rows else set()
+        await shared_source_media_ids(db, source_id, candidate_media_ids=candidate_media_ids)
+        if candidate_media_ids
+        else set()
     )
     for event_type, raw_change in changes:
         change = dict(raw_change)
@@ -500,6 +513,15 @@ async def _apply_snapshot_changes(
                 present_in_source=preserved_present_in_source,
             )
             all_rows[relative_path] = updated_row
+            from tldw_Server_API.app.core.Ingestion_Sources.sinks.media_sink import (
+                IngestionSourceUrlOccupiedError,
+            )
+
+            error_label = (
+                "ingestion_source_media_url_occupied"
+                if isinstance(exc, IngestionSourceUrlOccupiedError)
+                else _SINK_FAILURE_ERROR_LABEL
+            )
             await record_ingestion_item_event(
                 db,
                 source_id=source_id,
@@ -509,7 +531,7 @@ async def _apply_snapshot_changes(
                     "action": "sink_failed",
                     "job_id": str(jid),
                     "sync_status": "degraded_sink_error",
-                    "error": _SINK_FAILURE_ERROR_LABEL,
+                    "error": error_label,
                     "error_type": type(exc).__name__,
                     "event_type": event_type,
                 },

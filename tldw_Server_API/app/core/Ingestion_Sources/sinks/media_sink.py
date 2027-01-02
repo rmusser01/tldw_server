@@ -13,6 +13,10 @@ def _require_change_text(change: dict[str, Any]) -> str:
     return str(text)
 
 
+class IngestionSourceUrlOccupiedError(ValueError):
+    """Raised when a source-managed URL is already bound to another (or trashed) media record."""
+
+
 def _title_from_relative_path(relative_path: str) -> str:
     name = PurePosixPath(relative_path).name
     return name or relative_path or "synced-document"
@@ -66,11 +70,19 @@ def apply_media_change(
         # An occupied URL can outlive a detached binding. The repository would
         # return the old ID without writing this file, even for a trashed row.
         if get_media_by_url(media_db, url, include_trash=True) is not None:
-            raise ValueError("The source URL is already bound to a media record.")
+            raise IngestionSourceUrlOccupiedError("The source URL is already bound to a media record.")
 
+    create_kwargs: dict[str, Any] = {}
+    if source_id is not None:
+        create_kwargs["deduplicate_content"] = False
+        create_kwargs["touch_existing"] = False
+    elif shared:
+        create_kwargs["touch_existing"] = False
+
+    title = _title_from_relative_path(relative_path)
     create_result = get_media_repository(media_db).add_media_with_keywords(
         url=url,
-        title=_title_from_relative_path(relative_path),
+        title=title,
         media_type="document",
         content=text,
         keywords=[],
@@ -78,9 +90,12 @@ def apply_media_change(
         analysis_content=analysis_content,
         safe_metadata=safe_metadata,
         overwrite=False,
-        **({"deduplicate_content": False, "touch_existing": False} if source_id is not None else {}),
+        **create_kwargs,
     )
     media_id = create_result[0] if isinstance(create_result, tuple) else create_result
+    message = str(create_result[2]) if isinstance(create_result, tuple) and len(create_result) >= 3 else ""
+    if (source_id is not None or shared) and message.startswith(f"Media '{title}' already exists"):
+        raise IngestionSourceUrlOccupiedError("The source URL is already bound to a media record.")
     if shared and binding and int(media_id) == int(binding["media_id"]):
-        raise ValueError("The source URL is still bound to a shared media record.")
+        raise IngestionSourceUrlOccupiedError("The source URL is still bound to a shared media record.")
     return {"action": "created", "media_id": int(media_id)}

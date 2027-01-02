@@ -67,6 +67,9 @@ class _PdfStorageErrorBackend:
     async def exists(self, storage_path: str) -> bool:
         raise navigation_mod.StorageError("navigation storage exploded")
 
+    async def get_size(self, storage_path: str) -> int:
+        raise navigation_mod.StorageError("navigation storage exploded")
+
 
 class _PdfStorageBackend:
     async def exists(self, storage_path: str) -> bool:

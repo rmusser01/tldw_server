@@ -259,7 +259,13 @@ async def get_document_figures(
         )
 
     try:
-        pdf_file = await load_pdf_original(db, media_id, media)
+        pdf_file = await load_pdf_original(
+            db,
+            media_id,
+            media,
+            user_id=getattr(current_user, "id", None),
+            max_size=MAX_FIGURES_FILE_SIZE,
+        )
     except OriginalLookupError as exc:
         logger.error("Database error fetching original file for figure extraction")
         raise HTTPException(
@@ -269,7 +275,7 @@ async def get_document_figures(
     except OriginalTooLarge as exc:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File too large for figure extraction. Maximum size is {MAX_FIGURES_FILE_SIZE // (1024 * 1024)} MB.",
+            detail=f"File too large for figure extraction. Maximum size is {exc.limit // (1024 * 1024)} MB.",
         ) from exc
     except StorageError as e:
         logger.error("Storage error retrieving file for figures")

@@ -245,7 +245,7 @@ class NotesEmbeddingExecutor:
         if semantic_provider_policy(provider) is None:
             raise SemanticEmbeddingSystemError("provider_unavailable")
         # A Notes attempt is charged once and may not dispatch another POST after cancellation.
-        if provider == "google" and len(texts) > GOOGLE_EMBEDDING_BATCH_LIMIT:
+        if _is_google_provider(provider) and len(texts) > GOOGLE_EMBEDDING_BATCH_LIMIT:
             raise SemanticEmbeddingSystemError("provider_batch_inputs_exceeded")
         adapter = self._adapter_registry.get_adapter(provider)
         if adapter is None or not callable(getattr(adapter, "embed", None)):
@@ -467,6 +467,10 @@ def _reject_token_input(tokens_input: object, model: str) -> object:
     raise SemanticEmbeddingSystemError("token_input_unsupported")
 
 
+def _is_google_provider(provider: str | None) -> bool:
+    return isinstance(provider, str) and provider.strip().lower() == "google"
+
+
 def plan_semantic_embedding_batches(
     chunks: Sequence[SemanticChunkInput],
     settings: SemanticIndexSettings = DEFAULT_SEMANTIC_INDEX_SETTINGS,
@@ -485,7 +489,7 @@ def plan_semantic_embedding_batches(
         raise SemanticEmbeddingSystemError("run_byte_cap_exceeded")
 
     batch_limit = settings.max_provider_batch_inputs
-    if provider == "google":
+    if _is_google_provider(provider):
         batch_limit = min(batch_limit, GOOGLE_EMBEDDING_BATCH_LIMIT)
     batches: list[tuple[SemanticChunkInput, ...]] = []
     batch_bytes: list[int] = []
