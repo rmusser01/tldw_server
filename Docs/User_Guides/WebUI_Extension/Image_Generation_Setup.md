@@ -94,6 +94,7 @@ sd_cpp_timeout_seconds = 120
 swarmui_base_url = http://127.0.0.1:7801
 swarmui_default_model =
 swarmui_swarm_token =
+swarmui_result_origins = []
 swarmui_allowed_extra_params = []
 swarmui_timeout_seconds = 120
 
@@ -138,6 +139,8 @@ Notes:
 - **For full SD models** (single combined model), set `sd_cpp_model_path` instead of `sd_cpp_diffusion_model_path`.
 - `inline_max_bytes` controls the max inline payload size; larger images will fail with `export_size_exceeded`.
 - `sd_cpp_allowed_extra_params` controls which `extra_params` keys are accepted (default: deny all).
+- SwarmUI downloads use the configured provider by default. If your provider returns images through a public CDN, set `swarmui_result_origins = ["https://cdn.example.org"]`. List each permitted HTTPS origin, including its port if nonstandard. Omit paths, credentials, query strings and fragments.
+- The server checks each result URL and redirect against these origins and the shared egress policy. Only the exact scheme, host and port of `swarmui_base_url` receive the configured `swarm_token`. Additional origins receive anonymous requests.
 - For Model Studio, set `modelstudio_image_region` to `sg`, `cn`, or `us` and provide `modelstudio_image_api_key` (or env `DASHSCOPE_API_KEY` / `QWEN_API_KEY`). Leave `modelstudio_image_base_url` blank unless you need a custom endpoint override.
 - For Model Studio mode control, set `modelstudio_image_mode` globally or pass `payload.extra_params.mode` (`sync` or `async`) per request.
 
