@@ -177,7 +177,7 @@ def _attempt_startup(
                 raise WorkspaceStartupError("workspace_chat_receipt_capacity_exceeded", 409)
             if (
                 chat_limit is not None
-                and store.count_live_chats(owner_id, request.workspace_id, conn=conn) >= chat_limit
+                and db.conversation_store.count_live_chats_for_owner(owner_id, conn=conn) >= chat_limit
             ):
                 raise WorkspaceStartupError("workspace_chat_quota_exceeded", 429)
             conversation_id = str(uuid4())
