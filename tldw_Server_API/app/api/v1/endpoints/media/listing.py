@@ -645,6 +645,17 @@ async def empty_media_trash_endpoint(
         except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS:
             pass
 
+        if deleted_count > 0:
+            from tldw_Server_API.app.services.storage_quota_service import (
+                reconcile_media_originals_best_effort,
+            )
+
+            await reconcile_media_originals_best_effort(
+                getattr(current_user, "id", None),
+                db,
+                context="emptying trash",
+            )
+
         logger.warning(
             "User {} emptied trash: deleted_count={} failed_count={} remaining_count={}",
             getattr(current_user, "id", "?"),

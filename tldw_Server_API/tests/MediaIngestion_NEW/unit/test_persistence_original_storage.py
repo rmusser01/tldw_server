@@ -1301,3 +1301,190 @@ async def test_original_storage_digest_tracks_copy_after_backend_preview(tmp_pat
     )
     assert copied == payload
     assert checksum == sha256(payload).hexdigest()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_original_storage_retains_blob_when_commitment_lookup_fails(
+    monkeypatch: pytest.MonkeyPatch, fake_storage: _FakeStorage
+) -> None:
+    """#5026: Uncertain MediaFiles lookup during rollback must retain the stored blob."""
+    storage = fake_storage
+
+    class _LookupFailingDB(_FailingMediaFileDB):
+        def get_media_files(self, media_id: int, *, include_deleted: bool = False) -> list[dict[str, Any]]:
+            raise RuntimeError("transient db error")
+
+    db = _LookupFailingDB(RuntimeError("registration failed"))
+
+    async def fake_save_uploaded_files(_files: list[Any], temp_dir: str | Path, **_kwargs: Any):
+        file_path = Path(temp_dir) / "stored_one.pdf"
+        file_path.write_bytes(b"file-one")
+        return [{"path": file_path, "original_filename": "source.pdf"}], []
+
+    async def fake_process_doc_item_fn(*, item_input_ref: str, processing_source: str, media_type: Any, **_kwargs: Any):
+        return {
+            "status": "Success",
+            "input_ref": item_input_ref,
+            "processing_source": str(processing_source),
+            "media_type": media_type,
+            "metadata": {},
+            "content": "content",
+            "analysis": None,
+            "summary": None,
+            "analysis_details": None,
+            "db_id": 11,
+            "db_message": "ok",
+        }
+
+    monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
+    monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+
+    form_data = SimpleNamespace(
+        media_type="pdf",
+        urls=[],
+        keep_original_file=True,
+        perform_chunking=False,
+        perform_analysis=False,
+        generate_embeddings=False,
+    )
+    response = await ingestion_persistence.add_media_orchestrate(
+        background_tasks=BackgroundTasks(),
+        form_data=form_data,
+        files=[object()],
+        db=db,
+        current_user=SimpleNamespace(id=1),
+        usage_log=SimpleNamespace(log_event=lambda *_args, **_kwargs: None),
+    )
+    assert response.status_code == 200
+    assert storage.delete_calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_original_storage_keeps_original_stored_when_post_commit_reconcile_fails(
+    monkeypatch: pytest.MonkeyPatch, fake_storage: _FakeStorage
+) -> None:
+    """#5026: Committed original stays original_file_stored=True with a warning if reconcile fails."""
+    storage = fake_storage
+
+    class _CommittedDB(_FakeDB):
+        def get_media_files(self, media_id: int, *, include_deleted: bool = False) -> list[dict[str, Any]]:
+            return [{"storage_path": f"storage/{media_id}/{storage.calls[-1]['filename']}"}]
+
+    class _LostAckQuotaService(_FakeUploadQuotaService):
+        async def register_media_original(self, user_id: int, db: Any, **metadata: Any) -> None:
+            raise RuntimeError("lost ack after commit")
+
+        async def reconcile_media_originals(self, user_id: int, db: Any) -> int:
+            raise RuntimeError("reconcile unavailable")
+
+    db = _CommittedDB()
+    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", _LostAckQuotaService)
+
+    async def fake_save_uploaded_files(_files: list[Any], temp_dir: str | Path, **_kwargs: Any):
+        file_path = Path(temp_dir) / "stored_one.pdf"
+        file_path.write_bytes(b"file-one")
+        return [{"path": file_path, "original_filename": "source.pdf"}], []
+
+    async def fake_process_doc_item_fn(*, item_input_ref: str, processing_source: str, media_type: Any, **_kwargs: Any):
+        return {
+            "status": "Success",
+            "input_ref": item_input_ref,
+            "processing_source": str(processing_source),
+            "media_type": media_type,
+            "metadata": {},
+            "content": "content",
+            "analysis": None,
+            "summary": None,
+            "analysis_details": None,
+            "db_id": 12,
+            "db_message": "ok",
+        }
+
+    monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
+    monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+
+    form_data = SimpleNamespace(
+        media_type="pdf",
+        urls=[],
+        keep_original_file=True,
+        perform_chunking=False,
+        perform_analysis=False,
+        generate_embeddings=False,
+    )
+    response = await ingestion_persistence.add_media_orchestrate(
+        background_tasks=BackgroundTasks(),
+        form_data=form_data,
+        files=[object()],
+        db=db,
+        current_user=SimpleNamespace(id=1),
+        usage_log=SimpleNamespace(log_event=lambda *_args, **_kwargs: None),
+    )
+    payload = json.loads(response.body)
+    item_result = payload["results"][0]
+    assert item_result["original_file_stored"] is True
+    assert any("reconciliation failed" in w for w in (item_result.get("warnings") or []))
+    assert storage.delete_calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_original_storage_deletes_unreferenced_blob_under_cancel(
+    monkeypatch: pytest.MonkeyPatch, fake_storage: _FakeStorage
+) -> None:
+    """#5026: Cancellation during unreferenced registration shields blob deletion and re-raises."""
+    storage = fake_storage
+    db = _FakeDB()
+
+    class _CancellingQuotaService(_FakeUploadQuotaService):
+        async def register_media_original(self, user_id: int, db: Any, **metadata: Any) -> None:
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", _CancellingQuotaService)
+
+    async def fake_save_uploaded_files(_files: list[Any], temp_dir: str | Path, **_kwargs: Any):
+        file_path = Path(temp_dir) / "stored_one.pdf"
+        file_path.write_bytes(b"file-one")
+        return [{"path": file_path, "original_filename": "source.pdf"}], []
+
+    async def fake_process_doc_item_fn(*, item_input_ref: str, processing_source: str, media_type: Any, **_kwargs: Any):
+        return {
+            "status": "Success",
+            "input_ref": item_input_ref,
+            "processing_source": str(processing_source),
+            "media_type": media_type,
+            "metadata": {},
+            "content": "content",
+            "analysis": None,
+            "summary": None,
+            "analysis_details": None,
+            "db_id": 13,
+            "db_message": "ok",
+        }
+
+    monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
+    monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+
+    form_data = SimpleNamespace(
+        media_type="pdf",
+        urls=[],
+        keep_original_file=True,
+        perform_chunking=False,
+        perform_analysis=False,
+        generate_embeddings=False,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await ingestion_persistence.add_media_orchestrate(
+            background_tasks=BackgroundTasks(),
+            form_data=form_data,
+            files=[object()],
+            db=db,
+            current_user=SimpleNamespace(id=1),
+            usage_log=SimpleNamespace(log_event=lambda *_args, **_kwargs: None),
+        )
+    assert len(storage.delete_calls) == 1
+    assert storage.delete_calls[0] == f"storage/13/{storage.calls[-1]['filename']}"

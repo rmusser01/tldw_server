@@ -6,6 +6,7 @@ import contextvars
 import functools
 import hashlib
 import inspect
+import io
 import json
 import logging
 import os
@@ -2876,12 +2877,42 @@ class _OriginalFileReader:
         self._source = source
         self.digest = hashlib.sha256()
         self._rewound = False
+        self._awaiting_rewind = False
 
     def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
-        """Reset on the next copy, keeping the digest after a final rewind."""
+        """Allow rewind to 0 or size-probing seeks that rewind to 0 before any read."""
+        if offset == 0 and whence == os.SEEK_CUR:
+            return self._source.tell()
         position = self._source.seek(offset, whence)
-        self._rewound = position == 0
+        if position == 0:
+            self._rewound = True
+            self._awaiting_rewind = False
+        else:
+            self._rewound = False
+            self._awaiting_rewind = True
         return position
+
+    def tell(self) -> int:
+        return self._source.tell()
+
+    def readable(self) -> bool:
+        return self._source.readable()
+
+    def seekable(self) -> bool:
+        return self._source.seekable()
+
+    @property
+    def closed(self) -> bool:
+        return self._source.closed
+
+    def close(self) -> None:
+        self._source.close()
+
+    def _ensure_sequential(self) -> None:
+        if self._awaiting_rewind:
+            raise io.UnsupportedOperation(
+                "Non-sequential read after seek is not supported while hashing original file"
+            )
 
     def _record(self, data: bytes | memoryview) -> None:
         if data:
@@ -2892,19 +2923,31 @@ class _OriginalFileReader:
 
     def read(self, size: int = -1) -> bytes:
         """The filesystem backend calls this on its existing reader thread."""
+        self._ensure_sequential()
         chunk = self._source.read(size)
+        self._record(chunk)
+        return chunk
+
+    def read1(self, size: int = -1) -> bytes:
+        """Record buffered single-read calls so no backend can bypass hashing."""
+        self._ensure_sequential()
+        chunk = self._source.read1(size)
         self._record(chunk)
         return chunk
 
     def readinto(self, buffer: bytearray) -> int:
         """Support backends that reuse a buffer for the copy."""
+        self._ensure_sequential()
         count = self._source.readinto(buffer)
         self._record(memoryview(buffer)[:count])
         return count
 
-    def __getattr__(self, name: str) -> Any:
-        """Forward other file attributes to the validated source."""
-        return getattr(self._source, name)
+    def readinto1(self, buffer: bytearray) -> int:
+        """Support single-read buffer fills without bypassing hashing."""
+        self._ensure_sequential()
+        count = self._source.readinto1(buffer)
+        self._record(memoryview(buffer)[:count])
+        return count
 
 
 async def _hash_and_store_original_file(
@@ -3003,6 +3046,99 @@ def _document_worker_error(
         "message": None,
         "media_uuid": None,
     }
+
+
+async def _register_or_rollback_original_file(
+    *,
+    storage: Any,
+    quota_service: Any,
+    db: Any,
+    user_id: int,
+    media_id: int,
+    storage_path: str,
+    original_filename: str,
+    mime_type: str,
+    checksum: str,
+    result: dict[str, Any],
+) -> None:
+    """Register stored original bytes in MediaFiles or roll back the blob cleanly."""
+    try:
+        file_size = await storage.get_size(storage_path)
+        await quota_service.register_media_original(
+            user_id,
+            db,
+            media_id=media_id,
+            storage_path=storage_path,
+            original_filename=original_filename,
+            file_size=file_size,
+            mime_type=mime_type,
+            checksum=checksum,
+        )
+    except (Exception, asyncio.CancelledError) as registration_error:
+        # The two databases commit independently. A lost acknowledgement
+        # cannot authorize deleting bytes already referenced by MediaFiles.
+        already_referenced: bool | None = False
+        if not isinstance(registration_error, QuotaExceededError):
+            try:
+                already_referenced = any(
+                    row.get("storage_path") == storage_path
+                    for row in db.get_media_files(media_id)
+                )
+            except Exception as lookup_err:  # noqa: BLE001 - uncertain DB state must not authorize blob deletion
+                logger.warning(
+                    "Could not verify MediaFiles commitment for media_id={} ({}); "
+                    "retaining stored blob {}",
+                    media_id,
+                    type(lookup_err).__name__,
+                    storage_path,
+                )
+                already_referenced = None
+        if already_referenced is True:
+            if isinstance(registration_error, asyncio.CancelledError):
+                raise
+            try:
+                await quota_service.reconcile_media_originals(user_id, db)
+            except asyncio.CancelledError:
+                raise
+            except Exception as reconcile_err:  # noqa: BLE001 - original is committed; keep original_file_stored=True
+                logger.warning(
+                    "Original stored for media_id={}, but quota reconciliation failed ({})",
+                    media_id,
+                    type(reconcile_err).__name__,
+                )
+                _ensure_warnings_list(result).append(
+                    "Original stored, but storage quota reconciliation failed."
+                )
+        elif already_referenced is None:
+            raise
+        else:
+            from anyio import CancelScope
+
+            cleanup = asyncio.create_task(storage.delete(storage_path))
+            try:
+                with CancelScope(shield=True):
+                    while not cleanup.done():
+                        try:
+                            await asyncio.shield(cleanup)
+                        except asyncio.CancelledError:
+                            continue
+                deleted = cleanup.result()
+                if not deleted:
+                    logger.warning(
+                        "Stored original file {} was not deleted after registration failure "
+                        "for media_id={}",
+                        storage_path,
+                        media_id,
+                    )
+            except Exception as cleanup_err:  # noqa: BLE001 - cleanup failure must not mask registration error
+                logger.warning(
+                    "Failed to delete stored original file {} after registration failure "
+                    "for media_id={}: {}",
+                    storage_path,
+                    media_id,
+                    cleanup_err,
+                )
+            raise
 
 
 async def add_media_orchestrate(
@@ -3598,41 +3734,18 @@ async def add_media_orchestrate(
                                 mime_type=mime_type,
                             )
 
-                            try:
-                                file_size = await storage.get_size(storage_path)
-                                await quota_service.register_media_original(
-                                    int(current_user.id), db, media_id=media_id, storage_path=storage_path,
-                                    original_filename=original_filename, file_size=file_size,
-                                    mime_type=mime_type, checksum=checksum,
-                                )
-                            except (Exception, asyncio.CancelledError) as registration_error:
-                                # The two databases commit independently. A lost acknowledgement
-                                # cannot authorize deleting bytes already referenced by MediaFiles.
-                                if not isinstance(registration_error, QuotaExceededError) and any(
-                                    row.get("storage_path") == storage_path for row in db.get_media_files(media_id)
-                                ):
-                                    if isinstance(registration_error, asyncio.CancelledError):
-                                        raise
-                                    await quota_service.reconcile_media_originals(int(current_user.id), db)
-                                else:
-                                    try:
-                                        deleted = await storage.delete(storage_path)
-                                        if not deleted:
-                                            logger.warning(
-                                                "Stored original file {} was not deleted after registration failure "
-                                                "for media_id={}",
-                                                storage_path,
-                                                media_id,
-                                            )
-                                    except Exception as cleanup_err:  # noqa: BLE001 - cleanup failure must not mask registration error
-                                        logger.warning(
-                                            "Failed to delete stored original file {} after registration failure "
-                                            "for media_id={}: {}",
-                                            storage_path,
-                                            media_id,
-                                            cleanup_err,
-                                        )
-                                    raise
+                            await _register_or_rollback_original_file(
+                                storage=storage,
+                                quota_service=quota_service,
+                                db=db,
+                                user_id=int(current_user.id),
+                                media_id=media_id,
+                                storage_path=storage_path,
+                                original_filename=original_filename,
+                                mime_type=mime_type,
+                                checksum=checksum,
+                                result=result,
+                            )
 
                             logger.info(f"Stored original file for media_id={media_id}: {storage_path}")
                             result["original_file_stored"] = True

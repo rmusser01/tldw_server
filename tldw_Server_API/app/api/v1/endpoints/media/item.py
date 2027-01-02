@@ -372,6 +372,15 @@ async def permanently_delete_media_item(
             )
         _rag_cache.invalidate_rag_caches(current_user, media_id=media_id)
         await _rag_cache.delete_media_vectors(current_user, media_id=media_id)
+        from tldw_Server_API.app.services.storage_quota_service import (
+            reconcile_media_originals_best_effort,
+        )
+
+        await reconcile_media_originals_best_effort(
+            getattr(current_user, "id", None),
+            db,
+            context=f"permanent delete of media {media_id}",
+        )
         logger.warning(
             "User {} permanently deleted media {}",
             getattr(current_user, "id", "?"),
