@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Literal, cast
+from types import MappingProxyType
+from typing import Any, Literal, NamedTuple, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -260,11 +261,40 @@ def _compile_legacy_tool_rules(
     return rules
 
 
+class _ToolMatch(NamedTuple):
+    """The immutable fields used to build a fresh decision per evaluation."""
+
+    source: str
+    outcome: PolicyDecisionOutcome
+    reason_code: str
+
+
+class ToolRuleIndex:
+    """Read-only exact-name buckets for one catalogue evaluation."""
+
+    def __init__(self, profile: MCPProfile) -> None:
+        """Keep all matching rules in their original precedence order."""
+        self._document = profile.policy_document
+        buckets: dict[str, list[_ToolMatch]] = {}
+        for rule in compile_profile_tool_policy_rules(self._document):
+            if rule.rule_type == "tool" and rule.pattern is not None:
+                match = _ToolMatch(rule.source, rule.outcome, _tool_rule_reason_code(rule))
+                buckets.setdefault(rule.pattern, []).append(match)
+        self._rules = MappingProxyType({name: tuple(rules) for name, rules in buckets.items()})
+
+    def matching(self, profile: MCPProfile, name: str) -> tuple[_ToolMatch, ...]:
+        """Reject accidental reuse across different profile documents."""
+        if profile.policy_document is not self._document:
+            raise ValueError("tool rules belong to a different policy document")
+        return self._rules.get(name, ())
+
+
 def evaluate_profile_tool_decision(
     profile: MCPProfile,
     tool_name: str,
     *,
     capability: str | None = None,
+    _tool_rules: ToolRuleIndex | None = None,
 ) -> PolicyDecision:
     """Evaluate one tool name against profile policy decision rules."""
 
@@ -274,23 +304,20 @@ def evaluate_profile_tool_decision(
     subject = PolicyDecisionSubject(type="tool", normalized=tool_name)
     policy_document = profile.policy_document
     decisions: list[PolicyDecision] = []
-    for rule in compile_profile_tool_policy_rules(policy_document):
-        if rule.rule_type != "tool" or rule.pattern != tool_name:
-            continue
-
-        reason_code = _tool_rule_reason_code(rule)
+    rules = _tool_rules if _tool_rules is not None else ToolRuleIndex(profile)
+    for rule in rules.matching(profile, tool_name):
         decisions.append(
             PolicyDecision(
                 outcome=rule.outcome,
-                reason_code=reason_code,
+                reason_code=rule.reason_code,
                 subject=subject,
                 matched_rules=[
                     PolicyMatchedRule(
                         source=rule.source,
-                        rule_type=rule.rule_type,
-                        pattern=rule.pattern,
+                        rule_type="tool",
+                        pattern=tool_name,
                         outcome=rule.outcome,
-                        reason_code=reason_code,
+                        reason_code=rule.reason_code,
                     )
                 ],
             )
@@ -330,6 +357,7 @@ def explain_profile_tool_decision(
     tool_name: str,
     *,
     capability: str | None = None,
+    _tool_rules: ToolRuleIndex | None = None,
 ) -> PolicyExplanation:
     """Return a redacted explanation for one profile tool decision."""
 
@@ -337,6 +365,7 @@ def explain_profile_tool_decision(
         profile,
         tool_name,
         capability=capability,
+        _tool_rules=_tool_rules,
     )
     visibility = cast(
         PolicyDecisionVisibility,
