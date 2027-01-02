@@ -4459,7 +4459,8 @@ it.each(["normal", "character"].flatMap(mode => ["current", "interrupted", "old 
     expect(h1.read).toHaveBeenCalledWith("u-old", expect.objectContaining({ requestScope: expect.any(Object) }))
     const request = h1.wire.mock.calls[0][0]
     expect(request).toMatchObject({ save_to_db: true, tldw_history_branch: true,
-      metadata: { tldw_regenerate_from_message_id: "a1" }, messages: [{ role: "user", content: "old question" }],
+      metadata: { tldw_regenerate_from_message_id: "a1" },
+      messages: [...(mode === "normal" ? [{ role: "system", content: "system" }] : []), { role: "user", content: "old question" }],
       tldw_history_selection_v1: { cursor: { kind: "after_message", message_id: "a1" }, selection_revision: origin.selection_revision + 1,
         messages: [{ id: "u-old", revision: "r1" }, { id: "a1", revision: "r2" }] } })
     expect(mocks.storeState.messages).toEqual(original)
@@ -4538,6 +4539,9 @@ it.each(["stream", "model"])("compact native Regenerate acquires live activity o
 
 
 it.each(["normal", "character"])("compact $mode native regeneration preserves literal whitespace with every image through final request serialization", async mode => {
+    h1.supportsMultimodal = true
+    mocks.storeState.serverChatAssistantKind = mode === "character" ? "character" : null
+    mocks.storeState.serverChatCharacterId = mode === "character" ? "12" : null
     const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
     const decorate = (captured: ReturnType<typeof captureFor>) => ({ ...captured,
       selected_content: captured.selected_content.map(row => row.id === "u-old" ? { ...row, message: "  \n", images: [image, image],
@@ -4552,7 +4556,8 @@ it.each(["normal", "character"])("compact $mode native regeneration preserves li
       content: "  \n", has_image: true, version: 1 })
     const origin = h1.controller.getCurrent().view
     h1.wire.mockImplementation(async function* (request) {
-      expect(request.messages).toEqual([{ role: "user", content: [{ type: "text", text: "  \n" },
+      expect(request.messages).toEqual([...(mode === "normal" ? [{ role: "system", content: "system" }] : []),
+        { role: "user", content: [{ type: "text", text: "  \n" },
         { type: "image_url", image_url: { url: image, detail: "high" } }, { type: "image_url", image_url: { url: image, detail: "low" } }] }])
       yield { tldw_history_admission_v1: { version: 1, owner_key: origin.owner_key, conversation_id: nativeChatId,
         input_message_id: "u-old", input_message_revision: "1", selection_digest: "original", originating_selection_revision: 0, messages: [] } }
@@ -4583,6 +4588,7 @@ describe("side-panel Continue (CM-03)", () => {
     expect(h1.wire).toHaveBeenCalledOnce()
     const request = h1.wire.mock.calls[0][0] as { metadata?: Record<string, unknown> }
     expect(request.metadata).toEqual(expect.objectContaining({ tldw_continue_from_message_id: "a1" }))
+    expect(request).toMatchObject({ messages: [{role: "system", content: "system"}, {role: "user", content: "old question"}] })
     expect(request.metadata).not.toHaveProperty("tldw_regenerate_from_message_id")
     hook.unmount()
   })
@@ -5951,7 +5957,7 @@ it.each([
   expect(h1.append).not.toHaveBeenCalled()
 })
 
-it("8B sidepanel plain saved-question Retry refused by a model setting reports that setting", async () => {
+it("8B sidepanel plain saved-question Retry with topK still requires server support", async () => {
   const settings = (await import("@/store/model")).useStoreChatModelSettings.getState() as unknown as Record<string, unknown>
   h1.native = false
   mocks.storeState.serverChatCharacterId = null
@@ -5965,8 +5971,7 @@ it("8B sidepanel plain saved-question Retry refused by a model setting reports t
     let outcome: unknown
     await act(async () => { outcome = await result.current.onSubmit({message: "old question", image: "",
       historyServerExistingInput: {id: "u-old", revision: "r1", isCurrent: () => true, instructions: [], instructionsSupported: true}} as any) })
-    // The review shows this code as plain-chat copy (HistorySelectionReview).
-    expect(outcome).toMatchObject({status: "failed", errorMessage: "native_history_setting_unsupported:topK"})
+    expect(outcome).toMatchObject({status: "failed", errorMessage: "unsupported_history_capability"})
     expect(h1.wire).not.toHaveBeenCalled()
   } finally {
     delete settings.topK

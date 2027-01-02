@@ -6715,10 +6715,19 @@ it.each(["write", "refresh", "final-read"])(
 )
 
 
-it.each(["normal", "character"].flatMap(mode => ["current", "interrupted", "old result", "wrong admission"].map(boundary => ({ mode, boundary }))))(
+it.each(["normal", "character"].flatMap(mode => ["current", "interrupted", "old result", "wrong admission",
+  ...(mode === "normal" ? ["selected prompt"] : [])].map(boundary => ({ mode, boundary }))))(
   "full native owned regeneration through $mode / $boundary keeps the canonical input and original reply",
   async ({ mode, boundary }) => {
     const options = mode === "character" ? createHookOptions() : ordinaryOptions()
+    if (boundary === "selected prompt") {
+      options.selectedSystemPrompt = "brief"
+      const { getPromptById } = await import("@/db/dexie/helpers")
+      vi.mocked(getPromptById).mockResolvedValueOnce({ id: "brief", system_prompt: "Brief in {current_year}" } as never)
+    }
+    messageStoreState.value.serverChatId = nativeChatId
+    messageStoreState.value.serverChatAssistantKind = options.serverChatAssistantKind
+    messageStoreState.value.serverChatCharacterId = options.serverChatCharacterId
     options.messages = [{ id: "u-old", name: "You", isBot: false, message: "old question", sources: [] },
       { id: "a1", name: "Assistant", isBot: true, message: "same answer", sources: [] }] as never
     messageStoreState.editRows = () => options.messages
@@ -6744,8 +6753,10 @@ it.each(["normal", "character"].flatMap(mode => ["current", "interrupted", "old 
     expect(h1.wire).toHaveBeenCalledOnce()
     expect(h1.read).toHaveBeenCalledWith("u-old", expect.objectContaining({ requestScope: expect.any(Object) }))
     const request = h1.wire.mock.calls[0][0]
+    const prompt = boundary === "selected prompt" ? `Brief in ${new Date().getFullYear()}` : "system"
     expect(request).toMatchObject({ save_to_db: true, tldw_history_branch: true,
-      metadata: { tldw_regenerate_from_message_id: "a1" }, messages: [{ role: "user", content: "old question" }],
+      metadata: { tldw_regenerate_from_message_id: "a1" },
+      messages: [...(mode === "normal" ? [{ role: "system", content: prompt }] : []), { role: "user", content: "old question" }],
       tldw_history_selection_v1: { cursor: { kind: "after_message", message_id: "a1" }, selection_revision: origin.selection_revision + 1,
         messages: [{ id: "u-old", revision: "r1" }, { id: "a1", revision: "r2" }] } })
     expect(options.messages).toEqual(original)
@@ -6755,7 +6766,7 @@ it.each(["normal", "character"].flatMap(mode => ["current", "interrupted", "old 
     expect(normalChatModeMock).not.toHaveBeenCalled()
     expect(addChatMessageMock).not.toHaveBeenCalled()
     expect(createChatMock).not.toHaveBeenCalled()
-    if (boundary === "current") {
+    if (boundary === "current" || boundary === "selected prompt") {
       expect(outcome).toEqual({ status: "submitted" })
       expect(h1.controller.followResult).toHaveBeenCalledWith(origin, "new-alternative", expect.any(Function))
       expect(h1.dismiss).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), "completed")
@@ -6780,6 +6791,8 @@ it.each(["normal", "character"])("full $mode native regeneration preserves liter
     h1.controller.getCurrent().capture = decorate(h1.controller.getCurrent().capture)
     h1.capture.mockImplementation(async (_id, request) => decorate(captureFor(request.view)))
     const options = mode === "character" ? createHookOptions() : ordinaryOptions()
+    messageStoreState.value.serverChatAssistantKind = options.serverChatAssistantKind
+    messageStoreState.value.serverChatCharacterId = options.serverChatCharacterId
     options.messages = [{ id: "u-old", name: "You", isBot: false, message: "  \n", images: [image, image], sources: [] },
       { id: "a1", name: "Assistant", isBot: true, message: "same answer", sources: [] }] as never
     messageStoreState.editRows = () => options.messages
@@ -6788,7 +6801,8 @@ it.each(["normal", "character"])("full $mode native regeneration preserves liter
       content: "  \n", has_image: true, version: 1 })
     const origin = h1.controller.getCurrent().view
     h1.wire.mockImplementation(async function* (request) {
-      expect(request.messages).toEqual([{ role: "user", content: [{ type: "text", text: "  \n" },
+      expect(request.messages).toEqual([...(mode === "normal" ? [{ role: "system", content: "system" }] : []),
+        { role: "user", content: [{ type: "text", text: "  \n" },
         { type: "image_url", image_url: { url: image, detail: "high" } }, { type: "image_url", image_url: { url: image, detail: "low" } }] }])
       yield { tldw_history_admission_v1: { version: 1, owner_key: origin.owner_key, conversation_id: nativeChatId,
         input_message_id: "u-old", input_message_revision: "1", selection_digest: "original", originating_selection_revision: 0, messages: [] } }
@@ -7999,8 +8013,9 @@ it.each(['saved', 'partial', 'missing creation'])(
     client.clear();
   }
 );
-it.each(["supported", "old-server", "stale-question", "answered", "stale-review"])("B02 saved-question completion %s never admits another user", async (mode) => {
-  const options = createHookOptions()
+it.each(["supported", "stop", "old-server", "stale-question", "answered", "stale-review"])("B02 saved-question completion %s never admits another user", async (mode) => {
+  const base = createHookOptions()
+  const options = { ...base, getAbortController: () => base.setAbortController.mock.calls.at(-1)?.[0] }
   const current = h1.controller.getCurrent()
   current.settingsQualified = true
   current.view = {...current.view, cursor: {kind: "after_message", message_id: "u-old"}}
@@ -8016,13 +8031,23 @@ it.each(["supported", "old-server", "stale-question", "answered", "stale-review"
   h1.capture.mockImplementation(async (_id, request) => ({...captured(request.view),
     ...(mode === "old-server" ? {} : {acknowledged_capability: request.required_capability})}))
   h1.wire.mockImplementation(async function* () {
+    if (mode === "stop") {
+      result.current.stopStreamingRequest()
+      throw new DOMException("Aborted", "AbortError")
+    }
     yield {choices: [{delta: {content: "saved answer"}}]}
     yield {tldw_message_id: "saved-result", tldw_conversation_id: "tracked-chat-1"}
   })
   const {result} = renderHook(() => useChatActions(options as any))
   await act(async () => { await result.current.onSubmit({message: "saved question", image: "",
     historyServerExistingInput: {id: "u-old", revision: "r1", isCurrent: () => mode !== "stale-review"}} as any) })
-  if (mode === "supported") {
+  if (mode === "stop") {
+    expect(options.notification.error).not.toHaveBeenCalled()
+    expect(h1.wire).toHaveBeenCalledOnce()
+    expect(h1.controller.followResult).not.toHaveBeenCalled()
+    expect(h1.recover.mock.calls.at(-1)?.[2]).toMatchObject({ state: "accepted_unsent", input_id: "u-old", result_text: "" })
+    expect(options.setMessages).toHaveBeenLastCalledWith([expect.objectContaining({isBot: false, message: "saved question"})])
+  } else if (mode === "supported") {
     expect(options.notification.error.mock.calls).toEqual([])
     expect(h1.wire).toHaveBeenCalledOnce()
     expect(h1.wire.mock.calls[0][0].messages).toEqual([])
@@ -8093,18 +8118,29 @@ it.each([
   expect(addChatMessageMock).not.toHaveBeenCalled()
 })
 
-it("8B plain saved-question Retry refused by a model setting explains it in plain-chat words", async () => {
+it("8B plain saved-question Retry accepts ordinary model settings", async () => {
   installPlainSavedQuestion({supported: true, existing_input_system_messages_supported: true})
   const options = ordinaryOptions()
-  options.currentChatModelSettings = {...options.currentChatModelSettings, topK: 40} as typeof options.currentChatModelSettings
+  options.currentChatModelSettings = {...options.currentChatModelSettings, topK: 40, seed: 42, minP: 0.1, numCtx: 2048, historyMessageLimit: 6} as typeof options.currentChatModelSettings
   const {result} = renderHook(() => useChatActions(options as any))
   let outcome: unknown
   await act(async () => { outcome = await result.current.onSubmit({message: "saved question", image: "",
     historyServerExistingInput: {id: "u-old", revision: "r1", isCurrent: () => true, instructions: []}} as any) })
-  expect(outcome).toMatchObject({status: "failed", errorMessage: "native_history_setting_unsupported:topK"})
+  expect(outcome).toMatchObject({status: "submitted"})
+  expect(h1.wire).toHaveBeenCalledOnce()
+  expect(h1.wire.mock.calls[0][0].messages).toEqual([])
+})
+
+it("8B plain saved-question Retry still explains refusals of custom parameters in plain-chat words", async () => {
+  installPlainSavedQuestion({supported: true, existing_input_system_messages_supported: true})
+  const options = ordinaryOptions()
+  options.currentChatModelSettings = {...options.currentChatModelSettings, extraBody: '{"custom":true}'} as typeof options.currentChatModelSettings
+  const {result} = renderHook(() => useChatActions(options as Parameters<typeof useChatActions>[0]))
+  await act(async () => { await result.current.onSubmit({message: "saved question", image: "",
+    historyServerExistingInput: {id: "u-old", revision: "r1", isCurrent: () => true, instructions: []}}) })
   expect(h1.wire).not.toHaveBeenCalled()
   const description = String(options.notification.error.mock.calls.at(-1)?.[0]?.description)
-  expect(description).toContain("The topK setting can't be used when retrying a saved question")
+  expect(description).toContain("extra request parameters")
   expect(description).not.toMatch(/character/i)
 })
 

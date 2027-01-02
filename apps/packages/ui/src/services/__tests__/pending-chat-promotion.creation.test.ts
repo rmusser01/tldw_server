@@ -20,6 +20,27 @@ beforeEach(() => {
   } } })
 })
 describe("actual private first-create record contract", () => {
+  it("hides only the live operation through acknowledgement without allowing replay", async () => {
+    let release!: () => void
+    const display = () => readChatCreationRecovery(handle(), { forDisplay: true })
+    try {
+      await createChatWithRecovery({
+        ...args(),
+        retainUntilBinding: done => { release = done },
+        create: async id => {
+          expect(await display()).toBeNull()
+          expect(await readChatCreationRecovery(handle())).toMatchObject({ state: "unconfirmed" })
+          await expect(createChatWithRecovery({ ...args(), create: vi.fn() })).rejects.toMatchObject({ code: "chat_creation_unconfirmed" })
+          return { id }
+        }
+      })
+      expect(await display()).toBeNull()
+    } finally {
+      release()
+    }
+    expect(await display()).toMatchObject({ state: "acknowledged" })
+  })
+
   it("retains whitelisted original input before POST and admits only one concurrent same-source create", async () => {
     const create = vi.fn(async (id: string) => {
       const record = await readChatCreationRecovery(handle())

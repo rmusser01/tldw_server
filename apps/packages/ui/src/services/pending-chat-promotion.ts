@@ -316,18 +316,24 @@ const validCreationReference = (value: unknown): value is CreationReference => {
   return ref.version === 1 && validCreationHandle(ref.handle) && validCreationHandle(ref.reference) &&
     sameCreationScope(ref.handle, ref.reference) && creationKey(ref.handle) !== creationKey(ref.reference) && typeof ref.operationId === "string"
 }
-export const readChatCreationRecovery = async (handle: ChatDraftHandle): Promise<ChatCreationRecovery | null> => {
+// Only the local composer hides live operations. A reload or a duplicate send
+// must still see the durable record, including through a copied draft.
+const liveCreations = new Set<ChatCreationRecovery>()
+export const readChatCreationRecovery = async (handle: ChatDraftHandle, options?: { forDisplay: boolean }): Promise<ChatCreationRecovery | null> => {
+  const visible = (value: ChatCreationRecovery) => options?.forDisplay &&
+    [...liveCreations].some(active => active.operationId === value.operationId &&
+      creationKey(active.handle) === creationKey(value.handle)) ? null : value
   if (!validCreationHandle(handle)) throw new Error("chat_creation_source_invalid")
   const record = await creationRecovery.get(creationKey(handle), { failClosed: true })
   if (!record) return null
   const value = record.value
   if (validCreationReference(value) && creationKey(value.handle) === creationKey(handle)) {
     const canonical = await creationRecovery.get(creationKey(value.reference), { failClosed: true })
-    if (canonical && validCreationRecord(canonical.value) && creationKey(canonical.value.handle) === creationKey(value.reference) && canonical.value.operationId === value.operationId) return canonical.value
+    if (canonical && validCreationRecord(canonical.value) && creationKey(canonical.value.handle) === creationKey(value.reference) && canonical.value.operationId === value.operationId) return visible(canonical.value)
     throw new Error("chat_creation_reference_invalid")
   }
   if (!validCreationRecord(value) || creationKey(value.handle) !== creationKey(handle)) throw new Error("chat_creation_record_invalid")
-  return value
+  return visible(value)
 }
 /** A copied draft keeps the original uncertainty even after autosave or a cold reload. */
 export const copyChatCreationRecovery = async (source: ChatDraftHandle, destination: ChatDraftHandle): Promise<boolean> => {
@@ -441,6 +447,7 @@ export const createChatWithRecovery = async <T extends { id: string }>(params: {
   setup: Pick<ChatCreationRecovery, "characterId" | "provider" | "model" | "temperature" | "topP">
   isCurrent: () => boolean
   create: (clientChatId: string) => Promise<T>
+  retainUntilBinding?: (release: () => void) => void
 }): Promise<T> => {
   const handle = structuredClone(params.handle)
   if (!validCreationHandle(handle) || handle.ownerHash !== chatDraftOwnerKey(params.snapshot.requestScope))
@@ -479,6 +486,12 @@ export const createChatWithRecovery = async <T extends { id: string }>(params: {
   }
 
   if (!current()) throw new Error("stale_selection")
+  if (params.retainUntilBinding) {
+    params.retainUntilBinding(() => {
+      if (liveCreations.delete(value)) notifyCreationRecovery()
+    })
+    liveCreations.add(value)
+  }
   if (!(await creationRecovery.set(key, value, now, expected))) throw unavailableCreationError()
   notifyCreationRecovery()
   if (!current()) throw new Error("stale_selection")

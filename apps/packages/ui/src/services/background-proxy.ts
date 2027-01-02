@@ -2175,7 +2175,7 @@ export async function* bgStream<
   port.onDisconnect.addListener(onDisconnect)
   const onAbort = () => {
     clearTimeout(connectionTimer)
-    if (!error) error = new Error('Aborted')
+    if (!error) error = createAbortError('Aborted')
     done = true
     try { port.disconnect() } catch {}
   }

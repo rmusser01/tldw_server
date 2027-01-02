@@ -25,6 +25,8 @@ import {
 import { act } from "@testing-library/react"
 import { beforeEach, describe, expect, it } from "vitest"
 import { useStoreMessageOption } from "@/store/option"
+import { useStoreChatModelSettings } from "@/store/model"
+import { setSystemPromptForNonRagOption } from "@/services/tldw-server"
 
 const sendInTemporaryChat = async (view: PlaygroundView, text: string) => {
   act(() => useStoreMessageOption.getState().startNewChatDraft(true))
@@ -143,7 +145,9 @@ describe("Playground cut-off replies (CM-03)", { timeout: 90_000 }, () => {
     server.planCompletion({ chunks: ["Here is the first part of a long answer that was cut off mid-"], finishReason: "length" })
     const view = await renderPlayground({ server })
 
+    await setSystemPromptForNonRagOption("Explain as {model} in {current_year}.")
     await sendFromComposer(view, "Explain everything")
+    act(() => useStoreChatModelSettings.setState({ topK: 40, systemPrompt: "Be brief in {current_year}." }))
 
     // The server settles the reply and records that it hit the output limit.
     const [chat] = [...server.chats.values()]
@@ -157,6 +161,14 @@ describe("Playground cut-off replies (CM-03)", { timeout: 90_000 }, () => {
     await waitFor(() => expect(server.completionRequests()).toHaveLength(2), HARNESS_WAIT)
     await waitForChatIdle()
     // Continue runs on the saved reply (D7): the server saves it plus the rest as another version.
+    const firstPrompt = server.completionRequests()[0].body!.messages[0]
+    expect(firstPrompt.role).toBe("system")
+    expect(firstPrompt.content).not.toMatch(/\{model\}|\{current_year\}/)
+    expect(server.completionRequests()[1].body!.messages).toEqual([
+      firstPrompt,
+      { role: "system", content: `Be brief in ${new Date().getFullYear()}.` },
+      { role: "user", content: "Explain everything" }
+    ])
     expect(server.completionRequests()[1].body).toMatchObject({
       save_to_db: true,
       metadata: { tldw_continue_from_message_id: chat.messages[1].id }

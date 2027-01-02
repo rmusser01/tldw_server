@@ -861,6 +861,7 @@ export const captureNormalHistoryTurn = async (
 ): Promise<HistorySendTurn> => {
   const preparation = params.historyPreparation ?? captureNormalChatPreparation(params)
   let stopWatchingPreparationIds: (() => void) | undefined
+  let releaseCreation: (() => void) | undefined
   try {
     const turn = await captureHistoryTurn(
       { ...params, historyPreparation: preparation },
@@ -874,6 +875,7 @@ export const captureNormalHistoryTurn = async (
       preparation.sourceDraft,
       stopSignal,
       stop => { stopWatchingPreparationIds = stop },
+      release => { releaseCreation = release },
       createServerChat
     )
     const release = turn.release
@@ -885,6 +887,8 @@ export const captureNormalHistoryTurn = async (
   } catch (error) {
     stopWatchingPreparationIds?.()
     throw error
+  } finally {
+    releaseCreation?.()
   }
 }
 
@@ -900,6 +904,7 @@ const captureHistoryTurn = async (
   sourceDraft: ChatDraftAddress | null,
   stopSignal: AbortSignal,
   retainIdWatcher: (stop: () => void) => void,
+  retainUntilBinding: (release: () => void) => void,
   /** The turn's one `createsServerChat` decision, taken before its early question. */
   createServerChat: boolean
 ): Promise<HistorySendTurn> => {
@@ -950,6 +955,7 @@ const captureHistoryTurn = async (
         throw new Error("chat_creation_source_invalid")
       creationHandle = { address: sourceDraft, ownerHash: chatDraftOwnerKey(snapshot.requestScope) }
       const created = await createChatWithRecovery({
+        retainUntilBinding,
         snapshot,
         handle: creationHandle,
         scope,

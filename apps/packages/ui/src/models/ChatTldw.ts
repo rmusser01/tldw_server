@@ -22,7 +22,7 @@ import { extractStreamingChunkError } from "@/utils/streaming-chunks"
 import { readChunkFinishReason } from "@/utils/output-limit-reply"
 import type { ChatRequestDebugMetadata } from "@/services/tldw/chat-request-debug"
 import { normalizeProviderAvailabilityKey } from "@/services/tldw/model-provider-availability"
-import { prepareChatCompletionRequest } from "@/services/tldw/TldwChat"
+import { prepareChatCompletionRequest, type TldwChatOptions } from "@/services/tldw/TldwChat"
 import type { ChatCompletionRequest } from "@/services/tldw/TldwApiClient"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import { ImageSupportUnconfirmedError } from "@/utils/chat-error-message"
@@ -549,13 +549,20 @@ export class ChatTldw {
     return request
   }
 
-  prepareNativeHistoryRequest(messages: BaseMessage[]): ChatCompletionRequest {
+  prepareNativeHistoryRequest(
+    messages: BaseMessage[],
+    savedReply?: Pick<TldwChatOptions, "regenerateFromMessageId" | "continueFromMessageId">
+  ): ChatCompletionRequest {
     if (this.clientManagedHistory || this.saveToDb !== true || !this.conversationId)
       throw new Error("native_history_persistence_required")
-    return this.prepareHistoryRequest(messages)
+    return this.prepareHistoryRequest(messages, false, savedReply)
   }
 
-  private prepareHistoryRequest(messages: BaseMessage[], preserveMoonshotReasoning = false): ChatCompletionRequest {
+  private prepareHistoryRequest(
+    messages: BaseMessage[],
+    preserveMoonshotReasoning = false,
+    savedReply?: Pick<TldwChatOptions, "regenerateFromMessageId" | "continueFromMessageId">
+  ): ChatCompletionRequest {
     // Custom provider objects can contain credentials. No implicit redaction/projection.
     if (this.extraBody && Object.keys(this.extraBody).length) {
       throw new Error("unsupported_history_custom_provider_body")
@@ -579,6 +586,8 @@ export class ChatTldw {
       throw new Error("unsupported_history_model_images")
     }
     return prepareChatCompletionRequest(this.convertToTldwMessages(messages, preserveMoonshotReasoning), {
+      regenerateFromMessageId: savedReply?.regenerateFromMessageId,
+      continueFromMessageId: savedReply?.continueFromMessageId,
       model: this.model,
       routing: this.routing,
       temperature: this.temperature,

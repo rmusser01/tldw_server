@@ -111,6 +111,8 @@ describe("Playground first send in a new chat (CM-14)", { timeout: 60_000 }, () 
       await waitFor(() => expectRendered(["First question"]), HARNESS_WAIT)
       expect(view.composer).toHaveValue("")
       expect(screen.queryByText(LOADING)).toBeNull()
+      expect(screen.queryByText("Original attempted text")).toBeNull()
+      expect(screen.queryByText("Server save unconfirmed")).toBeNull()
     } finally {
       create.release()
     }
@@ -137,6 +139,7 @@ describe("Playground first send in a new chat (CM-14)", { timeout: 60_000 }, () 
       await pressEnterWith(view, "Unsaved question")
       await create.arrived
       await waitFor(() => expectRendered(["Unsaved question"]), HARNESS_WAIT)
+      expect(screen.queryByText("Original attempted text")).toBeNull()
     } finally {
       create.fail(500, { detail: "Harness: create failed" })
     }
