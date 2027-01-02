@@ -9,6 +9,7 @@ argument and read the same slots.
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import dataclass, field
 from threading import Lock
 from typing import TYPE_CHECKING
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.MCP_unified.server import MCPServer
     from tldw_Server_API.app.core.RAG.rag_service.batch_activity import BatchActivity
     from tldw_Server_API.app.core.Web_Scraping.jobs.admission import SyncCrawlAdmission
+    from tldw_Server_API.app.services.admin_bundle_service import BundleInventory
 
 
 @dataclass
@@ -32,6 +34,8 @@ class AppServices:
     jwt_service: JWTService | None = None
     mcp_server: MCPServer | None = None
     chacha_runtime: ChaChaRuntimeManager | None = None
+    bundle_inventory: BundleInventory | None = field(default=None, repr=False)
+    bundle_inventory_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     sync_crawl_admissions: dict[int, SyncCrawlAdmission] = field(default_factory=dict, repr=False)
     # Serializes first-time session-manager init; a fresh container gets a fresh lock.
     session_manager_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
