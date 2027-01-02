@@ -91,3 +91,92 @@ async def test_worker_rechecks_grown_staged_file_before_parsing(
         await jobs.handle_reading_import_job(job)
     parser.assert_not_called()
     assert sum(sizes) == _LIMIT + 1
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_http_multipart_route_rejects_oversized_body_before_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ReadingImportRoute rejects oversized Content-Length and chunked uploads with 413 before spooling (#5186 C1)."""
+    import httpx
+    from fastapi import FastAPI
+
+    monkeypatch.setattr(reading, "MAX_READING_IMPORT_BYTES", 32)
+    monkeypatch.setattr(reading, "_READING_IMPORT_MULTIPART_OVERHEAD_BYTES", 64)
+
+    app = FastAPI()
+    app.include_router(reading.router)
+
+    # Oversized body with Content-Length -> rejected immediately with 413 before dependencies/auth/handler.
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post(
+            "/reading/import",
+            files={"file": ("big.csv", b"a" * 512, "text/csv")},
+        )
+        assert resp.status_code == 413
+        assert resp.json()["detail"] == "reading_import_too_large"
+
+        # Oversized chunked/streaming upload without Content-Length -> rejected with 413 early during receive.
+        chunks_yielded = 0
+
+        async def _stream_body():
+            nonlocal chunks_yielded
+            chunks_yielded += 1
+            yield b"--bound\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.csv\"\r\n\r\n"
+            for _ in range(10):
+                chunks_yielded += 1
+                yield b"z" * 200
+            chunks_yielded += 1
+            yield b"\r\n--bound--\r\n"
+
+        chunked_resp = await client.post(
+            "/reading/import",
+            headers={"content-type": "multipart/form-data; boundary=bound"},
+            content=_stream_body(),
+        )
+        assert chunked_resp.status_code == 413
+        assert chunked_resp.json()["detail"] == "reading_import_too_large"
+        assert chunks_yielded < 12
+
+
+@pytest.mark.unit
+def test_read_staged_import_chunks_reads_and_atomic_staging_cleans_on_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """_read_staged_import reads in bounded chunks and atomic staging never leaves orphan files (#5186 I1/I2)."""
+    tiny = tmp_path / "tiny.csv"
+    tiny.write_bytes(b"hello world")
+    read_requests: list[int] = []
+    orig_open = Path.open
+
+    def _spy_open(target: Path, *args, **kwargs):
+        stream = orig_open(target, *args, **kwargs)
+        if target == tiny:
+            orig_read = stream.read
+
+            def _spy_read(size: int = -1) -> bytes:
+                read_requests.append(size)
+                return orig_read(size)
+
+            stream.read = _spy_read
+        return stream
+
+    monkeypatch.setattr(Path, "open", _spy_open)
+    assert jobs._read_staged_import(tiny) == b"hello world"
+    assert read_requests
+    assert all(req <= jobs._READ_CHUNK_BYTES for req in read_requests)
+
+    # Atomic staging failure must not leave partial target or temp files behind.
+    monkeypatch.setattr(jobs.DatabasePaths, "get_user_reading_imports_dir", lambda _uid: tmp_path)
+    monkeypatch.setattr(jobs.os, "replace", Mock(side_effect=OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        jobs.stage_reading_import_file(user_id=7, filename="x.csv", raw_bytes=b"abc", job_uuid=uuid4())
+    assert [p.name for p in tmp_path.iterdir()] == ["tiny.csv"]
+
+    # Non-regular file (directory) is rejected by resolve_reading_import_file.
+    subdir = tmp_path / "reading_job_dir"
+    subdir.mkdir()
+    with pytest.raises(jobs.ReadingImportJobError, match="reading_import_invalid_file_token"):
+        jobs.resolve_reading_import_file(7, subdir.name)
