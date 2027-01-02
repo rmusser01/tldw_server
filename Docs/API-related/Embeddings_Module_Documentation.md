@@ -237,7 +237,7 @@ Edit `Config_Files/config.txt`:
 # Provider settings
 embedding_provider = openai
 embedding_model = text-embedding-3-small
-embedding_api_url = http://localhost:8080/v1/embeddings    ; For provider "local_api" (overridable via LOCAL_API_URL)
+embedding_api_url = http://localhost:8080/v1/embeddings    ; For provider "local_api"
 embedding_api_key = your_api_key_here                      ; For provider "local_api"
 
 # Chunking settings
@@ -254,6 +254,13 @@ max_models_in_memory = 3
 max_model_memory_gb = 8
 model_lru_ttl_seconds = 3600
 ```
+
+With `embedding_provider = local_api`, the server may call the exact `embedding_api_url` on a loopback or private
+address and any port, without a `WORKFLOWS_EGRESS_*` override. That URL is also exempt from the egress allowlist and
+strict profile, but the denylist still applies. It can never be `0.0.0.0`, a link-local address or a cloud metadata
+address, even with `WORKFLOWS_EGRESS_BLOCK_PRIVATE=false`: use `127.0.0.1` for a server on the same machine. A redirect
+to another origin is refused. Any other URL, including one supplied by a caller, follows the normal outbound policy. See
+[ADR-030](../ADR/030-configured-local-llm-egress-policy.md).
 
 ### Provider Configuration
 
@@ -304,7 +311,6 @@ export EMBEDDINGS_ENFORCE_POLICY=true            # Enforce provider/model allowl
 export EMBEDDINGS_ENFORCE_POLICY_STRICT=false    # If true, admin bypass disabled
 export EMBEDDINGS_DIMENSION_POLICY=reduce        # reduce|pad|ignore for non-native dimension requests
 export EMBEDDINGS_FALLBACK_CHAIN='{"openai":["huggingface","onnx","local_api"]}'
-export LOCAL_API_URL="http://localhost:8080/v1/embeddings"  # Overrides local_api provider URL
 ```
 
 ---
