@@ -177,6 +177,8 @@ class OptimizationsRepository:
         *,
         set_started_at: bool = False,
         set_completed_at: bool = False,
+        clear_started_at: bool = False,
+        clear_completed_at: bool = False,
         expected_statuses: Optional[Iterable[str]] = None,
         expected_uuid: Optional[str] = None,
         _return_transition_applied: bool = False,
@@ -219,10 +221,18 @@ class OptimizationsRepository:
             else:
                 set_clauses.append(f"{field} = ?")
                 params.append(value)
+        if set_started_at and clear_started_at:
+            raise ValueError("Cannot both set and clear started_at")  # noqa: TRY003 -- conflicting timestamp flags
+        if set_completed_at and clear_completed_at:
+            raise ValueError("Cannot both set and clear completed_at")  # noqa: TRY003 -- conflicting timestamp flags
         if set_started_at:
             set_clauses.append("started_at = CURRENT_TIMESTAMP")
+        elif clear_started_at:
+            set_clauses.append("started_at = NULL")
         if set_completed_at:
             set_clauses.append("completed_at = CURRENT_TIMESTAMP")
+        elif clear_completed_at:
+            set_clauses.append("completed_at = NULL")
 
         def _result(optimization: dict[str, Any], applied: bool) -> Any:
             return (optimization, applied) if _return_transition_applied else optimization
@@ -318,8 +328,12 @@ class OptimizationsRepository:
             log_payload["final_metrics"] = summary_metrics(log_payload["final_metrics"])
         if set_started_at:
             log_payload["started_at"] = "CURRENT_TIMESTAMP"
+        elif clear_started_at:
+            log_payload["started_at"] = None
         if set_completed_at:
             log_payload["completed_at"] = "CURRENT_TIMESTAMP"
+        elif clear_completed_at:
+            log_payload["completed_at"] = None
         db._log_sync_event("prompt_studio_optimization", updated.get("uuid", ""), "update", log_payload)
         return _result(updated, True)
 
