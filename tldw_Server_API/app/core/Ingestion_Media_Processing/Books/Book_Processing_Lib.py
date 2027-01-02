@@ -67,7 +67,11 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     open_safe_local_path,
     resolve_safe_local_path,
 )
-from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
+    SummaryProviderError,
+    analyze,
+    summary_failure_code,
+)
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Utils.Utils import logging
 
@@ -885,14 +889,13 @@ def process_epub(
                 chunk_metadata = chunk_dict.get('metadata', {}).copy() # Work on a copy
                 if chunk_text:
                     try:
-                        # Match expected args for summarize function
                         analysis_text = analyze(
                             api_name=api_name,
                             input_data=chunk_text,
                             custom_prompt_arg=custom_prompt, # Use this name
                             api_key=api_key,  # May be None; provider will load from config
                             system_message=system_prompt, # Use this name
-                            temp=None,
+                            raise_on_error=True,
                             recursive_summarization=False, # Summarize chunk first
                         )
                         if analysis_text and analysis_text.strip():
@@ -901,12 +904,10 @@ def process_epub(
                         else:
                             chunk_metadata['analysis'] = None
                             logging.debug(f"Summarization yielded empty result for chunk {i+1}/{len(processed_chunks)} of {file_path}.")
-                    except _BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS as summ_err:
-                        logging.warning(f"Summarization failed for chunk {i+1}/{len(processed_chunks)} of {file_path}: {summ_err}", exc_info=True)
-                        chunk_metadata['analysis'] = f"[Summarization Error: {str(summ_err)}]"
-                        result["warnings"].append(f"Summarization failed for chunk {i+1}: {str(summ_err)}")
+                    except (SummaryProviderError, *_BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS) as exc:
+                        chunk_metadata['analysis'] = None
+                        result["warnings"].append(f"Analysis failed for chunk {i+1}: {summary_failure_code(exc)}")
 
-                # Update the chunk dictionary with new/updated metadata
                 updated_chunk_dict = {'text': chunk_text, 'metadata': chunk_metadata}
                 summarized_chunks_for_result.append(updated_chunk_dict)
 
@@ -923,7 +924,7 @@ def process_epub(
                             custom_prompt_arg=custom_prompt or "Provide a concise overall summary of the following chapter summaries.",
                             api_key=api_key,
                             system_message=system_prompt,
-                            temp=None,
+                            raise_on_error=True,
                             recursive_summarization=False, # Final pass
                         )
                         if not final_analysis or not final_analysis.strip():
@@ -933,9 +934,9 @@ def process_epub(
                         else:
                              log_counter("epub_recursive_summarization_success", labels={"file_path": file_path})
 
-                    except _BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS as rec_summ_err:
-                         logging.error(f"Recursive summarization failed for {file_path}: {rec_summ_err}", exc_info=True)
-                         final_analysis = f"[Recursive Summarization Error: {str(rec_summ_err)}]\n\n" + "\n\n---\n\n".join(chunk_summaries)
+                    except (SummaryProviderError, *_BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS) as exc:
+                         rec_summ_err = summary_failure_code(exc)
+                         final_analysis = "\n\n---\n\n".join(chunk_summaries)
                          result["warnings"].append(f"Recursive summarization failed: {str(rec_summ_err)}")
                          log_counter("epub_recursive_summarization_error", labels={"file_path": file_path, "error": str(rec_summ_err)})
                 else:
@@ -1433,23 +1434,21 @@ def _process_markup_or_plain_text(
             log_counter(f"{file_type}_summarization_attempt", value=len(processed_chunks), labels={"file_path": file_path, "api_name": api_name})
             chunk_summaries = []
             summarized_chunks_for_result = []
-
             for i, chunk in enumerate(processed_chunks):
                 chunk_text = chunk.get('text', '')
                 chunk_metadata = chunk.get('metadata', {})
                 if chunk_text:
                     try:
-                        summary_text = analyze(api_name, chunk_text, custom_prompt, api_key, system_message=system_prompt, temp=None, streaming=False)
+                        summary_text = analyze(api_name, chunk_text, custom_prompt, api_key, system_message=system_prompt, raise_on_error=True)
                         if summary_text and summary_text.strip():
                             chunk_summaries.append(summary_text)
                             chunk_metadata['summary'] = summary_text
                         else:
                             chunk_metadata['summary'] = None
                             logging.debug(f"Summarization yielded empty result for chunk {i} of {file_path}.")
-                    except _BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS as summ_err:
-                        logging.warning(f"Summarization failed for chunk {i} of {file_path}: {summ_err}")
-                        chunk_metadata['summary'] = f"[Summarization Error: {summ_err}]"
-                        result["warnings"].append(f"Summarization failed for chunk {i}: {summ_err}")
+                    except (SummaryProviderError, *_BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS) as exc:
+                        chunk_metadata['summary'] = None
+                        result["warnings"].append(f"Analysis failed for chunk {i+1}: {summary_failure_code(exc)}")
 
                 chunk['metadata'] = chunk_metadata
                 summarized_chunks_for_result.append(chunk)
@@ -1466,7 +1465,7 @@ def _process_markup_or_plain_text(
                             custom_prompt or "Provide an overall summary.",
                             api_key,
                             system_message=system_prompt,
-                            temp=None,
+                            raise_on_error=True,
                             streaming=False
                         )
                         if not final_analysis or not final_analysis.strip():
@@ -1475,9 +1474,9 @@ def _process_markup_or_plain_text(
                             result["warnings"].append("Recursive summarization yielded empty result.")
                         else:
                              log_counter(f"{file_type}_recursive_summarization_success", labels={"file_path": file_path})
-                    except _BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS as rec_summ_err:
-                         logging.error(f"Recursive summarization failed for {file_path}: {rec_summ_err}")
-                         final_analysis = f"[Recursive Summarization Error: {rec_summ_err}]\n\n" + "\n\n---\n\n".join(chunk_summaries)
+                    except (SummaryProviderError, *_BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS) as exc:
+                         rec_summ_err = summary_failure_code(exc)
+                         final_analysis = "\n\n---\n\n".join(chunk_summaries)
                          result["warnings"].append(f"Recursive summarization failed: {rec_summ_err}")
                          log_counter(f"{file_type}_recursive_summarization_error", labels={"file_path": file_path, "error": str(rec_summ_err)})
                 else:
