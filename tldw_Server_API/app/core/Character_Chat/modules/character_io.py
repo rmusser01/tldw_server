@@ -1068,6 +1068,66 @@ def import_and_save_character_from_file(
         return False, f"Unexpected error: {str(e)}", None
 
 
+def _normalize_message_content(raw_content: Any) -> Optional[str]:
+    """Flatten structured message content into a plain string when possible."""
+
+    collected_parts: list[str] = []
+
+    def _collect(item: Any) -> None:
+        if item is None:
+            return
+        if isinstance(item, str):
+            if item:
+                collected_parts.append(item)
+            return
+        if isinstance(item, (list, tuple)):
+            for sub_item in item:
+                _collect(sub_item)
+            return
+        if isinstance(item, dict):
+            parts_before = len(collected_parts)
+            # Common structured keys from OpenAI/Anthropic/Gemini payloads
+            for key in (
+                "text",
+                "content",
+                "value",
+                "message",
+                "data",
+                "input_text",
+                "output_text",
+            ):
+                if key in item:
+                    _collect(item[key])
+
+            if "parts" in item:
+                _collect(item["parts"])
+            if "arguments" in item:
+                try:
+                    collected_parts.append(json.dumps(item["arguments"], ensure_ascii=False))
+                except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS:
+                    pass
+            if "children" in item:
+                _collect(item["children"])
+
+            # Preserve this object if none of its fields contributed content.
+            if len(collected_parts) == parts_before:
+                try:
+                    collected_parts.append(json.dumps(item, ensure_ascii=False))
+                except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS:
+                    collected_parts.append(str(item))
+            return
+
+        collected_parts.append(str(item))
+
+    _collect(raw_content)
+    if not collected_parts:
+        return None
+
+    combined = "\n".join(part for part in (segment.strip("\n") for segment in collected_parts) if part)
+    combined = combined.strip()
+    return combined or None
+
+
 def load_chat_history_from_file_and_save_to_db(
     db: CharactersRAGDB,
     character_id: int,
@@ -1145,65 +1205,6 @@ def load_chat_history_from_file_and_save_to_db(
 
         if not title:
             title = f"Imported Chat - {time.strftime('%Y-%m-%d %H:%M:%S')}"
-
-        def _normalize_message_content(raw_content: Any) -> Optional[str]:
-            """Flatten structured message content into a plain string when possible."""
-
-            collected_parts: list[str] = []
-
-            def _collect(item: Any) -> None:
-                if item is None:
-                    return
-                if isinstance(item, str):
-                    if item:
-                        collected_parts.append(item)
-                    return
-                if isinstance(item, (list, tuple)):
-                    for sub_item in item:
-                        _collect(sub_item)
-                    return
-                if isinstance(item, dict):
-                    parts_before = len(collected_parts)
-                    # Common structured keys from OpenAI/Anthropic/Gemini payloads
-                    for key in (
-                        "text",
-                        "content",
-                        "value",
-                        "message",
-                        "data",
-                        "input_text",
-                        "output_text",
-                    ):
-                        if key in item:
-                            _collect(item[key])
-
-                    if "parts" in item:
-                        _collect(item["parts"])
-                    if "arguments" in item:
-                        try:
-                            collected_parts.append(json.dumps(item["arguments"], ensure_ascii=False))
-                        except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS:
-                            pass
-                    if "children" in item:
-                        _collect(item["children"])
-
-                    # Preserve this object if none of its fields contributed content.
-                    if len(collected_parts) == parts_before:
-                        try:
-                            collected_parts.append(json.dumps(item, ensure_ascii=False))
-                        except _CHARACTER_IO_NONCRITICAL_EXCEPTIONS:
-                            collected_parts.append(str(item))
-                    return
-
-                collected_parts.append(str(item))
-
-            _collect(raw_content)
-            if not collected_parts:
-                return None
-
-            combined = "\n".join(part for part in (segment.strip("\n") for segment in collected_parts) if part)
-            combined = combined.strip()
-            return combined or None
 
         user_aliases_for_resolution: set[str] = {"user", "human", "speaker", "speaker1", "speaker 1", "speaker-1"}
         if inferred_user_name:

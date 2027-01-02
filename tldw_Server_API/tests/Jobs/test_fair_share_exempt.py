@@ -17,15 +17,17 @@ def jobs(request, tmp_path, monkeypatch) -> JobManager:
 
 
 @pytest.mark.unit
-def test_fair_share_exempt_skips_the_limit_but_keeps_the_priority_adjustment(tmp_path, monkeypatch):
+def test_fair_share_exempt_skips_the_limit_but_keeps_the_priority_adjustment(jobs, monkeypatch):
     monkeypatch.setenv("JOBS_MAX_PER_USER", "1")
-    jm = JobManager(tmp_path / "jobs_fair_share_exempt.db")
-    first = jm.create_job(domain="audio", queue="default", job_type="audio_convert", payload={}, owner_user_id="7")
+    first = jobs.create_job(domain="audio", queue="default", job_type="audio_convert", payload={}, owner_user_id="7")
 
-    with pytest.raises(ValueError):
-        jm.create_job(domain="audio", queue="default", job_type="audio_convert", payload={}, owner_user_id="7")
+    for other in ({}, {"quota_exempt": True}):  # the quota exemption does not lift this limit
+        with pytest.raises(ValueError, match="maximum concurrent job limit"):
+            jobs.create_job(
+                domain="audio", queue="default", job_type="audio_convert", payload={}, owner_user_id="7", **other
+            )
 
-    exempt = jm.create_job(
+    exempt = jobs.create_job(
         domain="audio", queue="default", job_type="audio_transcribe", payload={},
         owner_user_id="7", priority=5, fair_share_exempt=True,
     )
@@ -43,8 +45,11 @@ def test_quota_exempt_skips_the_submit_quotas(jobs, monkeypatch, quota, refusal)
     monkeypatch.setenv(quota, "1")
     jobs.create_job(domain="audio", queue="default", job_type="audio_convert", payload={}, owner_user_id="7")
 
-    with pytest.raises(ValueError, match=refusal):
-        jobs.create_job(domain="audio", queue="default", job_type="audio_convert", payload={}, owner_user_id="7")
+    for other in ({}, {"fair_share_exempt": True}):  # the fair-share exemption does not lift this quota
+        with pytest.raises(ValueError, match=refusal):
+            jobs.create_job(
+                domain="audio", queue="default", job_type="audio_convert", payload={}, owner_user_id="7", **other
+            )
 
     exempt = jobs.create_job(
         domain="audio", queue="default", job_type="audio_transcribe", payload={}, owner_user_id="7", quota_exempt=True,

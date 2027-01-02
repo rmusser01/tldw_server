@@ -838,10 +838,13 @@ class SSEEvent:
 
 
 @dataclass(frozen=True, slots=True)
-class _SyncReadBudget:
+class _SyncTransportControls:
+    """Read limits and pacing for one sync HTTPX call, including its retries."""
+
     max_response_bytes: int | None = None
     on_response_chunk: Callable[[int], None] | None = None
     deadline: float | None = None
+    request_slot: Callable[[], AbstractContextManager[None]] | None = None
 
 
 class _AiohttpResponse:
@@ -1081,8 +1084,12 @@ class HttpxAdapter:
             cert_pinning=cert_pinning,
             configured_endpoint=configured_endpoint,
             sensitive_observability=sensitive_observability,
-            read_budget=_SyncReadBudget(max_response_bytes, on_response_chunk, deadline),
-            request_slot=request_slot,
+            controls=_SyncTransportControls(
+                max_response_bytes=max_response_bytes,
+                on_response_chunk=on_response_chunk,
+                deadline=deadline,
+                request_slot=request_slot,
+            ),
         )
 
     @_with_sensitive_http_log_context_async
@@ -4860,6 +4867,17 @@ def _validate_sync_deadline(deadline: float | None, client: httpx.Client | None,
             raise ValueError("deadline requires max_response_bytes and an owned client")
 
 
+def _record_http_success(method: str, url: str, status_code: int, started_at: float) -> None:
+    """Count one successful request and record how long it took."""
+    registry = get_metrics_registry()
+    registry.increment(
+        "http_client_requests_total", 1, labels=_http_metric_labels(method, url, status_code=status_code)
+    )
+    registry.observe(
+        "http_client_request_duration_seconds", time.time() - started_at, labels=_http_metric_labels(method, url)
+    )
+
+
 @_with_sensitive_http_log_context
 def _fetch_httpx_response(
     *,
@@ -4880,8 +4898,7 @@ def _fetch_httpx_response(
     cert_pinning: dict[str, set[str]] | None = None,
     configured_endpoint: ConfiguredEndpointScope | None = None,
     sensitive_observability: bool = False,
-    read_budget: _SyncReadBudget = _SyncReadBudget(),
-    request_slot: Callable[[], AbstractContextManager[None]] | None = None,
+    controls: _SyncTransportControls = _SyncTransportControls(),
 ) -> httpx.Response:
     """Sync httpx request with retries and egress enforcement.
 
@@ -4900,9 +4917,10 @@ def _fetch_httpx_response(
         raise RuntimeError("httpx is not available")  # noqa: TRY003
     if content is not None and (data is not None or json is not None or files is not None):
         raise ValueError("fetch: content cannot be combined with data, json or files")
-    max_response_bytes = read_budget.max_response_bytes
-    on_response_chunk = read_budget.on_response_chunk
-    deadline = read_budget.deadline
+    max_response_bytes = controls.max_response_bytes
+    on_response_chunk = controls.on_response_chunk
+    deadline = controls.deadline
+    request_slot = controls.request_slot
     _validate_sync_deadline(deadline, client, max_response_bytes)
     sensitive_observability = _effective_sensitive_observability(
         sensitive_observability
@@ -5145,25 +5163,7 @@ def _fetch_httpx_response(
                                 if sensitive_observability
                                 else response_url
                             )
-                            get_metrics_registry().increment(
-                                "http_client_requests_total",
-                                1,
-                                labels=_http_metric_labels(
-                                    method,
-                                    response_url,
-                                    status_code=int(
-                                        resp.status_code
-                                    ),
-                                ),
-                            )
-                            get_metrics_registry().observe(
-                                "http_client_request_duration_seconds",
-                                time.time() - t0,
-                                labels=_http_metric_labels(
-                                    method,
-                                    response_url,
-                                ),
-                            )
+                            _record_http_success(method, response_url, int(resp.status_code), t0)
                         except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
                             pass
                         with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
@@ -5341,6 +5341,37 @@ def _fetch_curl_simple(
         )
 
 
+def _extract_redirect_host(redirect_url: str) -> str:
+    try:
+        parsed = urlparse(redirect_url)
+        return (parsed.hostname or "").lower()
+    except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
+        return ""
+
+
+def _extract_redirect_port(redirect_url: str) -> int | None:
+    try:
+        parsed = urlparse(redirect_url)
+        if parsed.port is not None:
+            return int(parsed.port)
+        scheme = (parsed.scheme or "").lower()
+        if scheme == "https":
+            return 443
+        if scheme == "http":
+            return 80
+        return None
+    except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
+        return None
+
+
+def _extract_redirect_scheme(redirect_url: str) -> str:
+    try:
+        parsed = urlparse(redirect_url)
+        return (parsed.scheme or "").lower()
+    except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
+        return ""
+
+
 def fetch(*args, **kwargs):
     """Dual-mode fetch helper.
 
@@ -5424,34 +5455,6 @@ def fetch(*args, **kwargs):
 
     allow_cross_host = is_truthy(os.getenv("HTTP_ALLOW_CROSS_HOST_REDIRECTS", ""))
     allow_downgrade = _allow_scheme_downgrade()
-
-    def _extract_redirect_host(redirect_url: str) -> str:
-        try:
-            parsed = urlparse(redirect_url)
-            return (parsed.hostname or "").lower()
-        except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-            return ""
-
-    def _extract_redirect_port(redirect_url: str) -> int | None:
-        try:
-            parsed = urlparse(redirect_url)
-            if parsed.port is not None:
-                return int(parsed.port)
-            scheme = (parsed.scheme or "").lower()
-            if scheme == "https":
-                return 443
-            if scheme == "http":
-                return 80
-            return None
-        except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-            return None
-
-    def _extract_redirect_scheme(redirect_url: str) -> str:
-        try:
-            parsed = urlparse(redirect_url)
-            return (parsed.scheme or "").lower()
-        except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-            return ""
 
     def _clear_session_cookie_state(session: Any) -> None:
         for attr_name in ("cookies", "cookie_jar", "jar"):
