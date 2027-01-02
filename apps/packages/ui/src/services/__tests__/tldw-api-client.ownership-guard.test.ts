@@ -19,7 +19,7 @@ vi.mock("@/utils/safe-storage", () => ({
 }))
 
 import { TRANSITIONAL_DOMAIN_OVERLAPS } from "@/services/tldw/client-ownership"
-import { TldwApiClientBase } from "@/services/tldw/TldwApiClient"
+import { TldwApiClient, TldwApiClientBase } from "@/services/tldw/TldwApiClient"
 import {
   adminMethods,
   characterMethods,
@@ -28,9 +28,16 @@ import {
   mediaMethods,
   modelsAudioMethods,
   presentationsMethods,
+  prototypeWorkspaceMethods,
+  servicePromptMethods,
+  setupOnboardingMethods,
+  visualIdentityMethods,
+  webClipperMethods,
   workspaceApiMethods
 } from "@/services/tldw/domains"
+import { personalContextMethods } from "@/services/tldw/domains/personal-context"
 
+// One row per mixin the composition root applies. The key is the inventory's domain.
 const domainMethodSources = {
   admin: adminMethods,
   "workspace-api": workspaceApiMethods,
@@ -39,7 +46,13 @@ const domainMethodSources = {
   characters: characterMethods,
   collections: collectionsMethods,
   media: mediaMethods,
-  "chat-rag": chatRagMethods
+  "chat-rag": chatRagMethods,
+  "prototype-workspace": prototypeWorkspaceMethods,
+  "setup-onboarding": setupOnboardingMethods,
+  "web-clipper": webClipperMethods,
+  "visual-identity": visualIdentityMethods,
+  "service-prompt": servicePromptMethods,
+  "personal-context": personalContextMethods
 } as const
 
 describe("TldwApiClient ownership guard", () => {
@@ -63,5 +76,14 @@ describe("TldwApiClient ownership guard", () => {
       Object.entries(TRANSITIONAL_DOMAIN_OVERLAPS).map(([domain, methods]) => [domain, [...methods].sort()])
     )
     expect(actualOverlaps).toEqual(expectedOverlaps)
+  })
+
+  it("watches every mixin the composition root applies", () => {
+    const watched = new Set(
+      Object.values(domainMethodSources).flatMap((methods) => Object.getOwnPropertyNames(methods))
+    )
+    // The composed prototype holds what the mixins put there, and nothing else.
+    const applied = Object.getOwnPropertyNames(TldwApiClient.prototype).filter((name) => name !== "constructor")
+    expect(applied.filter((name) => !watched.has(name))).toEqual([])
   })
 })

@@ -67,6 +67,8 @@ TLDW_FRONTEND_GLOBS = [
     "apps/tldw-frontend/**",
     "apps/packages/ui/**",
     "apps/extension/**",
+    "apps/scripts/vitest-shared.mjs",
+    "apps/scripts/vitest-shared.d.mts",
     "apps/bun.lock",
     "apps/tldw-frontend/package-lock.json",
     "Helper_Scripts/ci/vitest_base_ratchet.py",
