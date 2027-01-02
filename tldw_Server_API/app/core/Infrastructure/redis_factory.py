@@ -995,13 +995,14 @@ class InMemoryAsyncRedis:
         with self._lock:
             return self._core.eval(script, num_keys, *args)
 
-    def pipeline(self):
-        return InMemoryAsyncPipeline(self)
+    def pipeline(self, transaction: bool = True):
+        return InMemoryAsyncPipeline(self, transaction=transaction)
 
 
 class InMemoryAsyncPipeline:
-    def __init__(self, redis_client: InMemoryAsyncRedis):
+    def __init__(self, redis_client: InMemoryAsyncRedis, transaction: bool = True):
         self._redis = redis_client
+        self._transaction = transaction
         self._ops: list[tuple[str, tuple[Any, ...]]] = []
 
     def incr(self, key: str, amount: int = 1):
@@ -1016,14 +1017,27 @@ class InMemoryAsyncPipeline:
         self._ops.append(("expire", (key, seconds)))
         return self
 
-    async def execute(self):
-        results = []
-        for name, args in self._ops:
-            method = getattr(self._redis, name)
-            result = await method(*args)
-            results.append(result)
-        self._ops.clear()
-        return results
+    def hgetall(self, key: str):
+        """Queue a sidecar read in the same order as the stream entries."""
+        self._ops.append(("hgetall", (key,)))
+        return self
+
+    async def execute(self, raise_on_error: bool = True):
+        results: list[Any] = []
+        try:
+            for name, args in self._ops:
+                method = getattr(self._redis, name)
+                try:
+                    result = await method(*args)
+                except Exception as exc:
+                    if raise_on_error:
+                        raise
+                    results.append(exc)
+                else:
+                    results.append(result)
+            return results
+        finally:
+            self._ops.clear()
 
 
 class InMemorySyncRedis:
