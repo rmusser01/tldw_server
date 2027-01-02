@@ -72,6 +72,12 @@ Notes:
 - The `extra_params` defaults above match the LuxTTS repo defaults.
 - If `module_path` is different, point it at your LuxTTS checkout.
 
+### Output sample rate
+
+By default, LuxTTS keeps the vocoder rate, normally 48 kHz. With `return_smooth` enabled the native rate is 24 kHz. Set `target_sample_rate` on the speech request to resample the waveform before streaming or encoding. For example, setting it to `24000` gives 24,000 mono samples per second without changing the pitch or playback speed. Raw PCM has no header, so configure the player for the same rate.
+
+The adapter also accepts `target_sample_rate`, `sample_rate` and `output_sample_rate` in `extra_params`, in that order after the top-level field. Supported targets in Hz are 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100 and 48000. Opus accepts 8000, 12000, 16000, 24000 and 48000 Hz.
+
 ### CPU-only baseline config
 
 Use this if you want a minimal CPU setup:
