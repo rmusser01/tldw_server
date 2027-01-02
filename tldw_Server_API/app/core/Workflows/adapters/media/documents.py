@@ -12,9 +12,13 @@ import asyncio
 import contextlib
 import json
 import re
+import threading
 import time
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
-from typing import Any
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
 from loguru import logger
@@ -28,11 +32,15 @@ from tldw_Server_API.app.core.Workflows.adapters._common import (
     resolve_workflow_file_uri,
 )
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
+from tldw_Server_API.app.core.Workflows.adapters.media import _ocr_execution
 from tldw_Server_API.app.core.Workflows.adapters.media._config import (
     DocumentTableExtractConfig,
     OCRConfig,
     PDFExtractConfig,
 )
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.base import OCRBackend
 
 _DOCUMENT_PATH_RESOLUTION_EXCEPTIONS = (
     OSError,
@@ -297,8 +305,13 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
     Output:
       - {text, format, blocks, tables, meta, warnings}
     """
-    # Check cancellation
-    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
+    # WorkflowEngine supplies a synchronous database read for cancellation.
+    check = context.get("is_cancelled")
+
+    def is_cancelled() -> bool:
+        return callable(check) and check()
+
+    if callable(check) and await asyncio.to_thread(is_cancelled):
         return {"__status__": "cancelled"}
 
     from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
@@ -338,6 +351,91 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
             "simulated": True,
         }
 
+    operation = partial(
+        _process_image,
+        image_uri=image_uri,
+        context=context,
+        config=config,
+        backend_name=backend_name,
+        language=language,
+        output_format=output_format,
+        prompt_preset=prompt_preset,
+    )
+    output = await _ocr_execution.run_bounded(operation, is_cancelled)
+    if callable(check) and await asyncio.to_thread(is_cancelled):
+        return {"__status__": "cancelled"}
+    if "error" in output or "__status__" in output:
+        return output
+
+    if bool(config.get("save_artifact")) and callable(context.get("add_artifact")):
+        try:
+            await _persist_ocr_artifact(output, output_format, context, is_cancelled)
+        except _DOCUMENT_NONCRITICAL_EXCEPTIONS:
+            logger.debug("OCR adapter: failed to persist artifact")
+        if callable(check) and await asyncio.to_thread(is_cancelled):
+            return {"__status__": "cancelled"}
+    return output
+
+
+def _publish_ocr_text(
+    step_id: str,
+    text: str,
+    cancelled: Callable[[], bool],
+    stopped: threading.Event,
+) -> tuple[Path, int] | None:
+    """Stage, atomically replace, and clean up the OCR artifact off the event loop."""
+    destination = resolve_artifacts_dir(step_id)
+    destination.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".ocr-", dir=destination) as directory:
+        source = Path(directory) / "ocr_result.txt"
+        source.write_text(text, encoding="utf-8")
+        if stopped.is_set() or cancelled():
+            return None
+        size = source.stat().st_size
+        path = source.replace(destination / source.name)
+        return path, size
+
+
+async def _persist_ocr_artifact(
+    output: dict[str, Any],
+    output_format: str,
+    context: dict[str, Any],
+    cancelled: Callable[[], bool],
+) -> None:
+    """Keep staging/replace/cleanup off-loop and register the artifact on the calling loop."""
+    step_id = str(context.get("step_run_id") or f"ocr_{int(time.time() * 1000)}")
+    stopped = threading.Event()
+    try:
+        published = await asyncio.to_thread(_publish_ocr_text, step_id, output.get("text") or "", cancelled, stopped)
+    finally:
+        stopped.set()
+    if published is None:
+        return
+    path, size = published
+    context["add_artifact"](
+        type="ocr_text",
+        uri=f"file://{path}",
+        size_bytes=size,
+        mime_type="text/plain",
+        metadata={
+            "backend": (output.get("meta") or {}).get("backend"),
+            "format": output.get("format") or output_format,
+        },
+    )
+
+
+def _process_image(
+    cancelled: Callable[[], bool],
+    *,
+    image_uri: str,
+    context: dict[str, Any],
+    config: dict[str, Any],
+    backend_name: str | None,
+    language: str,
+    output_format: str,
+    prompt_preset: str | None,
+) -> dict[str, Any]:
+    """Authorize and read the input on the same worker that invokes the synchronous backend."""
     # Resolve file URI to local path
     try:
         if image_uri.startswith("file://"):
@@ -357,9 +455,12 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
     # Read image bytes
     try:
         image_bytes = local_path.read_bytes()
-    except _DOCUMENT_FILE_IO_EXCEPTIONS:
-        logger.exception("OCR adapter: failed to read image")
+    except _DOCUMENT_FILE_IO_EXCEPTIONS as exc:
+        logger.warning("OCR adapter: failed to read image ({})", type(exc).__name__)
         return {"error": "image_read_error", "text": ""}
+
+    if cancelled():
+        return {"__status__": "cancelled"}
 
     # Get OCR backend
     try:
@@ -369,54 +470,46 @@ async def run_ocr_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
         if backend is None:
             return {"error": "ocr_backend_unavailable", "text": ""}
 
-        # Use structured OCR so default text requests also preserve backend warnings.
-        if hasattr(backend, "ocr_image_structured") and callable(backend.ocr_image_structured):
-            result = backend.ocr_image_structured(
-                image_bytes,
-                lang=language,
-                output_format=output_format,
-                prompt_preset=prompt_preset,
-            )
-            output = result.as_dict()
-            if output_format == "text" and not prompt_preset:
-                meta = dict(output.get("meta") or {})
-                meta.setdefault("backend", getattr(backend, "name", "unknown"))
-                meta.setdefault("language", language)
-                output["meta"] = meta
-        else:
-            text = backend.ocr_image(image_bytes, lang=language)
-            output = {
-                "text": text or "",
-                "format": "text",
-                "blocks": [],
-                "tables": [],
-                "meta": {"backend": getattr(backend, "name", "unknown"), "language": language},
-                "warnings": [],
-            }
-
-        # Optional artifact persistence
-        try:
-            if bool(config.get("save_artifact")) and callable(context.get("add_artifact")):
-                step_run_id = str(context.get("step_run_id") or "")
-                art_dir = resolve_artifacts_dir(step_run_id or f"ocr_{int(time.time()*1000)}")
-                art_dir.mkdir(parents=True, exist_ok=True)
-                fpath = art_dir / "ocr_result.txt"
-                fpath.write_text(output.get("text") or "", encoding="utf-8")
-                context["add_artifact"](
-                    type="ocr_text",
-                    uri=f"file://{fpath}",
-                    size_bytes=len((output.get("text") or "").encode("utf-8")),
-                    mime_type="text/plain",
-                    metadata={"backend": output.get("meta", {}).get("backend"), "format": output_format},
-                )
-        except _DOCUMENT_NONCRITICAL_EXCEPTIONS:
-            logger.debug("OCR adapter: failed to persist artifact")
-
-        return output
-
-    except _DOCUMENT_NONCRITICAL_EXCEPTIONS:
-        logger.exception("OCR adapter error")
+        return _ocr_execution.infer(
+            backend,
+            cancelled,
+            partial(_recognize, backend, image_bytes, language, output_format, prompt_preset),
+        )
+    except _DOCUMENT_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("OCR adapter error (backend={}, error_type={})", backend_name or "auto", type(exc).__name__)
         return {"error": "ocr_error", "text": ""}
+
+
+def _recognize(
+    backend: OCRBackend,
+    image_bytes: bytes,
+    language: str,
+    output_format: str,
+    prompt_preset: str | None,
+) -> dict[str, Any]:
+    """Pass through structured results or wrap the plain-text result for workflow consumers."""
+    if callable(getattr(backend, "ocr_image_structured", None)):
+        output = backend.ocr_image_structured(
+            image_bytes,
+            lang=language,
+            output_format=output_format,
+            prompt_preset=prompt_preset,
+        ).as_dict()
+        if output_format == "text" and not prompt_preset:
+            meta = dict(output.get("meta") or {})
+            meta.setdefault("backend", getattr(backend, "name", "unknown"))
+            meta.setdefault("language", language)
+            output["meta"] = meta
+        return output
+    text = backend.ocr_image(image_bytes, lang=language)
+    return {
+        "text": text or "",
+        "format": "text",
+        "blocks": [],
+        "tables": [],
+        "meta": {"backend": getattr(backend, "name", "unknown"), "language": language},
+        "warnings": [],
+    }
 
 
 @registry.register(
