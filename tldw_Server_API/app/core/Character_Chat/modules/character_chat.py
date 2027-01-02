@@ -1177,7 +1177,8 @@ def search_conversations_by_title_query(
         return []
 
 
-# The messages are already saved here, so an error would invite a retry that duplicates them.
+# Standalone posts are already saved here, so an error would invite a retry that duplicates them.
+# Inside a caller's publication, a refused update still makes that transaction roll back.
 _METADATA_BUMP_EXCEPTIONS = (CharactersRAGDBError, InputError, BackendDatabaseError, sqlite3.Error)
 
 
@@ -1214,7 +1215,7 @@ def _bump_conversation_metadata(
                     'Non-fatal: failed to bump conversation metadata for {} after {} attempts: {}',
                     conversation_id,
                     attempt,
-                    conv_exc,
+                    type(conv_exc).__name__,
                 )
                 return
         except _METADATA_BUMP_EXCEPTIONS as conv_exc:
@@ -1393,7 +1394,7 @@ def post_character_completion(
         with get_message_publication_lock(conversation_id), db.transaction() as conn:
             # The chat may have moved to a workspace or been deleted while the reply was generated.
             if not db.conversation_store.lock_owned_global_conversation(
-                conversation_id, str(owner_user_id), conn=conn
+                conversation_id, str(owner_user_id).strip(), conn=conn
             ):
                 raise NotFoundError("Conversation not found")
             count = store.count_messages_for_conversation(conversation_id)
