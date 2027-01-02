@@ -35,7 +35,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 )
 from tldw_Server_API.app.core.Chat.knowledge_save import visible_knowledge_text
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator, _tokenize_sqlite_fts_query
+from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
 from tldw_Server_API.app.core.DB_Management.chacha.chat_history_queries import (
     get_chat_history_metadata,
     search_chat_history,
@@ -527,50 +527,43 @@ def _is_strict_fts_query(query: str) -> bool:
     return _has_explicit_fts_syntax(query) and _MEDIA_PROSE_RE.search(re.sub(r'"[^"]*"', " ", query)) is None
 
 
-# A minus directly before a bracket excludes the group. Quoted text is consumed whole and stays as it is.
-_FTS_TEXT_OPERATOR_RE = re.compile(r'"(?:[^"]|"")*"|[&|]|(?<!\S)-(?=\()')
-_FTS_TEXT_OPERATORS = {"&": " ", "|": " OR ", "-": "NOT "}
-_FTS_BOOLEAN_OPERATORS = frozenset({"AND", "OR", "NOT"})
+# A PostgreSQL operator, or a word or quoted phrase with its minus and column name. "AT&T" is one word.
+_FTS_WORD_RE = re.compile(
+    r'([&|])|([-!]?(?:[A-Za-z_]\w*:(?!\*))?)("(?:[^"]|"")*"\*?|(?:[^\s&|]|&(?=\w))+)'
+)
+_FTS_LABEL_RE = re.compile(r"([A-Za-z_]\w*):")
 
 
 def _explicit_sqlite_fts_query(query: str, columns: dict[str, str]) -> str:
-    """Translate deliberate search syntax, and keep brackets and "&" that are part of the text as text.
+    """Translate deliberate search syntax, with brackets, "+" and "AT&T" as ordinary text.
 
-    The translator reads "&" as PostgreSQL syntax and every bracket as a group, but FTS5 rejects a group next to a
-    word without an operator between them. "Act (1990)" and "AT&T" would find nothing.
+    The shared translator reads them as operators. FTS5 then rejects "Act (1990) penalties", and "AT&T" finds nothing.
     """
-    query = _FTS_TEXT_OPERATOR_RE.sub(lambda match: _FTS_TEXT_OPERATORS.get(match[0], match[0]), query)
-    parts = _tokenize_sqlite_fts_query(query)
-
-    def opens_group(before: str) -> bool:
-        return before in {"NOT", "NEAR"} or (before.endswith(":") and before.strip("-:").lower() in columns)
-
-    # Brackets group something only around an operator, or after NOT, NEAR or a column name.
-    text_brackets: set[int] = set()
-    opened: list[list[Any]] = []
-    for index, part in enumerate(parts):
-        if part == "(":
-            opened.append([index, index > 0 and opens_group(parts[index - 1]), False])
-        elif part in _FTS_BOOLEAN_OPERATORS and opened:
-            opened[-1][2] = True
-        elif part == ")":
-            start, named, has_operator = opened.pop() if opened else (index, False, False)
-            if not named and not has_operator:
-                text_brackets |= {start, index}
-            elif opened:
-                opened[-1][2] = opened[-1][2] or has_operator
-    text_brackets.update(start for start, _, _ in opened)
-
+    # ponytail: "(a OR b) c" does not group; use the shared translator alone once it accepts brackets in text.
     words: list[str] = []
-    for index, part in enumerate(parts):
-        if index in text_brackets:
+    for operator, scope, text in _FTS_WORD_RE.findall(query):
+        if operator:
+            if operator == "|":
+                words.append("OR")
             continue
-        before = words[-1] if words else "("
-        if (
-            part == "(" and before not in _FTS_BOOLEAN_OPERATORS | {"(", "+"} and not opens_group(before)
-        ) or (before == ")" and part not in _FTS_BOOLEAN_OPERATORS | {")", "+", "("}):
-            words.append("AND")
-        words.append(part)
+        # Labels such as "Note:" and punctuation add nothing to look for. An operator still needs its operand.
+        label = _FTS_LABEL_RE.fullmatch(text)
+        if label and label[1].lower() not in columns:
+            continue
+        if words and words[-1] not in {"AND", "OR", "NOT"} and not re.search(r"[^\W_]", text):
+            continue
+        scope = scope.replace("!", "-")
+        if text.endswith(":*"):
+            text = text[:-2] + "*"
+        if re.search(r'[()+<!&"]', text) and not re.fullmatch(r'"(?:[^"]|"")*"\*?', text):
+            if scope == "-" and text.startswith("(") and words:
+                # A minus before a bracket excludes all its words, not only the first.
+                if words[-1] != "NOT":
+                    words.append("NOT")
+                scope = ""
+            prefix = "*" if text.endswith("*") else ""
+            text = '"' + text.removesuffix("*").replace('"', '""') + '"' + prefix
+        words.append(scope + text)
     return FTSQueryTranslator.normalize_query(" ".join(words), "sqlite", columns)
 
 

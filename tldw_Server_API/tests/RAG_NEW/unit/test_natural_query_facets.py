@@ -343,20 +343,25 @@ async def test_title_and_content_scopes_search_their_own_column(media_database):
 
 STATUTE = (
     "Penalties under the Clean Air Act (1990) cover emissions. AT&T signed a consent decree. "
-    "The R&D policy (1984) stands. Section 309(a) asks for good cause."
+    "The R&D policy (1984) stands. Section 309(a) asks for good cause. Storage of solar power."
 )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("query", [
     "Clean Air Act (1990) penalties", "(1990) penalties", "Act (1990) (emissions) penalties", "emissions (penalties",
-    "Section 309(a) AND penalties", 'Section 309(a) "good cause"', "emissions (%) AND penalties",
+    "Section 309(a) AND penalties", 'Section 309(a) "good cause"', "emissions (%) AND penalties", '"good cause (penalties',
     'AT&T "consent decree"', '"AT&T" AND decree', "R&D policy (1984)", "R&D AND policy", "policy & (roses | 1984)",
-    "penalties (emissions OR roses)", "(emissions OR roses) penalties", "(roses OR emissions) (penalties OR tulips)",
-    "penalties (emissions OR roses", "penalties NOT (roses OR tulips)", "penalties -(roses emissions)",
-    "content:penalties (1990)", "content:(penalties emissions) (1990)", "NEAR(Clean Act) penalties",
+    "penalties (emissions OR roses)", "(emissions OR roses) penalties", "(emissions OR roses) Penalties:",
+    "Question: (emissions OR roses)", "penalties (emissions OR roses", "penalties (cover) decree",
+    "solar + storage (1990)", 'solar + storage "consent decree"', 'solar <-> storage "consent decree"',
+    "penalties NOT (roses OR tulips)", "penalties -(roses emissions)", "(emissions | roses) & !tulips",
+    "emissions & penalt:*", "(penalt*", "!penalties (1990)", "penalties !roses (1990)",
+    "content:penalties (1990)", "content:(penalties emissions) (1990)", "emissions content:(penalties decree)",
+    "(penalties -roses (%) decree", "(penalties -roses + decree", "(penalties -roses Note: decree", "(penalties&!roses",
+    "Note: (%) OR penalties", "penalties NOT -(roses tulips)",
 ])
-async def test_brackets_and_ampersands_keep_their_meaning_in_a_deliberate_search(media_database, query):
+async def test_brackets_and_ampersands_stay_text_in_a_deliberate_search(media_database, query):
     add_policy(media_database, title="Statute", content=STATUTE)
     docs = await media_retriever(media_database).retrieve(query)
     assert [doc.content for doc in docs] == [STATUTE]
@@ -364,9 +369,9 @@ async def test_brackets_and_ampersands_keep_their_meaning_in_a_deliberate_search
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("query", [
-    "Clean Air Act (1991) penalties", "penalties (roses OR tulips)", "(roses OR tulips) penalties",
-    "penalties NOT (emissions OR roses)", "penalties -(emissions decree)", "penalties -(emissions decree) policy",
-    'AT&T "consent order"', "R&D AND roses",
+    "Clean Air Act (1991) penalties", "penalties (roses OR tulips)", "Section 309(cause) AND penalties",
+    "penalties NOT (emissions OR roses)", "penalties -(emissions decree)", "penalties -emissions (1990)",
+    "penalties & !emissions (1990)", 'AT&T "consent order"', "R&D AND roses", "consent&cause AND penalties",
 ])
 async def test_brackets_and_ampersands_do_not_widen_a_deliberate_search(media_database, query):
     add_policy(media_database, title="Statute", content=STATUTE)
@@ -375,10 +380,10 @@ async def test_brackets_and_ampersands_do_not_widen_a_deliberate_search(media_da
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("query", "found"), [
-    ("content:penalties (1990)", True), ("title:(clean statute)", True), ("title:statute (penalties OR roses)", True),
-    ("title:(statute emissions)", False), ("content:penalties (1991)", False),
+    ("content:penalties (1990)", True), ("title:(clean statute)", True), ("title:statute content:(penalties emissions)", True),
+    ("content:solar + storage", True), ("title:(emissions statute)", False), ("content:penalties (1991)", False),
 ])
-async def test_brackets_keep_their_meaning_in_a_scoped_source_search(media_database, query, found):
+async def test_brackets_stay_text_in_a_scoped_source_search(media_database, query, found):
     media_id = add_policy(media_database, title="Clean statute", content=STATUTE)
     docs = await media_retriever(media_database, "media").retrieve(query)
     assert [doc.id for doc in docs] == ([str(media_id)] if found else [])
