@@ -966,8 +966,21 @@ class VibeVoiceAdapter(TTSAdapter):
             channels=1
         )
 
+        temporary = voice_reference_path and voice_reference_path not in self.available_voices.values()
+        engine_owns_reference = False
+
+        def remove_reference() -> None:
+            if temporary and voice_reference_path:
+                try:
+                    Path(voice_reference_path).unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("VibeVoice reference cleanup failed ({})", type(exc).__name__)
+
         try:
-            async with hold_tts_engine(self._model_state_lock) as run:
+            async with hold_tts_engine(
+                self._model_state_lock, close=remove_reference if temporary else None,
+            ) as run:
+                engine_owns_reference = True
                 expected_variant = gen_config.get("model_variant")
                 if expected_variant and expected_variant != self.variant:
                     await self._reload_model_for_variant(str(expected_variant))
@@ -992,22 +1005,6 @@ class VibeVoiceAdapter(TTSAdapter):
                 if isinstance(req_mapping, dict):
                     merged_mapping = {**(merged_mapping or {}), **req_mapping}
 
-                # Prepare voice samples list ordered by speaker index expected by VibeVoice
-                voice_samples = self._build_voice_samples(
-                    input_data["text"],
-                    voice_reference_path,
-                    voice,
-                    merged_mapping,
-                )
-
-                # Prepare inputs for the model
-                inputs = self.processor(
-                    text=[input_data["text"]],  # Wrap in list for batch
-                    voice_samples=[voice_samples] if voice_samples else None,
-                    padding=True,
-                    return_tensors="pt",
-                    return_attention_mask=True
-                )
                 torch_mod = _get_torch(allow_import=True)
                 if torch_mod is None:
                     raise TTSProviderNotConfiguredError(
@@ -1015,23 +1012,12 @@ class VibeVoiceAdapter(TTSAdapter):
                         provider=self.provider_name,
                     )
 
-                # Move tensors to device
-                for k, v in inputs.items():
-                    if torch_mod.is_tensor(v):
-                        inputs[k] = v.to(self.device)
-
                 # Prepare generation config from gen_config parameter
                 cfg_scale = gen_config.get("cfg_scale", self.default_cfg_scale)
                 temperature = gen_config.get("temperature", self.default_temperature)
                 top_p = gen_config.get("top_p", self.default_top_p)
                 top_k = gen_config.get("top_k", self.default_top_k)
                 seed = gen_config.get("seed")
-
-                # Set seed for reproducibility
-                if seed is not None:
-                    torch_mod.manual_seed(seed)
-                    if self.device == "cuda" and _torch_cuda_available(allow_import=False):
-                        torch_mod.cuda.manual_seed(seed)
 
                 # Create generation config
                 generation_config = {
@@ -1044,10 +1030,43 @@ class VibeVoiceAdapter(TTSAdapter):
                 if top_k > 0:
                     generation_config['top_k'] = top_k
 
+                def _prepare_inputs():
+                    """Read reference samples and construct input tensors on the worker."""
+                    # Prepare voice samples list ordered by speaker index expected by VibeVoice
+                    voice_samples = self._build_voice_samples(
+                        input_data["text"],
+                        voice_reference_path,
+                        voice,
+                        merged_mapping,
+                    )
+
+                    # Prepare inputs for the model
+                    inputs = self.processor(
+                        text=[input_data["text"]],  # Wrap in list for batch
+                        voice_samples=[voice_samples] if voice_samples else None,
+                        padding=True,
+                        return_tensors="pt",
+                        return_attention_mask=True
+                    )
+                    # Move tensors to device
+                    for k, v in inputs.items():
+                        if torch_mod.is_tensor(v):
+                            inputs[k] = v.to(self.device)
+
+                    return inputs, bool(voice_samples)
+
+                inputs, is_prefill = await run(_prepare_inputs)
+
                 def _generate_outputs():
                     """Run VibeVoice generation with cancellation and bounded token output."""
                     with torch_mod.no_grad():
                         self._check_cancellation()
+                        # Set seed for reproducibility
+                        if seed is not None:
+                            torch_mod.manual_seed(seed)
+                            if self.device == "cuda" and _torch_cuda_available(allow_import=False):
+                                torch_mod.cuda.manual_seed(seed)
+
                         self.model.set_ddpm_inference_steps(
                             num_steps=gen_config.get("diffusion_steps", self.default_diffusion_steps),
                         )
@@ -1058,7 +1077,7 @@ class VibeVoiceAdapter(TTSAdapter):
                             cfg_scale=cfg_scale,
                             tokenizer=self.processor.tokenizer,
                             generation_config=generation_config,
-                            is_prefill=bool(voice_samples),
+                            is_prefill=is_prefill,
                             refresh_negative=True,
                             show_progress_bar=False,
                             verbose=False
@@ -1074,7 +1093,7 @@ class VibeVoiceAdapter(TTSAdapter):
                         "Failed to generate audio",
                         provider=self.provider_name
                     )
-                audio_array = outputs.speech_outputs[0].cpu().numpy()
+                audio_array = await run(lambda: outputs.speech_outputs[0].cpu().numpy())
 
             # Stream the materialized audio outside the model-state lock so slow
             # clients do not block later generations or model variant reloads.
@@ -1110,14 +1129,8 @@ class VibeVoiceAdapter(TTSAdapter):
             ) from e
         finally:
             writer.close()
-            # Clean up voice reference file if used (but not custom voices from Voices folder)
-            if voice_reference_path and voice_reference_path not in self.available_voices.values():
-                try:
-                    from pathlib import Path
-                    Path(voice_reference_path).unlink(missing_ok=True)
-                    logger.debug(f"Cleaned up temporary voice reference: {voice_reference_path}")
-                except _VIBEVOICE_NONCRITICAL_EXCEPTIONS as e:
-                    logger.warning(f"Failed to clean up voice reference: {e}")
+            if not engine_owns_reference:
+                remove_reference()
 
     async def _generate_complete_vibevoice(
         self,
