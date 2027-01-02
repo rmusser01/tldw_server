@@ -19,7 +19,6 @@ from loguru import logger
 from starlette.responses import JSONResponse
 
 import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
-import tldw_Server_API.app.core.Ingestion_Media_Processing.download_utils as _download_utils
 import tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing as _input_sourcing
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import propagate_billing_headers, require_within_limit
@@ -58,6 +57,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import
     resolve_chunking_options_and_plan,
     uses_hierarchical_chunking,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.download_batch import download_urls
 from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import (
     TempDirManager,
     first_saved_filename,
@@ -230,20 +230,8 @@ async def process_pdfs_endpoint(
 
         # ---- Handle URL inputs via shared downloader ----
         if form_data.urls:
-            download_url_async = _download_utils.download_url_async
-            download_tasks = [
-                download_url_async(
-                    client=None,
-                    url=url,
-                    target_dir=temp_dir_path,
-                    allowed_extensions={".pdf"},
-                    check_extension=True,
-                )
-                for url in form_data.urls
-            ]
-            download_results = await asyncio.gather(
-                *download_tasks,
-                return_exceptions=True,
+            download_results = await download_urls(
+                form_data.urls, target_dir=temp_dir_path, allowed_extensions={".pdf"}
             )
 
             for url, result in zip(form_data.urls, download_results):
