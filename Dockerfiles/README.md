@@ -248,7 +248,14 @@ For the full CI/CD pipeline details (workflow triggers, tagging conventions, att
 - The API image is direct-run friendly.
 - WebUI and Admin UI remain locally buildable and compose-first unless the
   operator supplies compatible runtime wiring.
-- `BYOK_ENCRYPTION_KEY` is only auto-generated for fresh auth databases. When reusing an existing auth DB or volume with encrypted provider secrets, keep the prior key (or rotate via `BYOK_SECONDARY_ENCRYPTION_KEY`) instead of starting with a blank placeholder.
+- When `BYOK_ENCRYPTION_KEY` is blank or a placeholder, first run checks both user
+  and organization provider secrets before writing the env file. The default
+  `sqlite:///./Databases/users.db` resolves relative to the application working
+  directory. A new store or one with no provider secrets can receive a generated key.
+  Startup stops if encrypted rows exist, inspection fails, or an AuthNZ initialization
+  marker exists but the database file is missing. Verify the volume mount and
+  restore the original key. For rotation, supply the new primary key and retain
+  the old key in `BYOK_SECONDARY_ENCRYPTION_KEY`.
 
 ## Notes
 

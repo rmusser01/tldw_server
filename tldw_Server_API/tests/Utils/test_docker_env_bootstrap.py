@@ -210,9 +210,10 @@ def test_make_bootstrap_and_container_entrypoint_keep_production_key(tmp_path, m
             TLDW_ENV_FILE=str(dest),
             TLDW_AUTH_MARKER_DIR=str(tmp_path / "markers"),
             PYTHON_BIN=sys.executable,
+            PYTHONPATH=str(ROOT),
             TLDW_RUN_AUTH_INIT_ON_START="0",
         )
-        result = _run([shutil.which("sh"), str(ENTRYPOINT), "true"], child_env, ROOT)
+        result = _run([shutil.which("sh"), str(ENTRYPOINT), "true"], child_env, tmp_path)
         assert result.returncode == 0, result.stderr
         persisted = _value(dest, "SINGLE_USER_API_KEY")
         _production_accepts(persisted, monkeypatch)
@@ -230,10 +231,11 @@ def test_short_existing_entrypoint_value_is_never_rotated(tmp_path):
         "HOME": str(tmp_path),
         "TLDW_ENV_FILE": str(dest),
         "PYTHON_BIN": sys.executable,
+        "PYTHONPATH": str(ROOT),
         "TLDW_RUN_AUTH_INIT_ON_START": "0",
         "TLDW_AUTH_MARKER_DIR": str(tmp_path / "markers"),
     }
-    result = _run([shutil.which("sh"), str(ENTRYPOINT), "true"], child_env, ROOT)
+    result = _run([shutil.which("sh"), str(ENTRYPOINT), "true"], child_env, tmp_path)
     assert result.returncode != 0
     assert _value(dest, "SINGLE_USER_API_KEY") == existing
     assert existing not in result.stdout + result.stderr
