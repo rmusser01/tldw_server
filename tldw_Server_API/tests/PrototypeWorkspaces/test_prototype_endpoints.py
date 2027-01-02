@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import secrets
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -181,17 +182,15 @@ def test_services(monkeypatch, repo, tmp_path):
     )
     from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
 
-    PrototypePreviewBroker._records.clear()
-    PrototypePreviewBroker._active_scope_handles.clear()
-
+    preview_secret = secrets.token_urlsafe(32)
     preview_broker = PrototypePreviewBroker(
         repo=repo,
         base_preview_path="/api/v1/prototype-previews",
-        signing_secret="preview-test-secret",
+        signing_secret=preview_secret,
     )
     access_service = PrototypeAccessService(
         repo,
-        signing_secret="session-test-secret",
+        signing_secret=secrets.token_urlsafe(32),
     )
     service = PrototypeWorkspaceService(
         repo=repo,
@@ -213,6 +212,7 @@ def test_services(monkeypatch, repo, tmp_path):
         service=service,
         access_service=access_service,
         preview_broker=preview_broker,
+        preview_secret=preview_secret,
         jobs_service=jobs_service,
     )
 
@@ -433,9 +433,14 @@ class TestPrototypeWorkspaceEndpoints:
         monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({1}))
         refused = client.post("/api/v1/prototype-sessions", json=body)
         assert refused.status_code == 403
-        _assert_prototype_error(refused, category="inactive_session", frontend_state="session_inactive", retryable=False)
+        _assert_prototype_error(
+            refused, category="inactive_session", frontend_state="session_inactive", retryable=False
+        )
         monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())
-        assert client.post("/api/v1/prototype-sessions", json={**body, "request_nonce": "req_blocked_owner_2"}).status_code == 202
+        assert (
+            client.post("/api/v1/prototype-sessions", json={**body, "request_nonce": "req_blocked_owner_2"}).status_code
+            == 202
+        )
 
     def test_revoked_collaborator_session_token_returns_403(
         self,
@@ -1154,9 +1159,7 @@ class TestPrototypeWorkspaceEndpoints:
             frontend_state="conflict",
             retryable=False,
         )
-        assert review.json()["detail"]["message"] == (
-            "Prototype promotion request is not pending: rejected"
-        )
+        assert review.json()["detail"]["message"] == ("Prototype promotion request is not pending: rejected")
 
     def test_preview_grant_renewal_returns_updated_expiry(
         self,
@@ -1184,11 +1187,14 @@ class TestPrototypeWorkspaceEndpoints:
         assert body["preview_url"].startswith(f"/api/v1/prototype-previews/{preview_grant['preview_handle']}?")
         assert body["token"]
 
-    def test_preview_grant_renewal_recovers_after_broker_memory_clear(
+    def test_preview_grant_renewal_recovers_with_fresh_broker(
         self,
         client: TestClient,
         test_services: SimpleNamespace,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        from tldw_Server_API.app.api.v1.endpoints import prototype_workspaces
+
         workspace, seed_snapshot = _seed_workspace(test_services, title="Preview renewal recovered")
         preview_grant = _run(
             test_services.preview_broker.issue_preview_grant(
@@ -1197,9 +1203,10 @@ class TestPrototypeWorkspaceEndpoints:
                 runtime_target_url="runtime://canonical/preview-renewal-recovered",
             )
         )
-        broker_cls = type(test_services.preview_broker)
-        broker_cls._records.clear()
-        broker_cls._active_scope_handles.clear()
+        new_broker = type(test_services.preview_broker)(
+            repo=test_services.repo, signing_secret=test_services.preview_secret
+        )
+        monkeypatch.setattr(prototype_workspaces, "_get_preview_broker", lambda: new_broker)
 
         renewed = client.post(
             f"/api/v1/prototype-previews/{preview_grant['preview_handle']}/renew",
@@ -1240,13 +1247,13 @@ class TestPrototypeWorkspaceEndpoints:
         broker_module = importlib.import_module("tldw_Server_API.app.core.Prototype_Workspaces.preview_broker")
         missing_handle_error = getattr(broker_module, "PrototypePreviewHandleNotFound", RuntimeError)
 
-        def fake_record(_preview_handle: str) -> dict[str, str]:
+        async def fake_record(_preview_handle: str) -> dict[str, str]:
             return {"prototype_workspace_id": workspace["id"]}
 
         async def fake_renew(_preview_handle: str) -> dict[str, str]:
             raise missing_handle_error("preview handle disappeared")
 
-        monkeypatch.setattr(test_services.preview_broker, "get_preview_record", fake_record)
+        monkeypatch.setattr(test_services.preview_broker, "get_preview_record_async", fake_record)
         monkeypatch.setattr(test_services.preview_broker, "renew_preview_grant", fake_renew)
 
         renewed = client.post(
@@ -1271,13 +1278,13 @@ class TestPrototypeWorkspaceEndpoints:
     ) -> None:
         workspace, _seed_snapshot = _seed_workspace(test_services, title="Preview renewal conflict")
 
-        def fake_record(_preview_handle: str) -> dict[str, str]:
+        async def fake_record(_preview_handle: str) -> dict[str, str]:
             return {"prototype_workspace_id": workspace["id"]}
 
         async def fake_renew(_preview_handle: str) -> dict[str, str]:
             raise RuntimeError("runtime target leaked: http://internal-preview-host")
 
-        monkeypatch.setattr(test_services.preview_broker, "get_preview_record", fake_record)
+        monkeypatch.setattr(test_services.preview_broker, "get_preview_record_async", fake_record)
         monkeypatch.setattr(test_services.preview_broker, "renew_preview_grant", fake_renew)
 
         renewed = client.post(
@@ -1293,6 +1300,35 @@ class TestPrototypeWorkspaceEndpoints:
             retryable=True,
         )
         assert renewed.json()["detail"]["message"] == "Prototype preview renewal conflict; please retry"
+
+    def test_purged_preview_renewal_matches_unknown_handle(
+        self,
+        client: TestClient,
+        test_services: SimpleNamespace,
+    ) -> None:
+        workspace, snapshot = _seed_workspace(test_services, title="Preview cleanup")
+        broker = test_services.preview_broker
+        grant = _run(
+            broker.issue_preview_grant(
+                prototype_workspace_id=workspace["id"],
+                snapshot_id=snapshot["snapshot_id"],
+                runtime_target_url="runtime://canonical/cleanup",
+            )
+        )
+        handle = grant["preview_handle"]
+        assert _run(broker.revoke_preview_handle(handle))
+        assert _run(broker.get_preview_record_async(handle))["is_active"] is False
+        _run(
+            test_services.repo.cleanup_retained_state(
+                inactive_preview_before=(datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat(),
+            )
+        )
+        assert _run(test_services.repo.get_preview_handle_record(handle)) is None
+
+        purged = client.post(f"/api/v1/prototype-previews/{handle}/renew", json={})
+        unknown = client.post("/api/v1/prototype-previews/unknown/renew", json={})
+        assert purged.status_code == unknown.status_code == 404
+        assert purged.json() == unknown.json()
 
     def test_revoked_preview_grant_renewal_returns_404(
         self,
@@ -1395,3 +1431,48 @@ class TestPrototypeWorkspaceEndpoints:
         assert body["prototype_workspace_id"] == workspace["id"]
         assert body["candidate_snapshot_id"] == candidate_snapshot["snapshot_id"]
         assert body["canonical_snapshot_id"] == fresh_canonical["snapshot_id"]
+
+
+@pytest.mark.parametrize("external", [False, True], ids=["owner", "external"])
+def test_branch_job_survives_promotion_between_session_and_enqueue(client, test_services, monkeypatch, external):
+    """The bootstrap worker acts on the session accepted by the route, even after promotion."""
+    from tldw_Server_API.app.core.Prototype_Workspaces.jobs_worker import handle_prototype_job
+
+    workspace, seed = _seed_workspace(test_services)
+    workspace_id = workspace["id"]
+    route = f"/api/v1/prototype-workspaces/{workspace_id}/sessions"
+    body = {"request_nonce": "promote-between-calls"}
+    if external:
+        access = _seed_external_access(test_services, prototype_workspace_id=workspace_id)
+        body["session_token"] = access.session_token
+        route = "/api/v1/prototype-sessions"
+
+    jobs = test_services.jobs_service
+    enqueue = jobs.enqueue_branch_session_bootstrap
+    queued = []
+
+    async def advance_then_enqueue(**kwargs):
+        current = await test_services.repo.create_snapshot(
+            prototype_workspace_id=workspace_id, snapshot_id="later", created_by_user_id=1
+        )
+        await test_services.repo.update_workspace_state(
+            workspace_id,
+            canonical_snapshot_id=current["snapshot_id"],
+            last_known_good_snapshot_id=current["snapshot_id"],
+        )
+        job = await enqueue(**kwargs)
+        queued.append(job)
+        return job
+
+    monkeypatch.setattr(jobs, "enqueue_branch_session_bootstrap", advance_then_enqueue)
+    response = client.post(route, json=body)
+    assert response.status_code == 202
+    (job,) = queued
+    result = _run(handle_prototype_job(job, service=test_services.service))
+    returned_id = response.json()["prototype_session_id"]
+    assert result["session_id"] == returned_id
+    assert not result["created"]
+    assert job["payload"]["prototype_session_id"] == returned_id
+    assert job["payload"]["base_snapshot_id"] == seed["snapshot_id"]
+    sessions = _run(test_services.repo.list_sessions_for_workspace(workspace_id))
+    assert [session["id"] for session in sessions] == [returned_id]

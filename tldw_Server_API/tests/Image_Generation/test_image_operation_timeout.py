@@ -6,8 +6,10 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
+from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.Image_Generation.adapters import image_format_utils
 from tldw_Server_API.app.core.Image_Generation.adapters import modelstudio_image_adapter as modelstudio
 from tldw_Server_API.app.core.Image_Generation.adapters import novita_image_adapter as novita
@@ -17,6 +19,10 @@ from tldw_Server_API.app.core.Image_Generation.exceptions import ImageGeneration
 SUBMITTED = {"task_id": "job"}
 PENDING = {"status": "pending", "message": "in queue"}
 READY = {"output": {"task_status": "succeeded", "images": [{"image": {"url": "https://cdn.aliyuncs.com/a.png"}}]}}
+SYNC_UNSUPPORTED = httpx.Response(
+    403,
+    json={"code": "AccessDenied", "message": "Current user api does not support synchronous calls."},
+)
 PNG = b"\x89PNG\r\n\x1a\nabc"
 
 
@@ -44,12 +50,22 @@ class _Provider:
         monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: self.now, sleep=self.sleep))
         monkeypatch.setattr(module, "fetch_json", self.fetch)
         monkeypatch.setattr(module, "fetch_image_bytes", self.fetch)
+        if module is modelstudio:
+            monkeypatch.setattr(http_client, "fetch", self.fetch_http)
         monkeypatch.setattr(modelstudio, "evaluate_url_policy", lambda *_a, **_kw: SimpleNamespace(allowed=True))
         self.adapter = novita.NovitaImageAdapter() if module is novita else modelstudio.ModelStudioImageAdapter()
 
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
         self.now += seconds
+
+    def fetch_http(
+        self, url: str, *, method: str = "POST", timeout: float, deadline: float | None = None, **kwargs: Any
+    ) -> httpx.Response:
+        result = self.fetch(url, method=method, timeout=timeout, deadline=deadline, **kwargs)
+        if isinstance(result, httpx.Response):
+            return result
+        return httpx.Response(200, json=result)
 
     def fetch(
         self, url: str, *, method: str = "download", timeout: float, deadline: float | None = None, **kwargs: Any
@@ -128,7 +144,7 @@ def test_remote_cancellation_is_terminal(provider: _Provider) -> None:
 
 def test_modelstudio_auto_shares_budget_with_async_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     provider = _Provider(monkeypatch, modelstudio)
-    result = provider.generate((6, RuntimeError()), (1, SUBMITTED), (1, READY), (1, (PNG, "image/png")), mode="auto")
+    result = provider.generate((6, SYNC_UNSUPPORTED), (1, SUBMITTED), (1, READY), (1, (PNG, "image/png")), mode="auto")
     assert result.content == PNG  # nosec B101
     assert provider.calls == [("POST", 10, 110), ("POST", 4, 110), ("GET", 3, 110), ("download", 2, 110)]  # nosec B101
 
@@ -182,5 +198,5 @@ def test_inline_result_must_be_ready_before_deadline(provider: _Provider, monkey
 def test_auto_mode_async_timeout_keeps_timeout_message(monkeypatch: pytest.MonkeyPatch) -> None:
     provider = _Provider(monkeypatch, modelstudio)
     with pytest.raises(ImageGenerationError, match="timed out"):
-        provider.generate((8, RuntimeError()), (1, SUBMITTED), (1, PENDING), mode="auto")
+        provider.generate((8, SYNC_UNSUPPORTED), (1, SUBMITTED), (1, PENDING), mode="auto")
     assert not provider.sleeps  # nosec B101

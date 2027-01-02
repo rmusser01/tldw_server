@@ -12,9 +12,12 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
     FTSQueryTranslator,
+    sqlite_match_expression,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_versions_repository import (
+    LATEST_SOURCE_JOIN_POSTGRES,
+    LATEST_SOURCE_JOIN_SQLITE,
     LATEST_SOURCE_METADATA,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.keywords_repository import KeywordsRepository
@@ -174,6 +177,8 @@ class MediaSearchRepository:
         include_deleted: bool = False,
         *,
         picker_only: bool = False,
+        domain: str | None = None,
+        include_analysis: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         db = self.session
         backend_type = getattr(db, "backend_type", None)
@@ -238,6 +243,16 @@ class MediaSearchRepository:
         if backend_type == BackendType.SQLITE:
             append_sqlite_media_visibility(conditions, params)
 
+        if domain:
+            if backend_type == BackendType.SQLITE:
+                conditions.append("media_hostname(m.url) = ?")
+            else:
+                # Match just the hostname within the authority, dropping
+                # userinfo, IPv6 brackets and port, as urlparse().hostname does.
+                conditions.append("lower(btrim(substring(m.url FROM ?), '[]')) = ?")
+                params.append(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//(?:[^/?#]*@)?(\[[^][]+\]|[^@:/?#\[\]]+)(?:[:/?#]|$)")
+            params.append(domain)
+
         if media_ids_filter:
             if not all(isinstance(media_id, (int, str)) for media_id in media_ids_filter):
                 raise ValueError("media_ids_filter must be a list of ints or strings.")  # noqa: TRY003
@@ -283,18 +298,19 @@ class MediaSearchRepository:
             params.extend(keyword_params)
         quoted = bool(search_query and len(search_query) >= 2 and search_query[0] == '"' and search_query[-1] == '"')
         literal = search_query[1:-1] if quoted else (search_query or "")
+        if quoted and not literal:
+            return [], 0
         like_pattern = "%" + literal.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
         fts_query = None
         if search_query and indexed_fields:
-            prefix_query = len(search_query) <= 2 and not quoted
+            # Both indexes fold case. Expanding the query with a lower-case
+            # alternative also lowercases operators and can change their meaning.
+            prefix_query = len(search_query) <= 2 and not quoted and not search_query.endswith("*")
             term = f"{search_query}*" if prefix_query else search_query
-            fts_query = f"{term} OR {term.lower()}" if not quoted and term != term.lower() else term
             if backend_type == BackendType.POSTGRESQL:
-                # Prefixes and quoted phrases both need FTS5-to-tsquery operators.
-                if prefix_query or quoted:
-                    fts_query = FTSQueryTranslator.sqlite_to_postgres(fts_query)
-                else:
-                    fts_query = FTSQueryTranslator.normalize_query(fts_query, "postgresql")
+                fts_query = FTSQueryTranslator.normalize_query(term, "postgresql")
+            else:
+                fts_query = sqlite_match_expression(term)
 
         default_order = "m.last_modified DESC, m.id DESC"
         order = {
@@ -412,10 +428,17 @@ class MediaSearchRepository:
             # Every search source yields one row per Media id. Select the
             # page before reading version metadata so off-page history stays
             # out of the query.
+            version_fields = LATEST_SOURCE_METADATA
+            version_join = ""
+            if include_analysis:
+                version_fields = "latest.safe_metadata, latest.analysis_content"
+                version_join = (
+                    LATEST_SOURCE_JOIN_POSTGRES if backend_type == BackendType.POSTGRESQL else LATEST_SOURCE_JOIN_SQLITE
+                )
             page_sql = (
-                f"SELECT m.*, {LATEST_SOURCE_METADATA} FROM ("  # nosec B608
+                f"SELECT m.*, {version_fields} FROM ("  # nosec B608
                 f"SELECT {', '.join(select_parts)} {source} {where} ORDER BY {page_order} LIMIT ? OFFSET ?"
-                f") m ORDER BY {page_order}"
+                f") m {version_join} ORDER BY {page_order}"
             )
             cursor = db.execute_query(page_sql, (*select_params, *bindings, results_per_page, offset))
             results = []

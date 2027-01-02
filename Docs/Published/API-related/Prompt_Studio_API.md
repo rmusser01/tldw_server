@@ -164,6 +164,12 @@ The `job` field contains the newest matching job. The `timeline` contains up to 
 - Revert (new version): `POST /api/v1/prompt-studio/prompts/revert/{prompt_id}/{version}`
 - Execute (simple): `POST /api/v1/prompt-studio/prompts/execute`
 
+The execute endpoint returns `output`, `tokens_used` and `execution_time` in seconds. An explicit empty output on a successful execution remains an empty string. A missing prompt returns HTTP 404. Provider failures, including malformed completions, return HTTP 502 without provider details.
+
+Legacy user templates accept `{name}`, `{{name}}`, `$name` and `<name>`. Values are inserted literally in one pass. Legacy system instructions remain literal during execution.
+
+The existing per-variable limit applies before assembly. Studio rejects requests over 500,000 characters across all message contents before contacting the provider. The total includes actual input substitutions, system instructions, rendered examples, modules and signature instructions. The execute endpoint returns HTTP 400 with `error_code` set to `prompt_length_limit`. Test runs use the same limit. Saving a revision counts inherited examples and modules unless the update explicitly clears them with an empty list.
+
 ### Test Cases
 - Create: `POST /api/v1/prompt-studio/test-cases/create`
 - Bulk Create: `POST /api/v1/prompt-studio/test-cases/bulk`

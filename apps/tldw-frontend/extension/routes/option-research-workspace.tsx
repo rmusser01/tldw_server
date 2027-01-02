@@ -5,7 +5,7 @@ import { ResearchWorkspaceRouteGate } from "@/components/Option/ResearchWorkspac
 const OptionResearchWorkspace = () => {
   return (
     <OptionLayout>
-      <PageShell className="flex h-full min-h-0 w-full flex-1 overflow-hidden" maxWidthClassName="max-w-full">
+      <PageShell className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden" maxWidthClassName="max-w-full">
         <ResearchWorkspaceRouteGate />
       </PageShell>
     </OptionLayout>

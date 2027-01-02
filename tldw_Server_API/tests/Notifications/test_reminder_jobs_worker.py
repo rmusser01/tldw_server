@@ -8,7 +8,6 @@ from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.Reminders.reminder_jobs import handle_reminder_job
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -192,3 +191,42 @@ async def test_reminder_job_skips_missing_task_without_worker_failure(reminder_j
     run = cdb.get_reminder_task_run_by_slot(task_id=task_id, run_slot_key=run_slot)
     assert run.status == "skipped"
     assert run.error == "task_missing"
+
+
+
+@pytest.mark.parametrize("worker", ["reminder", "digest", "reflection"])
+@pytest.mark.parametrize("owner", [None, "", 12])
+def test_worker_rejects_untrusted_payload_owner(monkeypatch, worker, owner):
+    """Payload identity cannot substitute for or contradict a multi-user queue owner."""
+    from tldw_Server_API.app.core.AuthNZ import User_DB_Handling
+    from tldw_Server_API.app.core.Collections import reading_digest_jobs
+    from tldw_Server_API.app.core.Personalization import companion_reflection_jobs
+    from tldw_Server_API.app.core.Reminders import reminder_jobs
+
+    monkeypatch.setattr(User_DB_Handling, "is_single_user_mode", lambda: False)
+    module = {"reminder": reminder_jobs, "digest": reading_digest_jobs, "reflection": companion_reflection_jobs}[worker]
+    with pytest.raises(ValueError):
+        module._resolve_user_id({"owner_user_id": owner}, {"user_id": 77})
+
+
+@pytest.mark.asyncio
+async def test_reminder_rejects_foreign_store_before_run(reminder_job_env):
+    store, task_id, slot = _seed_one_time_task(user_id=913)
+    job = {"owner_user_id": "914", "payload": {"task_id": task_id, "scheduled_for": slot}}
+    with pytest.raises(ValueError):
+        await handle_reminder_job(job, collections_db=store)
+    with pytest.raises(KeyError):
+        store.get_reminder_task_run_by_slot(task_id=task_id, run_slot_key=slot)
+    assert store.get_reminder_task(task_id).enabled
+
+
+
+@pytest.mark.asyncio
+async def test_foreign_job_cannot_reserve_another_users_reminder_slot(reminder_job_env):
+    owner, task_id, slot = _seed_one_time_task(user_id=915)
+    other = CollectionsDatabase.from_backend(user_id=916, backend=owner.backend)
+    job = {"owner_user_id": 916, "payload": {"task_id": task_id, "scheduled_for": slot}}
+    with pytest.raises(KeyError):
+        await handle_reminder_job(job, collections_db=other)
+    result = await handle_reminder_job({**job, "owner_user_id": 915}, collections_db=owner)
+    assert result["status"] == "succeeded"

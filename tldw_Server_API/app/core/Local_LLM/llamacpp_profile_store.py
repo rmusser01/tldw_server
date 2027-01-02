@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
-from ipaddress import ip_address
 from pathlib import Path
 from uuid import uuid4
 
 from pydantic import ValidationError
 
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock, LockAcquisitionError
+from tldw_Server_API.app.core.Local_LLM import handler_utils
 from tldw_Server_API.app.core.Local_LLM.llamacpp_runtime_models import (
     LlamaCppPortPolicy,
     LlamaCppProfile,
@@ -27,18 +27,6 @@ DEFAULT_PROFILE_NAME = "Default llama.cpp server"
 
 def default_profile_store_path() -> Path:
     return setup_manager.get_config_file_path().expanduser().resolve().with_name("llamacpp_profiles.json")
-
-
-def _normalize_host_for_conflict(host: str) -> str:
-    return host.strip().lower()
-
-
-def _is_wildcard_host(host: str) -> bool:
-    normalized = _normalize_host_for_conflict(host)
-    try:
-        return ip_address(normalized).is_unspecified
-    except ValueError:
-        return normalized in {"*", "all"}
 
 
 class JsonLlamaCppProfileStore:
@@ -167,41 +155,23 @@ class JsonLlamaCppProfileStore:
 
     @staticmethod
     def _validate_unique_explicit_ports(profiles: list[LlamaCppProfile]) -> None:
-        seen_exact: dict[tuple[str, int], str] = {}
-        seen_wildcard: dict[int, str] = {}
+        # Each bucket holds either concrete bindings in insertion order or a single wildcard.
+        reservations: dict[int, dict[str | None, str]] = {}
         for profile in profiles:
             if not profile.enabled or profile.port_policy != LlamaCppPortPolicy.EXPLICIT:
                 continue
-            host = _normalize_host_for_conflict(profile.host)
-            wildcard = _is_wildcard_host(host)
-            other_profile_id = seen_wildcard.get(profile.port)
+            host = handler_utils.bind_host_key(profile.host)
+            bindings = reservations.setdefault(profile.port, {})
+            if host is None:
+                other_profile_id = next(iter(bindings.values()), None)
+            else:
+                other_profile_id = bindings.get(None) or bindings.get(host)
             if other_profile_id is not None:
                 raise LlamaCppProfileConflictError(
                     f"Enabled explicit llama.cpp profiles have a duplicate host/port: "
                     f"{profile.host}:{profile.port} ({other_profile_id}, {profile.profile_id})."
                 )
-            if wildcard:
-                exact_conflicts = [
-                    other_id
-                    for (_other_host, other_port), other_id in seen_exact.items()
-                    if other_port == profile.port
-                ]
-                if exact_conflicts:
-                    raise LlamaCppProfileConflictError(
-                        f"Enabled explicit llama.cpp profiles have a duplicate host/port: "
-                        f"{profile.host}:{profile.port} ({exact_conflicts[0]}, {profile.profile_id})."
-                    )
-                seen_wildcard[profile.port] = profile.profile_id
-                continue
-
-            key = (host, profile.port)
-            other_profile_id = seen_exact.get(key)
-            if other_profile_id is not None:
-                raise LlamaCppProfileConflictError(
-                    f"Enabled explicit llama.cpp profiles have a duplicate host/port: "
-                    f"{profile.host}:{profile.port} ({other_profile_id}, {profile.profile_id})."
-                )
-            seen_exact[key] = profile.profile_id
+            bindings[host] = profile.profile_id
 
 
 __all__ = [
