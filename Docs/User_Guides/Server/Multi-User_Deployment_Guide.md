@@ -372,6 +372,10 @@ User=tldw
 Group=tldw
 WorkingDirectory=/opt/tldw_server
 Environment="PATH=/opt/tldw_server/venv/bin"
+# The workers add up their Prometheus counters here; systemd empties it at every start
+RuntimeDirectory=tldw-metrics
+RuntimeDirectoryMode=0700
+Environment="TLDW_METRICS_WORKER_DIR=/run/tldw-metrics"
 ExecStart=/opt/tldw_server/venv/bin/uvicorn tldw_Server_API.app.main:app --host 127.0.0.1 --port 8000 --workers 4
 Restart=always
 RestartSec=10
@@ -983,7 +987,7 @@ RUN useradd -m -s /bin/bash tldw && \
 USER tldw
 
 # Run application
-CMD ["uvicorn", "tldw_Server_API.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+CMD ["python", "-m", "tldw_Server_API.scripts.run_server_guarded_mcp", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
 ```
 
 ### Deploy with Docker

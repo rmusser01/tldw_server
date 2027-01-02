@@ -16,6 +16,7 @@ import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, RequireRole
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
 from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics
+from tldw_Server_API.app.core.Metrics import worker_snapshots
 
 try:
     from redis.exceptions import RedisError
@@ -140,17 +141,9 @@ _refresh_embeddings_stage_flags = _StageFlagRefresh()
 
 async def build_prometheus_metrics_response(*, stage_refresh: _StageFlagRefresh | None = None) -> Response:
     """Build the canonical text-format metrics response used by all surface routes."""
-    registry = _metrics_manager.get_metrics_registry()
     _ensure_embeddings_worker_metrics_registered()
     await (stage_refresh or _refresh_embeddings_stage_flags)()
-    prometheus_text = registry.export_prometheus_format() or ""
-    try:
-        from prometheus_client import REGISTRY as PC_REGISTRY
-        from prometheus_client import generate_latest as pc_generate_latest
-
-        prometheus_text = (prometheus_text + "\n" + pc_generate_latest(PC_REGISTRY).decode("utf-8")).strip() + "\n"
-    except _METRICS_NONCRITICAL_EXCEPTIONS:
-        logger.debug("metrics: failed to augment with prometheus_client registry")
+    prometheus_text = await asyncio.to_thread(worker_snapshots.export, "app", worker_snapshots.render_own_metrics)
 
     return Response(
         content=prometheus_text,

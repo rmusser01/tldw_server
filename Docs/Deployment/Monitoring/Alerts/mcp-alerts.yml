@@ -10,6 +10,8 @@ groups:
         title: MCP p95 latency high
         condition: B
         for: 5m
+        noDataState: OK
+        execErrState: Error
         annotations:
           summary: 'MCP p95 latency > 1.0s'
         labels:
@@ -20,10 +22,10 @@ groups:
             model:
               editorMode: code
               expr: histogram_quantile(0.95, sum(rate(mcp_request_duration_seconds_bucket[5m])) by (le))
-              instant: false
+              instant: true
               interval: ""
               legendFormat: "p95"
-              range: true
+              range: false
               refId: A
             relativeTimeRange:
               from: 300
@@ -32,14 +34,20 @@ groups:
             datasourceUid: __expr__
             model:
               type: threshold
-              params:
-                - 1
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 1
               refId: B
       # MCP rate limit spikes (> 10/min for 5 minutes)
       - uid: tldw_mcp_rate_limit_spike
         title: MCP rate limit hits high
         condition: B
         for: 5m
+        noDataState: OK
+        execErrState: Error
         annotations:
           summary: 'MCP rate limit hits > 10/min'
         labels:
@@ -49,11 +57,11 @@ groups:
             datasourceUid: prometheus
             model:
               editorMode: code
-              expr: sum(rate(mcp_rate_limit_hits_total[1m]))
-              instant: false
+              expr: 60 * sum(rate(mcp_rate_limit_hits_total[1m]))
+              instant: true
               interval: ""
               legendFormat: "rate_limit_hits"
-              range: true
+              range: false
               refId: A
             relativeTimeRange:
               from: 300
@@ -62,6 +70,46 @@ groups:
             datasourceUid: __expr__
             model:
               type: threshold
-              params:
-                - 10
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 10
+              refId: B
+      # MCP connections closed by a server error (> 0.5/s for 5 minutes)
+      - uid: tldw_mcp_connection_errors
+        title: MCP connection errors high
+        condition: B
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: 'MCP connection errors > 0.5/s'
+        labels:
+          severity: warning
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: sum(rate(mcp_connection_errors_total[5m]))
+              instant: true
+              interval: ""
+              legendFormat: "connection_errors"
+              range: false
+              refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0.5
               refId: B

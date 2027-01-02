@@ -404,7 +404,7 @@ scrape_configs:
 ```
 
 ### 2. Grafana Dashboard
-Import the provided dashboard JSONs from `Docs/Deployment/Monitoring/` (or the curated samples in `Samples/Grafana/`) to bootstrap observability.
+Import the provided dashboard JSONs from `Docs/Deployment/Monitoring/` (or the curated samples in `Helper_Scripts/Samples/Grafana/`) to bootstrap observability.
 
 Key metrics to monitor:
 - Request rate and latency

@@ -1569,6 +1569,11 @@
     "import_time": 0,
     "reason": null
   },
+  "core/Metrics/worker_snapshots.py": {
+    "reads": 1,
+    "import_time": 0,
+    "reason": "TASK-18720: the launcher hands its worker processes their shared directory; core.Metrics may not import config_sections"
+  },
   "core/Moderation/execution_runner.py": {
     "reads": 1,
     "import_time": 0,

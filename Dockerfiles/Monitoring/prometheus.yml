@@ -22,3 +22,13 @@ scrape_configs:
       credentials_file: /run/secrets/tldw_metrics_api_key
     static_configs:
       - targets: ['app:8000']
+
+  - job_name: 'tldw_mcp'
+    # The MCP metrics are only here. The API answers 403 until MCP_ALLOWED_IPS in its environment
+    # includes this container's address (Docs/Deployment/Monitoring/Metrics_Cheatsheet.md, "MCP Unified").
+    metrics_path: /api/v1/mcp/metrics/prometheus
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/tldw_metrics_api_key
+    static_configs:
+      - targets: ['app:8000']

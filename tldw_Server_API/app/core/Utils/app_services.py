@@ -9,6 +9,7 @@ argument and read the same slots.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from threading import Lock
 from typing import TYPE_CHECKING
@@ -32,6 +33,8 @@ class AppServices:
     jwt_service: JWTService | None = None
     mcp_server: MCPServer | None = None
     chacha_runtime: ChaChaRuntimeManager | None = None
+    # Stops sharing this worker's metrics with the other API workers (ADR-375).
+    stop_metrics_snapshots: Callable[[], None] | None = field(default=None, repr=False)
     sync_crawl_admissions: dict[int, SyncCrawlAdmission] = field(default_factory=dict, repr=False)
     # Serializes first-time session-manager init; a fresh container gets a fresh lock.
     session_manager_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)

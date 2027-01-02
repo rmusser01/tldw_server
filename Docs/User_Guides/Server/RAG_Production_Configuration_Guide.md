@@ -153,8 +153,8 @@ connection_timeout = 5.0
 For production deployments, use multiple workers:
 
 ```bash
-# Using Gunicorn
-gunicorn -w 4 -k uvicorn.workers.UvicornWorker \
+# Using Gunicorn; the workers add up their Prometheus counters in the shared directory
+TLDW_METRICS_WORKER_DIR=$(mktemp -d) gunicorn -w 4 -k uvicorn.workers.UvicornWorker \
   --bind 0.0.0.0:8000 \
   --timeout 120 \
   --graceful-timeout 30 \

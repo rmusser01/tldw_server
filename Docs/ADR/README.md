@@ -220,6 +220,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
 | [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
 | [ADR-362](362-watchlists-creation-boundaries.md) | Proposed | Keep Watchlists drafts opt-in and account-scoped, and keep each report item linked to its original run. |
+| [ADR-375](375-sum-prometheus-counters-over-api-workers.md) | Proposed | Return the sum of all API workers' Prometheus counters and histograms on every scrape. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 
