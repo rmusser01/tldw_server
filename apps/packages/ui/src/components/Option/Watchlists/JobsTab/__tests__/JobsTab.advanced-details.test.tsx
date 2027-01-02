@@ -216,6 +216,16 @@ describe("JobsTab advanced details disclosure", () => {
     expect(localStorage.getItem(ADVANCED_COLUMNS_STORAGE_KEY)).toBe("1")
   })
 
+  it("keeps pagination for a page of academic jobs without offering feed controls for them", async () => {
+    mocks.fetchWatchlistJobsMock.mockResolvedValue({
+      items: [{ ...buildJob(77), scope: { academic_monitor_id: "m1" } }],
+      total: 21, page: 1, size: 20, has_more: true
+    })
+    render(<JobsTab />)
+    await waitFor(() => expect(screen.getByTestId("jobs-table")).toHaveAttribute("data-pagination-total", "21"))
+    expect(screen.queryByTestId("job-compact-summary-77")).not.toBeInTheDocument()
+  })
+
   it("shows an audio chip when monitor output preferences enable audio briefing", async () => {
     const audioJob = {
       id: 88,

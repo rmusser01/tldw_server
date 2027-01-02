@@ -40,6 +40,7 @@ import {
 } from "@/hooks/useWatchlistsQuery"
 import { ReplacementReportNotice } from "../shared/ReplacementReportNotice"
 import { useWatchlistsStore } from "@/store/watchlists"
+import { AcademicTrends } from "./AcademicTrends"
 import {
   createWatchlistOutput,
   deleteWatchlistOutput,
@@ -1330,6 +1331,7 @@ export const OutputsTab: React.FC = () => {
         {outputsLiveAnnouncement}
       </div>
 
+      {selectedWatchlistId != null && <AcademicTrends watchlistId={selectedWatchlistId} />}
       <audio
         ref={inlineAudioRef}
         className="hidden"

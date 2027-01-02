@@ -246,32 +246,6 @@ def _resolve_workflow_tts_defaults(audio_prefs: Mapping[str, Any]) -> tuple[str 
     return provider, model, voice
 
 
-def _get_scheduler_queue_worker_count(scheduler: Any, queue_name: str) -> int | None:
-    """Read current queue worker count without requiring Scheduler internals."""
-    worker_pool = getattr(scheduler, "worker_pool", None)
-    get_status = getattr(worker_pool, "get_status", None)
-    if not callable(get_status):
-        return None
-    status = get_status()
-    if not isinstance(status, dict):
-        return None
-    workers_by_queue = status.get("workers_by_queue")
-    if not isinstance(workers_by_queue, dict):
-        return None
-    raw_count = workers_by_queue.get(queue_name)
-    if isinstance(raw_count, int):
-        return raw_count
-    return None
-
-
-async def _ensure_workflows_queue_has_worker(scheduler: Any) -> int:
-    """Ensure the workflows queue has at least one worker without downscaling it."""
-    current_count = _get_scheduler_queue_worker_count(scheduler, "workflows")
-    if current_count is not None and current_count >= 1:
-        return current_count
-    return await scheduler.scale_workers(1, "workflows")
-
-
 def _new_audio_request_id() -> str:
     """Create an opaque Watchlists audio request ID for retries and artifacts."""
     return f"wla_{uuid4().hex}"
@@ -315,7 +289,7 @@ def _build_workflow_inputs(
     candidate_count = max(included_count, int(counts.get("candidate_count", included_count) or 0))
     omitted_count = max(0, int(counts.get("omitted_count", candidate_count - included_count) or 0))
 
-    return {
+    inputs = {
         "items": items,
         "target_audio_minutes": 1 if status_audio else audio_prefs.get("target_minutes", 10),
         "audio_language": audio_prefs.get("language") or "en",
@@ -352,6 +326,8 @@ def _build_workflow_inputs(
         "omitted_count": omitted_count,
         "is_no_material_update": status_audio,
     }
+    # The workflow engine renders a null input as the text "None", which would be spoken or used as a name.
+    return {key: "" if value is None else value for key, value in inputs.items()}
 
 
 async def trigger_audio_briefing(
@@ -365,6 +341,7 @@ async def trigger_audio_briefing(
     audio_request_id: str | None = None,
     items: list[dict[str, Any]] | None = None,
     occurrence_id: int | None = None,
+    academic_briefing_id: str | None = None,
     output_id: int | None = None,
     editorial: Mapping[str, Any] | None = None,
     selection_counts: Mapping[str, Any] | None = None,
@@ -427,12 +404,9 @@ async def trigger_audio_briefing(
         logger.info(f"Audio briefing: no ingested items for run {run_id}, skipping")
         return AudioBriefingTriggerResult(status="skipped_no_items", reason="no_ingested_items")
 
-    # Build items context (title, summary, url)
+    # Send only what the script step reads. Unused fields such as tags would still be checked for code patterns.
     normalized_items: list[dict[str, Any]] = []
     for item in scraped_items:
-        if items is not None:
-            normalized_items.append(dict(item))
-            continue
         if isinstance(item, dict):
             row = item
         elif hasattr(item, "_asdict"):
@@ -450,8 +424,8 @@ async def trigger_audio_briefing(
             }
         normalized_item = {
             "title": row.get("title", ""),
-            "summary": row.get("summary", row.get("snippet", "")),
-            "url": row.get("url", row.get("source_url", "")),
+            "summary": row.get("summary") or row.get("snippet") or "",
+            "url": row.get("url") or row.get("source_url") or "",
         }
         for key in ("id", "source_id", "published_at"):
             if row.get(key) is not None:
@@ -498,10 +472,16 @@ async def trigger_audio_briefing(
         )
         return AudioBriefingTriggerResult(status="queue_unavailable", reason="scheduler_unavailable")
 
+    from tldw_Server_API.app.core.Scheduler import ensure_schedule_queue_worker
+    from tldw_Server_API.app.core.Scheduler.base.exceptions import WorkerOverloadError
+
     try:
-        worker_count = await _ensure_workflows_queue_has_worker(scheduler)
+        await ensure_schedule_queue_worker(scheduler, "workflows")
     except asyncio.CancelledError:
         raise
+    except WorkerOverloadError:
+        logger.warning("Audio briefing: no free worker for the workflows queue, run {}", run_id)
+        return AudioBriefingTriggerResult(status="queue_unavailable", reason="workflows_queue_has_no_workers")
     except Exception as exc:
         logger.warning(
             "Audio briefing: workflows queue unavailable for run {} (error_type={})",
@@ -509,9 +489,6 @@ async def trigger_audio_briefing(
             type(exc).__name__,
         )
         return AudioBriefingTriggerResult(status="queue_unavailable", reason="workflows_queue_scale_failed")
-
-    if worker_count < 1:
-        return AudioBriefingTriggerResult(status="queue_unavailable", reason="workflows_queue_has_no_workers")
 
     try:
         metadata = {
@@ -522,6 +499,8 @@ async def trigger_audio_briefing(
         }
         if occurrence_id is not None:
             metadata["briefing_occurrence_id"] = occurrence_id
+            if academic_briefing_id:
+                metadata["academic_briefing_id"] = academic_briefing_id
         if output_id is not None:
             metadata["watchlist_output_id"] = output_id
         if attempt_id is not None:
@@ -551,6 +530,7 @@ async def trigger_audio_briefing(
             ),
             metadata=scheduler_metadata,
             max_retries=1,
+            article_list=("inputs", "items"),
         )
         logger.info(
             f"Audio briefing workflow submitted for watchlist run {run_id}, "

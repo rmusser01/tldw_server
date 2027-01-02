@@ -22,6 +22,7 @@ from .catalog import ResearchSourceCatalog, default_source_catalog
 from .identity import (
     has_unsafe_url_material,
     normalize_and_merge_records,
+    normalize_doi,
     safe_provider_metadata,
 )
 from .models import (
@@ -40,6 +41,7 @@ from .router import ResearchSourceRouter
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
 
+    from .monitoring import DiscoveryMonitor
     from .oa import ResearchOAResolver
 
 
@@ -139,6 +141,45 @@ class ResearchDiscoveryService:
     def adapter_names(self) -> tuple[str, ...]:
         """Return configured provider adapter names for diagnostics."""
         return tuple(getattr(self._router, "adapter_names", ()))
+
+    def monitoring(self, continuation_key: bytes) -> DiscoveryMonitor:
+        """Create a read-only page reader using the configured Discovery router."""
+        from .monitoring import DiscoveryMonitor
+
+        if not isinstance(self._router, ResearchSourceRouter):
+            raise ValueError("monitoring_requires_discovery_router")
+        return DiscoveryMonitor(self._router, continuation_key)
+
+    async def refresh_paper(
+        self, provider: str, identifier: str, *, observed_doi: str | None
+    ) -> DiscoveryResult | None:
+        """Resolve exactly one selected paper without another search or provider fallback."""
+        if not isinstance(self._router, ResearchSourceRouter):
+            raise ValueError("handoff_requires_discovery_router")
+        record = await self._router.refresh_paper(provider, identifier)
+        if record is None:
+            return None
+        # An exact revision lookup can omit the DOI present in the original observation.
+        if observed_doi:
+            if record.get("doi") and normalize_doi(record["doi"]) != observed_doi:
+                raise ValueError("inconsistent_doi")
+            record["doi"] = observed_doi
+        return _sanitize_result(normalize_and_merge_records([record], self._catalog.catalog_version)[0])
+
+    async def snapshot_papers(self, owner_user_id: str, papers: Sequence[DiscoveryResult]) -> str:
+        """Create an owner-bound selection snapshot without copying Watchlist search text."""
+        snapshot = await asyncio.to_thread(
+            _persist_discovery_snapshot,
+            self._snapshot_db_for_user,
+            owner_user_id=owner_user_id,
+            query="radar",
+            request_json={"source": "radar"},
+            response_json={"results": _to_jsonable(papers)},
+            effective_config_json={},
+            catalog_version=self._catalog.catalog_version,
+            retention_hours=self._snapshot_retention_hours,
+        )
+        return str(snapshot.id)
 
     async def search(
         self,

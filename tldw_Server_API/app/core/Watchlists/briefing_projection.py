@@ -150,6 +150,8 @@ def _public_delivery(contract: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     email = _json_object(delivery.get("email"))
     recipients = email.get("recipients")
     recipient_count = min(1000, len(recipients)) if isinstance(recipients, list) else 0
+    if "academic" in contract and email.get("enabled"):
+        recipient_count = 1
     if bool(email.get("enabled")) or recipient_count:
         summaries["email"] = {
             "adapter": "email",
@@ -389,7 +391,7 @@ def build_briefing_projection(
                 stages.get(name, {}).get("status") == "failed" for name in ("render_text", "persist_text")
             ),
             "can_retry_audio": any(stages.get(name, {}).get("status") == "failed" for name in _AUDIO_STAGES),
-            "can_regenerate_audio": bool(contract.get("audio", {}).get("enabled")),
+            "can_regenerate_audio": "academic" not in contract and bool(contract.get("audio", {}).get("enabled")),
             "can_retry_delivery": delivery_status in {"failed", "partially_delivered", "unknown"}
             or any(stage.get("status") == "failed" for stage in delivery_stages),
             "requires_unknown_delivery_confirmation": delivery_status == "unknown"

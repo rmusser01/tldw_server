@@ -381,6 +381,7 @@ models/flashrank/**/.DS_Store
 /cache
 /.benchmarks/stt/
 /.tmp
+/.research-radar-pilot/
 /tldw_Server_API/Test_Cache
 /logs
 /.pytest_tmp

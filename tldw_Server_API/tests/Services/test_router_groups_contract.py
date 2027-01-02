@@ -4065,6 +4065,15 @@ def test_iter_content_router_specs_defers_tail_router_attr_lookup(
             "default_stable": True,
         },
         {
+            "module_name": "tldw_Server_API.app.api.v1.endpoints.research_radar",
+            "expected_name": "research_radar",
+            "path": "/watchlists/academic",
+            "prefix": "/api/v1",
+            "tags": ("watchlists",),
+            "route_key": "watchlists",
+            "default_stable": True,
+        },
+        {
             "module_name": "tldw_Server_API.app.api.v1.endpoints.integrations_control_plane",
             "expected_name": "integrations_control_plane",
             "path": "/integrations",
@@ -9817,6 +9826,11 @@ def test_iter_minimal_optional_router_specs_populates_llm_specs(monkeypatch: pyt
         monkeypatch,
         "tldw_Server_API.app.api.v1.endpoints.reminders",
         path="/reminders",
+    )
+    _install_fake_router_module(
+        monkeypatch,
+        "tldw_Server_API.app.api.v1.endpoints.research_radar",
+        path="/watchlists/academic",
     )
     _install_fake_router_module(
         monkeypatch,

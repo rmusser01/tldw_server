@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   storeStateRef: { current: {} as Record<string, any> }
 }))
 
+vi.mock("@/services/research-radar", () => ({ fetchRadarMonitors: async () => null }))
+
 vi.mock("@/services/chat-account-boundary", () => ({
   watchChatAccountChanges: (listener: (invalidated: boolean) => void) => {
     mocks.changeAccount.current = () => listener(true)

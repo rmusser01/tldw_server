@@ -1,0 +1,33 @@
+{
+  "provenance": "simulated",
+  "corpus": "simulation-dec-2026",
+  "works": {
+    "shared": {"ids": {"doi": "10.1000/demo", "arxiv": "2612.00001"}, "publication": "2026-12-01"},
+    "math": {"ids": {"arxiv": "2612.00002"}, "publication": "2026-12-02"},
+    "bioRxiv": {"ids": {"doi": "10.1101/example-bio"}, "publication": "2026-12-03", "biomedical_preprint": true},
+    "medRxiv": {"ids": {"doi": "10.1101/example-med"}, "publication": "2026-12-04", "biomedical_preprint": true}
+  },
+  "captures": {
+    "openalex": {
+      "corpus": "simulation-dec-2026", "expected_pages": 1, "truncated": false, "date_basis": "publication",
+      "pages": [{"number": 1, "rows": [
+        {"ids": {"doi": "https://doi.org/10.1000/DEMO"}, "publication": "2026-12-01"}
+      ]}]
+    },
+    "arxiv": {
+      "corpus": "simulation-dec-2026", "expected_pages": 3, "truncated": false, "date_basis": "publication",
+      "pages": [
+        {"number": 1, "rows": [{"ids": {"arxiv": "2612.00001v3"}, "publication": "2026-12-01"}]},
+        {"number": 3, "rows": [{"ids": {"arxiv": "2612.00002"}, "publication": "2026-12-02"}]}
+      ]
+    },
+    "firecrawl": {
+      "corpus": "simulation-dec-2026", "expected_pages": 1, "truncated": false, "date_basis": "updated", "rank_limit": 3,
+      "pages": [{"number": 1, "rows": [
+        {"ids": {"doi": "10.1000/demo"}, "publication": "2026-12-01", "updated": "2026-12-09"},
+        {"ids": {"doi": "10.1101/example-bio"}, "created": "2026-12-05", "updated": "2026-12-08"},
+        {"ids": {"doi": "10.1101/EXAMPLE-BIO"}, "publication": "2026-12-03"}
+      ]}]
+    }
+  }
+}

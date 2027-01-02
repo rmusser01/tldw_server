@@ -145,7 +145,8 @@ def build_cli_command(
     if profile:
         command.append("--profile")
 
-    command.extend([text, str(voice_path)])
+    # Text that starts with "-" would be read as an option. The program may not support "--", so add a space.
+    command.extend([f" {text}" if text.startswith("-") else text, str(voice_path)])
     if output_path is not None:
         command.append(str(output_path))
     return command

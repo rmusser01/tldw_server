@@ -450,7 +450,8 @@ def _remove_valid_ip_address(match: re.Match[str]) -> str:
 
 def _sanitize_spoken_text(text: str) -> str:
     """Remove hidden reasoning and speakable URLs while retaining link labels."""
-    sanitized = _strip_reasoning_blocks(text or "")
+    # A later speech step renders this text as a template. Drop braces first, so nothing below can rebuild one.
+    sanitized = _strip_reasoning_blocks((text or "").replace("{", "").replace("}", ""))
     sanitized = _MARKDOWN_LINK_RE.sub(r"\1", sanitized)
     sanitized = _SCHEMED_URI_RE.sub("", sanitized)
     sanitized = _PROTOCOL_RELATIVE_URL_RE.sub("", sanitized)
@@ -971,8 +972,10 @@ async def run_audio_briefing_compose_adapter(config: dict[str, Any], context: di
         return result
 
     persona_summarize = bool(config.get("persona_summarize", False))
-    persona_provider_cfg = config.get("persona_provider") or config.get("provider")
-    persona_model_cfg = config.get("persona_model") or config.get("model")
+    persona_provider_cfg = config.get("persona_provider") or config.get("provider") or None
+    persona_model_cfg = config.get("persona_model") or None
+    if persona_model_cfg is None and persona_provider_cfg == (config.get("provider") or None):
+        persona_model_cfg = config.get("model") or None
     persona_id_cfg = config.get("persona_id")
     items = normalized_items
     if (
@@ -1046,8 +1049,8 @@ Write the complete script now."""
         response = await perform_chat_api_call_async(
             llm_surface="workflows.step",
             messages=messages,
-            api_provider=config.get("provider"),
-            model=config.get("model"),
+            api_provider=config.get("provider") or None,
+            model=config.get("model") or None,
             system_message=system_prompt,
             max_tokens=max_tokens,
             temperature=config.get("temperature", 0.5),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import quote
 from xml.etree import ElementTree
@@ -208,6 +209,105 @@ async def test_persona_prompt_budget_error_is_stable_and_never_reaches_llm(monke
     assert result["error"] == "source_material_budget_exceeded"
     assert result["selected_item_count"] == 1
     llm.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("models", "persona_call", "main_call"),
+    [
+        ({"provider": "custom-openai-api", "model": ""}, ("custom-openai-api", None), ("custom-openai-api", None)),
+        ({"provider": "anthropic", "model": "main"}, ("anthropic", "main"), ("anthropic", "main")),
+        (
+            {"provider": "anthropic", "model": "main", "persona_provider": "openai"},
+            ("openai", None),
+            ("anthropic", "main"),
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_unset_model_uses_the_default_of_its_own_provider(models, persona_call, main_call):
+    """An empty model is refused, and another provider's model name is unknown. None selects the default."""
+    from tldw_Server_API.app.core.Workflows.adapters.content.audio_briefing import run_audio_briefing_compose_adapter
+
+    with patch(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async",
+        new_callable=AsyncMock,
+        return_value={"choices": [{"message": {"content": "[HOST]: Script."}}]},
+    ) as llm:
+        await run_audio_briefing_compose_adapter(
+            {
+                "items": [{"id": 1, "title": "Item", "summary": "Fact"}],
+                "persona_summarize": True,
+                "persona_provider": "",
+                "persona_model": "",
+                "persona_id": "",
+                **models,
+            },
+            {"user_id": "1"},
+        )
+
+    calls = [(call.kwargs["api_provider"], call.kwargs["model"]) for call in llm.await_args_list]
+    assert calls == [persona_call, main_call]
+
+
+@pytest.mark.parametrize("from_llm", [False, True])
+@pytest.mark.asyncio
+async def test_article_text_cannot_become_a_template_in_the_single_voice_fallback(from_llm):
+    """The fallback speech step renders its input again, so the script must not carry template syntax."""
+    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
+    from tldw_Server_API.app.core.Workflows.adapters.content.audio_briefing import run_audio_briefing_compose_adapter
+
+    hostile = "Seven times {{ 7*7 }} {% for i in range(9) %}loop{% endfor %} {htt{p://x.example/{{ tenant_id }}"
+    with patch(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async",
+        new_callable=AsyncMock,
+        return_value={"choices": [{"message": {"content": f"[HOST]: {hostile}"}}]},
+    ):
+        result = await run_audio_briefing_compose_adapter(
+            {
+                "items": [{"id": 1, "title": hostile, "summary": hostile}],
+                "allow_local_compose_fallback": not from_llm,
+                "provider": "openai" if from_llm else "",
+            },
+            {"user_id": "1"},
+        )
+
+    assert "Seven times" in result["text"]
+    assert apply_template_to_string(result["text"], {"tenant_id": "private"}) == result["text"]
+    assert not any(mark in str(result["sections"]) for mark in ("{{", "{%", "http"))
+
+
+@pytest.mark.parametrize("engine", ["espeak-ng", "say"])
+@pytest.mark.asyncio
+async def test_section_text_is_never_read_as_a_speech_command_option(monkeypatch, tmp_path, engine):
+    """A title such as "-f/etc/hosts" must be spoken, not make the program read that file."""
+    from tldw_Server_API.app.core.Workflows.adapters.audio import multi_voice_tts
+
+    run = AsyncMock(return_value=SimpleNamespace(returncode=1))
+    monkeypatch.setattr(multi_voice_tts.shutil, "which", lambda name: f"/bin/{name}" if name == engine else None)
+    monkeypatch.setattr(multi_voice_tts, "run_checked_async", run)
+    await multi_voice_tts._synthesize_section_with_system_tts("-f/etc/hosts", "wav", 1.0, tmp_path / "out.wav")
+
+    assert run.await_args.args[0][-2:] == ["--", "-f/etc/hosts"]
+
+
+@pytest.mark.parametrize(("text", "argument"), [("-f/etc/hosts", " -f/etc/hosts"), ("Plain title", "Plain title")])
+def test_pocket_tts_text_is_never_read_as_an_option(tmp_path, text, argument):
+    """The program may not support "--", and a leading space is not spoken."""
+    from tldw_Server_API.app.core.TTS.adapters.pocket_tts_cpp_runtime import build_cli_command
+
+    command = build_cli_command(
+        binary_path=tmp_path / "pocket-tts",
+        text=text,
+        voice_path=tmp_path / "voice.wav",
+        model_path=tmp_path,
+        tokenizer_path=tmp_path / "tokenizer",
+        output_path=None,
+        precision="int8",
+        prefer_stdout=True,
+        enable_voice_cache=True,
+    )
+
+    assert command[-2:] == [argument, str(tmp_path / "voice.wav")]
 
 
 @pytest.mark.parametrize("item_count", [100, 1000])

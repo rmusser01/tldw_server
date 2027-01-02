@@ -5840,5 +5840,38 @@
   },
   "tts_preferences_temporary": {
     "message": "These choices are temporary. Switch backends to restore remembered choices."
+  },
+  "studio_reviewChanges_stale": {
+    "message": "This suggestion is no longer current. Reopen the review and check both sources."
+  },
+  "studio_reviewChanges_evidence": {
+    "message": "Supporting passages"
+  },
+  "studio_reviewChanges_unchanged": {
+    "message": "Saved review unchanged."
+  },
+  "studio_reviewChanges_saved": {
+    "message": "Saved passage"
+  },
+  "studio_reviewChanges_proposed": {
+    "message": "Proposed revision"
+  },
+  "studio_reviewChanges_draft": {
+    "message": "Unsaved draft"
+  },
+  "studio_reviewChanges_checking": {
+    "message": "Checking the saved version and both sources…"
+  },
+  "studio_reviewChanges_notice": {
+    "message": "The draft lasts only while this view is open. Your saved review stays unchanged."
+  },
+  "studio_reviewChanges_accept": {
+    "message": "Accept into draft"
+  },
+  "studio_reviewChanges_dismiss": {
+    "message": "Dismiss"
+  },
+  "studio_reviewChanges_discard": {
+    "message": "Discard draft"
   }
 }

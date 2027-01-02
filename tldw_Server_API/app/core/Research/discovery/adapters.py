@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .identity import provider_source_rank
 from .models import ResearchSourceCatalogEntry
 from .router import DiscoveryProviderAdapter, DiscoveryProviderError
 
+if TYPE_CHECKING:
+    from .monitoring import MonitoringQuery, ProviderPage
 
 SearchFunction = Callable[..., object]
 _ERROR_PAYLOAD_KEYS = frozenset({"detail", "error", "errors", "message"})
@@ -36,11 +39,93 @@ _RECORD_SHAPED_KEYS = frozenset(
 )
 
 
+def _matching_identities(work: dict[str, Any], query: MonitoringQuery) -> dict[str, str]:
+    """Expose only matching, stable IDs and display labels for confirmation."""
+    found: dict[str, str] = {}
+    if query.orcid:
+        for authorship in work.get("authorships") or []:
+            author = authorship.get("author") or {}
+            if author.get("orcid") in {query.orcid, f"https://orcid.org/{query.orcid}"}:
+                key = str(author.get("id")).removeprefix("https://openalex.org/")
+                if re.fullmatch(r"A[0-9]+", key) and author.get("display_name"):
+                    found[key] = author["display_name"]
+    if query.issn:
+        source = (work.get("primary_location") or {}).get("source") or {}
+        key = str(source.get("id")).removeprefix("https://openalex.org/")
+        if query.issn in (source.get("issn") or []) and re.fullmatch(r"S[0-9]+", key) and source.get("display_name"):
+            found[key] = source["display_name"]
+    return found
+
+
 class OpenAlexDiscoveryAdapter:
     """Discovery adapter for the existing OpenAlex helper."""
 
     def __init__(self, search_fn: SearchFunction | None = None) -> None:
         self._search_fn = search_fn or _default_openalex_search
+
+    def refresh_paper(self, identifier: str) -> dict[str, Any] | None:
+        """Use explicit current OA permission and PDF locations, never a landing page."""
+        from urllib.parse import urlsplit
+
+        from tldw_Server_API.app.core.Third_Party import OpenAlex
+
+        work = OpenAlex.fetch_radar_work(identifier)
+        if work is None:
+            return None
+        if work.get("id") not in {identifier, f"https://openalex.org/{identifier}"}:
+            raise DiscoveryProviderError()
+        access = work.get("open_access") or {}
+        location = work.get("best_oa_location") or {}
+        pdf = location.get("pdf_url") or location.get("url_for_pdf")
+        fallback = access.get("oa_url")
+        if not pdf and fallback and urlsplit(fallback).path.lower().endswith(".pdf"):
+            pdf = fallback
+        if (
+            access.get("is_oa") is False
+            or access.get("oa_status") == "closed"
+            or location.get("is_oa") is False
+            or (pdf and access.get("is_oa") is not True)
+        ):
+            raise PermissionError("access_restricted")
+        row = OpenAlex._normalize_openalex_work(work)
+        row["pdf_url"] = pdf
+        return _normalize_record(row, provider="openalex")
+
+    def monitor_page(self, query: MonitoringQuery, offset: int) -> ProviderPage:
+        """Use exact work filters and publication ordering for this slice."""
+        from tldw_Server_API.app.core.Third_Party import OpenAlex
+
+        from .monitoring import ProviderPage
+
+        filters = [f"from_publication_date:{query.start}", f"to_publication_date:{query.end}"]
+        if query.orcid:
+            filters.append(f"authorships.author.orcid:{query.orcid}")
+        if query.issn:
+            filters.append(f"primary_location.source.issn:{query.issn}")
+        if query.cites:
+            filters.append(f"referenced_works:{query.cites}")
+        works, total = OpenAlex.fetch_monitoring_works(
+            "" if query.cites else query.text, filters, offset // query.page_size + 1, query.page_size
+        )
+        identities: dict[str, str] = {}
+        records = []
+        for work in works:
+            if not re.fullmatch(r"(?:https://openalex\.org/)?W[0-9]+", work.get("id") or ""):
+                raise ValueError("invalid_openalex_id")
+            if query.cites:
+                references = work.get("referenced_works")
+                if not isinstance(references, list) or not (
+                    query.cites in references or f"https://openalex.org/{query.cites}" in references
+                ):
+                    raise ValueError("unverified_citation")
+            matched = _matching_identities(work, query)
+            if query.orcid and not any(key.startswith("A") for key in matched):
+                raise DiscoveryProviderError(safe_message="unresolved_identity")
+            if query.issn and not any(key.startswith("S") for key in matched):
+                raise DiscoveryProviderError(safe_message="unresolved_identity")
+            identities.update(matched)
+            records.append(OpenAlex._normalize_openalex_work(work))
+        return ProviderPage(_normalize_records(records, provider="openalex"), total, identities)
 
     async def search(
         self,
@@ -120,11 +205,54 @@ class CrossrefDiscoveryAdapter:
         return _normalize_records(_items_from_tuple_result(result), provider="crossref")
 
 
+# Words a full-text index usually leaves out. Requiring one could match nothing.
+_ARXIV_STOP_WORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "if", "in", "into", "is", "it", "no", "not",
+    "of", "on", "or", "such", "that", "the", "their", "then", "there", "these", "they", "this", "to", "was",
+    "will", "with",
+}
+
+
 class ArxivDiscoveryAdapter:
     """Discovery adapter for the existing arXiv helper."""
 
     def __init__(self, search_fn: SearchFunction | None = None) -> None:
         self._search_fn = search_fn or _default_arxiv_search
+
+    def refresh_paper(self, revision: str) -> dict[str, Any] | None:
+        """Keep the selected preprint revision pinned through retrieval."""
+        from tldw_Server_API.app.core.http_client import RetryPolicy
+        from tldw_Server_API.app.core.Third_Party import Arxiv
+
+        if not re.fullmatch(r"(?:[a-zA-Z.-]+/[0-9]{7}|[0-9]{4}\.[0-9]{4,5})v[1-9][0-9]*", revision):
+            raise ValueError("invalid_arxiv_revision")
+        row, error = Arxiv.get_arxiv_by_id(revision, retry=RetryPolicy(attempts=1))
+        if error or (row is not None and row.get("id") != revision):
+            raise DiscoveryProviderError()
+        return _normalize_record(row, provider="arxiv") if row else None
+
+    def monitor_page(self, query: MonitoringQuery, offset: int) -> ProviderPage:
+        """Use arXiv submission minutes in UTC and retain article revisions."""
+        from tldw_Server_API.app.core.Third_Party import Arxiv
+
+        from .monitoring import ProviderPage
+
+        # Ask for every word in any order, as OpenAlex does. Quotes keep operators literal.
+        words = [w for w in query.text.split() if re.search(r"\w", w) and w.lower() not in _ARXIV_STOP_WORDS]
+        terms = [f'all:"{word}"' for word in words or [query.text]]
+        if query.category:
+            terms.append(f"cat:{query.category}")
+        terms.append(f"submittedDate:[{query.start:%Y%m%d}0000 TO {query.end:%Y%m%d}2359]")
+        rows, total = Arxiv.fetch_monitoring_entries(" AND ".join(terms), offset, query.page_size)
+        records = _normalize_records(rows, provider="arxiv")
+        for row, record in zip(rows, records, strict=True):
+            if not re.fullmatch(r"(?:[a-zA-Z.-]+/[0-9]{7}|[0-9]{4}\.[0-9]{4,5})(?:v[0-9]+)?", record["arxiv_id"] or ""):
+                raise ValueError("invalid_arxiv_id")
+            record["updated_at"] = row.get("updated_at")
+            record["abstract_status"] = "available" if record.get("abstract") else "missing"
+            if record.get("abstract"):
+                record["abstract_locator"] = "entry/summary"
+        return ProviderPage(records, total)
 
     async def search(
         self,
@@ -398,6 +526,10 @@ def _normalize_record(record: dict[str, Any], *, provider: str) -> dict[str, Any
         "provider": provider,
         "provider_ids": provider_ids,
     }
+    if provider == "openalex":
+        for key in ("abstract_status", "abstract_locator", "updated_at", "journal"):
+            if value := _text(record.get(key)):
+                normalized[key] = value
     rank = provider_source_rank(record)
     if rank is not None:
         normalized["source_rank"] = rank

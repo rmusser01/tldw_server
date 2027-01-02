@@ -341,6 +341,11 @@ const setupWatchlistsReadinessRoutes = async (
     const pageNum = Number(searchParams.get("page") || "1")
     const size = Number(searchParams.get("size") || "25")
 
+    if (method === "GET" && pathname === "/api/v1/watchlists/academic/monitors") {
+      await route.fallback()
+      return
+    }
+
     if (method === "GET" && pathname === "/api/v1/watchlists") {
       await jsonResponse(route, {
         items: state.watchlists,
@@ -1079,4 +1084,58 @@ test.describe("Watchlists demo readiness gate", () => {
       ]
     })
   })
+})
+
+test("Research Radar previews, cancels and confirms a daily paper search by keyboard", async ({ authedPage: page }) => {
+  const state = await setupWatchlistsReadinessRoutes(page)
+  const saved: Array<Record<string, unknown>> = []
+  const query = { text: "maize yield", providers: ["openalex", "arxiv"] }
+  const sample = { status: "complete", truncated: false, identities: {}, results: [] }
+  const next_run_at = "2026-12-21T14:30:00Z"
+  await page.route("**/api/v1/watchlists/academic/monitors**", async route => {
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON()
+      saved.push({ id: "m1", revision: 1, status: "active", job_id: 123, watchlist_id: 42, spec: body, health: {}, next_run_at })
+      return jsonResponse(route, saved[0])
+    }
+    return jsonResponse(route, {
+      items: saved, settings: { provider: "", model: "", cards_per_day: 0 },
+      pagination: { mode: "offset", offset: 0, limit: 100, has_more: false, next_offset: null, total: null }
+    })
+  })
+  await page.route("**/api/v1/watchlists/academic/preview", route => jsonResponse(route, {
+    query, next_run_at, providers: {
+      openalex: { ...sample, results: [{ title: "Irrigation timing", aliases: { openalex: "W123" }, abstract: null }] },
+      arxiv: sample
+    }
+  }))
+  await page.goto("/watchlists?tab=jobs", { waitUntil: "domcontentloaded" })
+  await waitForConnection(page)
+  const trigger = page.getByRole("button", { name: "Watch academic papers" })
+  await expect(trigger).toBeVisible()
+  await trigger.press("Enter")
+  const dialog = page.getByRole("dialog", { name: "Watch a paper search" })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).press("Enter")
+  await expect(trigger).toBeFocused()
+  expect(saved).toHaveLength(0)
+  await page.keyboard.press("Enter")
+  const destination = dialog.getByRole("combobox", { name: "Watchlist", exact: true })
+  await expect(destination).toHaveValue("42")
+  await destination.press("End")
+  await page.keyboard.press("Tab")
+  await expect(dialog.getByLabel("Topic")).toBeFocused()
+  await page.keyboard.type(query.text)
+  await page.keyboard.press("Enter")
+  await expect(dialog.getByText("Irrigation timing")).toBeVisible()
+  await expect(dialog.getByText("Metadata only", { exact: false }).last()).toBeVisible()
+  await dialog.getByRole("button", { name: "Preview search" }).focus()
+  await page.keyboard.press("Tab")
+  await expect(dialog.getByRole("button", { name: "Save monitor" })).toBeFocused()
+  await page.keyboard.press("Enter")
+  await expect(page.getByRole("heading", { name: query.text })).toBeVisible()
+  await expect(trigger).toBeFocused()
+  expect(saved).toHaveLength(1)
+  expect(saved[0].spec).toMatchObject({ query, watchlist_id: 42, analysis_enabled: false })
+  expect(state.unmatchedRequests).toEqual([])
 })

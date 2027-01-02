@@ -108,6 +108,34 @@ async def add_research_discovery_pdfs(
         discovery_id=form_data.research_discovery_id.strip(),
         selections=selections,
     )
+    results = await persist_discovery_pdfs(
+        resolved,
+        background_tasks=background_tasks,
+        form_data=form_data,
+        db=db,
+        current_user=current_user,
+        usage_log=usage_log,
+        request=request,
+    )
+    all_succeeded = all(result.get("outcome") in {"created", "duplicate_existing"} for result in results)
+    return JSONResponse(
+        status_code=status.HTTP_200_OK if all_succeeded else status.HTTP_207_MULTI_STATUS,
+        content={"results": results},
+    )
+
+
+async def persist_discovery_pdfs(
+    resolved: Sequence[ResolvedDiscoverySelection],
+    *,
+    background_tasks: Any,
+    form_data: Any,
+    db: Any,
+    current_user: Any,
+    usage_log: Any,
+    request: Any,
+    allow_visual_analysis: bool = True,
+) -> list[dict[str, Any]]:
+    """Apply Media policy and deduplication to validated, owner-resolved PDF selections."""
     _reject_duplicate_candidate_urls(resolved)
 
     existing_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
@@ -150,6 +178,7 @@ async def add_research_discovery_pdfs(
             max_download_bytes=50 * 1024 * 1024,
             allowed_download_content_types={"application/pdf"},
             trusted_source_metadata_by_url=trusted_metadata,
+            allow_visual_analysis=allow_visual_analysis,
         )
         for result in _response_results(persistence_response):
             input_ref = result.get("input_ref")
@@ -177,11 +206,7 @@ async def add_research_discovery_pdfs(
         result["candidate_id"] = item.candidate_id
         results.append(result)
 
-    all_succeeded = all(result.get("outcome") in {"created", "duplicate_existing"} for result in results)
-    return JSONResponse(
-        status_code=status.HTTP_200_OK if all_succeeded else status.HTTP_207_MULTI_STATUS,
-        content={"results": results},
-    )
+    return results
 
 
 def _normalized_url(url: str) -> str:

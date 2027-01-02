@@ -2,7 +2,8 @@ import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import type { WatchlistSource } from "@/types/watchlists"
-import { SourceHealthSummary } from "../SourceHealthSummary"
+import type { RadarMonitor } from "@/types/research-radar"
+import { AcademicHealthSummary, SourceHealthSummary } from "../SourceHealthSummary"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -78,5 +79,23 @@ describe("SourceHealthSummary", () => {
   it("does not offer Resume for a feed the user switched off", () => {
     render(<SourceHealthSummary source={source({ active: false, status: "error:404" })} onResume={vi.fn()} />)
     expect(screen.queryByRole("button", { name: "Resume feed" })).not.toBeInTheDocument()
+  })
+})
+
+describe("AcademicHealthSummary", () => {
+  it("asks for a manual check only when no catch-up is pending", () => {
+    const monitor = (health: RadarMonitor["health"]) => ({
+      status: "active",
+      revision: 1,
+      next_run_at: null,
+      spec: { query: { providers: [] }, schedule: { local_time: "07:30", timezone: "UTC" } },
+      health
+    }) as unknown as RadarMonitor
+    const missed = { slot: "2026-10-08", reason: "downtime" }
+    const { rerender } = render(<AcademicHealthSummary monitor={monitor({ missed })} />)
+    expect(screen.getByRole("alert")).toHaveTextContent("Missed check on 2026-10-08")
+
+    rerender(<AcademicHealthSummary monitor={monitor({ missed, overdue: { slot: "2026-10-09", since: "x" } })} />)
+    expect(screen.getByRole("alert")).toHaveTextContent("Overdue since 2026-10-09. Catch-up is pending.")
   })
 })

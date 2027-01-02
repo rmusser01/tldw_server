@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import AnyUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+from tldw_Server_API.app.api.v1.schemas.research_radar_schemas import RadarBriefing
 from tldw_Server_API.app.core.Watchlists.source_preview import SourcePreviewDiagnostics
 
 SourceType = Literal["rss", "site", "forum"]  # forums are feature-flagged for Phase 3
@@ -1100,6 +1101,7 @@ class WatchlistReportExcludedItem(BaseModel):
 
 
 class WatchlistReportEvidenceSnapshot(BaseModel):
+    academic_briefing: RadarBriefing | None = Field(default=None, exclude_if=lambda value: value is None)
     schema_version: int = 1
     snapshot_id: str
     generated_at: str

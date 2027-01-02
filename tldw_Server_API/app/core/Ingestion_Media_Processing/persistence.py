@@ -2968,6 +2968,7 @@ class DocumentDownloadOptions:
     max_bytes: int | None = None
     allowed_content_types: set[str] | None = None
     trusted_metadata_by_url: Mapping[str, dict[str, Any]] | None = None
+    allow_visual_analysis: bool = True
 
 
 def _document_worker_error(
@@ -3502,9 +3503,7 @@ async def add_media_orchestrate(
                             client_id=client_id_for_workers,
                             email_tenant_id=email_tenant_id_for_workers,
                             user_id=(current_user.id if hasattr(current_user, "id") else None),
-                            max_download_bytes=download_options.max_bytes,
-                            allowed_download_content_types=download_options.allowed_content_types,
-                            trusted_source_metadata_by_url=download_options.trusted_metadata_by_url,
+                            download_options=download_options,
                             file_validator=file_validator_instance,
                             process_document_content=process_document_content,
                         )
@@ -3820,6 +3819,7 @@ async def add_media_persist(
     allowed_download_content_types: set[str] | None = None,
     trusted_source_metadata_by_url: Mapping[str, dict[str, Any]] | None = None,
     *,
+    allow_visual_analysis: bool = True,
     admit_after_duplicate_check: Callable[[], Awaitable[None]] | None = None,
 ) -> Any:
     """
@@ -3842,6 +3842,7 @@ async def add_media_persist(
             max_bytes=max_download_bytes,
             allowed_content_types=allowed_download_content_types,
             trusted_metadata_by_url=trusted_source_metadata_by_url,
+            allow_visual_analysis=allow_visual_analysis,
         ),
         admit_after_duplicate_check=admit_after_duplicate_check,
     )
@@ -5042,10 +5043,8 @@ async def process_document_like_item(
     email_tenant_id: str | None = None,
     user_id: int | None = None,
     cancel_check: Callable[[], bool] | None = None,
-    max_download_bytes: int | None = None,
-    allowed_download_content_types: set[str] | None = None,
-    trusted_source_metadata_by_url: Mapping[str, dict[str, Any]] | None = None,
     *,
+    download_options: DocumentDownloadOptions | None = None,
     file_validator: Any | None = None,
     process_document_content: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
@@ -5057,6 +5056,7 @@ async def process_document_like_item(
     This mirrors the behavior of the previous endpoint-local
     `_process_document_like_item` implementation while living in core.
     """
+    download_options = download_options or DocumentDownloadOptions()
     if file_validator is None:
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
             get_default_file_validator,
@@ -5142,8 +5142,8 @@ async def process_document_like_item(
                 target_dir=temp_dir,
                 allowed_extensions=allowed_extensions,
                 check_extension=check_extension,
-                allowed_content_types=allowed_download_content_types,
-                max_bytes=max_download_bytes,
+                allowed_content_types=download_options.allowed_content_types,
+                max_bytes=download_options.max_bytes,
                 media_type_key=str(media_type),
             )
             if downloaded_path and isinstance(downloaded_path, FilePath) and downloaded_path.exists():
@@ -5397,7 +5397,7 @@ async def process_document_like_item(
                 "parser": str(
                     getattr(form_data, "pdf_parsing_engine", "pymupdf4llm"),
                 ),
-                "enable_vlm": visual_rag_enabled(),
+                "enable_vlm": download_options.allow_visual_analysis and visual_rag_enabled(),
                 "enable_ocr": bool(getattr(form_data, "enable_ocr", False)),
                 "ocr_backend": getattr(form_data, "ocr_backend", None),
                 "ocr_lang": getattr(form_data, "ocr_lang", "eng"),
@@ -5731,8 +5731,8 @@ async def process_document_like_item(
         processor=f"{_coerce_ingestion_label(media_type)}_document_like_processor",
     )
 
-    if is_url and trusted_source_metadata_by_url:
-        trusted_metadata = trusted_source_metadata_by_url.get(processing_source)
+    if is_url and download_options.trusted_metadata_by_url:
+        trusted_metadata = download_options.trusted_metadata_by_url.get(processing_source)
         if isinstance(trusted_metadata, dict):
             extracted_metadata = final_result.get("metadata")
             merged_metadata = dict(extracted_metadata) if isinstance(extracted_metadata, dict) else {}

@@ -59,6 +59,7 @@ def _job_row() -> SimpleNamespace:
         user_id="42",
         name="Private Feed",
         schedule_expr="0 * * * *",
+        scope_json="{}",
         schedule_timezone="UTC",
         active=True,
         wf_schedule_id=None,

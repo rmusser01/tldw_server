@@ -1,5 +1,6 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { render } from "../../Watchlists/shared/__tests__/render-with-watchlists-query"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { getRouteMetadata } from "@/routes/route-metadata"

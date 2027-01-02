@@ -773,3 +773,14 @@ it.each([
 ])("bounds Research workspace source requests %s %s", (path, method, allowed) => {
   expect(isServicePromptRequestPath(path, method)).toBe(allowed)
 })
+
+it("allows scoped Radar imports and exact retained evidence only", () => {
+  const root = "/api/v1/watchlists/academic"
+  const observation = root + "/matches/" + "1".repeat(64) + "/observations/" + "a".repeat(64)
+  expect(isServicePromptRequestPath(root + "/handoff", "POST")).toBe(true)
+  expect(isServicePromptRequestPath(root + "/handoff", "GET")).toBe(false)
+  expect(isServicePromptRequestPath(root + "/handoff/other", "POST")).toBe(false)
+  expect(isServicePromptRequestPath(observation, "GET")).toBe(true)
+  expect(isServicePromptRequestPath(observation, "POST")).toBe(false)
+  expect(isServicePromptRequestPath(observation.slice(0, -1), "GET")).toBe(false)
+})

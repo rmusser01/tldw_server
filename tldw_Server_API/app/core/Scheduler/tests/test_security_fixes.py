@@ -384,6 +384,43 @@ class TestIntegrationSecurity:
         with pytest.raises(ValueError, match="potentially malicious content"):
             await scheduler.submit('test_handler', payload=malicious_payload, metadata=DEFAULT_METADATA)
 
+    @pytest.mark.parametrize(
+        ("payload", "allowed"),
+        [
+            ({"in": {"list": [{"title": "eval(x)", "summary": "Send requests.", "url": "https://a/../b"}]}}, True),
+            ({"in": {"list": [{"title": {"nested": "eval(x)"}}]}}, False),
+            ({"in": {"list": [{"body": "eval(x)"}]}}, False),
+            ({"in": {"list": ["eval(x)"]}}, False),
+            ({"in": {"list": {"title": "eval(x)"}}}, False),
+            ({"in": {"list": [], "title": "eval(x)"}}, False),
+            ({"title": "Send requests."}, False),
+            ({"in": {"list": [{"title": "x" * 2000}]}}, False),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_named_article_text_is_the_only_text_that_skips_the_pattern_checks(self, payload, allowed):
+        """The exemption covers three text fields of the named list, and never the size limit."""
+        config = SchedulerConfig(database_url=':memory:')
+        config.max_payload_size = 1024
+        scheduler = Scheduler(config)
+        scheduler.backend = MagicMock()
+        scheduler._started = True
+        scheduler.registry = TaskRegistry()
+        scheduler.registry.register('test_handler', lambda x: x)
+        scheduler.write_buffer = MagicMock()
+        scheduler.write_buffer.add = MagicMock(return_value='task-1')
+
+        async def submit(**options):
+            return await scheduler.submit('test_handler', payload=payload, metadata=DEFAULT_METADATA, **options)
+
+        with pytest.raises(ValueError):
+            await submit()
+        if allowed:
+            assert await submit(article_list=("in", "list")) == 'task-1'
+        else:
+            with pytest.raises(ValueError):
+                await submit(article_list=("in", "list"))
+
 
 class TestTaskAuthorization:
     """Test task authorization and permission checks."""

@@ -1741,6 +1741,27 @@ def test_outputs_generate_audio_payload_triggers_workflow_and_updates_run_stats(
     run_payload = r.json()
     assert run_payload.get("stats", {}).get("audio_briefing_task_id") == "task_output_audio"
 
+    # The main model belongs to the main provider, so another persona provider must not receive it.
+    with patch(
+        "tldw_Server_API.app.core.Watchlists.audio_briefing_workflow.trigger_audio_briefing",
+        new=AsyncMock(return_value=AudioBriefingTriggerResult(status="submitted", task_id="task_other_persona")),
+    ) as mock_trigger:
+        r = c.post(
+            "/api/v1/watchlists/outputs",
+            json={
+                "run_id": run_id,
+                "title": "Other Persona Provider",
+                "generate_audio": True,
+                "llm_provider": "openai",
+                "llm_model": "gpt-4o-mini",
+                "persona_summarize": True,
+                "persona_provider": "anthropic",
+            },
+        )
+    assert r.status_code == 200, r.text
+    prefs = mock_trigger.await_args.kwargs["output_prefs"]
+    assert (prefs["persona_provider"], prefs.get("persona_model")) == ("anthropic", None)
+
 
 def test_outputs_generate_audio_false_does_not_trigger_workflow(client_with_user, monkeypatch):
 

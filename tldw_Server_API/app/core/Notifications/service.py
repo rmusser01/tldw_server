@@ -5,7 +5,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.email_service import get_email_service
+from tldw_Server_API.app.core.AuthNZ.email_service import EmailDeliveryUnconfirmed, get_email_service
 from tldw_Server_API.app.core.Chat.document_generator import DocumentGeneratorService, DocumentType
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -170,6 +170,7 @@ class NotificationsService:
         recipients: list[str] | None,
         attachments: list[dict[str, Any]] | None = None,
         fallback_to_user_email: bool = True,
+        raise_on_uncertain_delivery: bool = False,
     ) -> NotificationResult:
         recips, invalid_count = _normalize_email_recipients(recipients)
         if not recips and fallback_to_user_email and self.user_email:
@@ -219,9 +220,12 @@ class NotificationsService:
                     html_body=html_body,
                     text_body=text_body,
                     attachments=attachments,
+                    **({"raise_on_uncertain_delivery": True} if raise_on_uncertain_delivery else {}),
                 )
                 deliveries.append({"recipient": masked_addr, "status": "sent" if ok else "failed"})
             except Exception as exc:
+                if raise_on_uncertain_delivery and isinstance(exc, EmailDeliveryUnconfirmed):
+                    raise
                 logger.bind(
                     operation="notifications.deliver_email",
                     user_id=self.user_id,
