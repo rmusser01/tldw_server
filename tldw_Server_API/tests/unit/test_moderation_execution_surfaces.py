@@ -356,33 +356,32 @@ async def test_nested_workflow_controls_propagate_moderation_failure(monkeypatch
 
 
 @pytest.mark.parametrize("reason", sorted(MODERATION_EXECUTION_REASONS))
-async def test_nested_workflow_call_preserves_terminal_moderation_failure(monkeypatch, reason):
-    import sys
-    from unittest.mock import AsyncMock
-
+async def test_nested_workflow_call_preserves_terminal_moderation_failure(monkeypatch, reason, tmp_path):
+    from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
     from tldw_Server_API.app.core.Workflows import engine
     from tldw_Server_API.app.core.Workflows.adapters.control.orchestration import run_workflow_call_adapter
 
-    # The legacy workflow_call DB accessor is supplied by existing adapter tests too.
-    db = Mock()
-    db.get_run.return_value = SimpleNamespace(
-        status="failed", status_reason="moderation_unavailable", error=reason,
-        outputs={"text": "private cached output"},
-    )
-    monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.Workflows.workflows_db", SimpleNamespace(get_workflows_db=lambda: db))
-    monkeypatch.setattr(engine.WorkflowEngine, "start_run", AsyncMock())
-    with pytest.raises(ModerationExecutionError) as caught:
-        await run_workflow_call_adapter({"workflow_id": "child"}, {})
-    assert caught.value.reason == reason
+    async def fail_moderation(self, run_id, mode):
+        self.db.update_run_status(
+            run_id, status="failed", status_reason="moderation_unavailable", error=reason, outputs={"text": "private"}
+        )
+
+    monkeypatch.setattr(engine.WorkflowEngine, "start_run", fail_moderation)
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    try:
+        child_id = db.create_definition("org", "child", 1, "42", "private", None, [], {"steps": []})
+        db.create_run("parent", "org", "42", {})
+        with pytest.raises(ModerationExecutionError) as caught:
+            await run_workflow_call_adapter({"workflow_id": str(child_id)}, {"workflow_db": db, "run_id": "parent"})
+        assert caught.value.reason == reason
+    finally:
+        db.close()
 
 
-async def test_nested_workflow_call_does_not_swallow_typed_failure(monkeypatch):
-    import sys
-
+async def test_nested_workflow_call_does_not_swallow_typed_failure():
     from tldw_Server_API.app.core.Workflows.adapters.control.orchestration import run_workflow_call_adapter
 
     db = Mock()
-    db.get_workflow.side_effect = ModerationExecutionError("worker_crashed")
-    monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.Workflows.workflows_db", SimpleNamespace(get_workflows_db=lambda: db))
+    db.get_run.side_effect = ModerationExecutionError("worker_crashed")
     with pytest.raises(ModerationExecutionError, match="worker_crashed"):
-        await run_workflow_call_adapter({"workflow_id": "child"}, {})
+        await run_workflow_call_adapter({"workflow_id": "1"}, {"workflow_db": db, "run_id": "parent"})

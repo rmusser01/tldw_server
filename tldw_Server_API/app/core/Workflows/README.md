@@ -56,6 +56,15 @@ Related Endpoints (file:line)
 Related Schemas
 - tldw_Server_API/app/api/v1/schemas/workflows.py:1 (definitions, runs, events)
 
+### Calling a saved workflow
+
+A `workflow_call` step takes the saved definition's numeric `workflow_id` as a string and an optional `inputs` mapping. The child uses the parent run's database, tenant and user. The engine pins the selected definition's version and snapshot before dispatch. Missing, inactive and inaccessible definitions return `workflow_not_found`. Recursive calls return `workflow_call_cycle`.
+
+- With `wait: true` (the default), the parent runs the child inline and receives its `run_id`, `status`, `outputs` and `result`. A failed child fails the calling step. A cancellation or timeout while waiting cancels the child. Set `timeout_seconds` in the config to change the default 300-second wait. The enclosing step timeout still applies.
+- With `wait: false`, the engine submits the child to the workflow scheduler and returns `run_id`, `status: submitted` and `async: true`. After submission the child runs independently. Use its run ID to follow its outcome.
+
+Automatic retries of the same step run reuse the recorded child ID.
+
 ## Grading quiz answers
 
 `quiz_evaluate` takes `questions` and an ordered `user_answers` list. A positional answer applies to the question at the same index, including when questions have string IDs. Use `{"question_id": "q2", "user_answer": "blue"}` to answer an explicit ID. An explicit ID takes precedence over a positional answer for that question. Saved workflows can still use `answers`. When both fields are present, `user_answers` wins even if it is empty. Questions can come from the preceding step, and lists can come from workflow inputs such as `{{ inputs.choices }}`.
