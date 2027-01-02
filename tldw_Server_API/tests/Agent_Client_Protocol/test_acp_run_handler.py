@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from tldw_Server_API.app.core.Agent_Client_Protocol import runner_client
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 
+pytestmark = pytest.mark.usefixtures("isolated_session_capacity")
+
 # Patch target: the *source* module where get_runner_client is defined,
 # because the handler imports it lazily inside the function body.
 _RUNNER_CLIENT_PATCH = (

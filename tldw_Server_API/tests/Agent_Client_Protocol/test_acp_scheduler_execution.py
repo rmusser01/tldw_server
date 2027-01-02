@@ -15,6 +15,8 @@ from tldw_Server_API.app.core.Scheduler.core.improved_worker_pool import Improve
 from tldw_Server_API.app.core.Scheduler.core.worker_pool import Worker
 from tldw_Server_API.app.core.Scheduler.handlers import acp  # noqa: F401 - register the built-in handler
 
+pytestmark = pytest.mark.usefixtures("isolated_session_capacity")
+
 
 @pytest.fixture(params=["memory", "sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
 def queue_config(request, tmp_path):

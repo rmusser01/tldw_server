@@ -17,6 +17,7 @@ This module tests all 12 integration adapters:
 
 import asyncio
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import AsyncMock, MagicMock, call, patch
@@ -368,6 +369,7 @@ async def test_mcp_tool_adapter_executes_tool():
 
 class _NoopACPStore:
     def __init__(self) -> None:
+        self.reserve_slots = lambda _user_id: nullcontext("slot")
         self.register_session = AsyncMock()
         self.record_prompt = AsyncMock()
 
@@ -442,6 +444,7 @@ async def test_acp_stage_adapter_registers_created_session_and_records_prompt(mo
 
     class _StubStore:
         def __init__(self) -> None:
+            self.reserve_slots = lambda _user_id: nullcontext("slot")
             self.register_session = AsyncMock()
             self.record_prompt = AsyncMock()
 
@@ -476,6 +479,7 @@ async def test_acp_stage_adapter_registers_created_session_and_records_prompt(mo
 
     assert result.get("status") == "ok"
     stub_store.register_session.assert_awaited_once_with(
+        reservation_id="slot",
         session_id="acp-session-store",
         user_id=11,
         agent_type="codex",
