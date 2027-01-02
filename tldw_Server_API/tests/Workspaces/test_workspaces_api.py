@@ -21,6 +21,7 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_WRITE_RATE_LIMIT,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -64,6 +65,7 @@ def db(tmp_path: Path) -> CharactersRAGDB:
 @pytest.fixture
 def workspace_fastapi_app() -> FastAPI:
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(workspaces_endpoint.router, prefix="/api/v1/workspaces")
     return app
 

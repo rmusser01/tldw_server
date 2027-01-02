@@ -87,6 +87,7 @@ class _CaptureExportService:
 def export_client(monkeypatch):
     service = _CaptureExportService()
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(chatbooks_endpoints.router, prefix="/api/v1")
     app.dependency_overrides[chatbooks_endpoints.get_chatbook_service] = lambda: service
     app.dependency_overrides[chatbooks_endpoints.get_request_user] = _override_user
@@ -283,6 +284,7 @@ def test_completed_export_api_timestamps_include_explicit_timezone(tmp_path, mon
     service._save_export_job(job)
 
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(chatbooks_endpoints.router, prefix="/api/v1")
     app.dependency_overrides[chatbooks_endpoints.get_chatbook_service] = lambda: service
     app.dependency_overrides[chatbooks_endpoints.get_request_user] = _override_user
@@ -358,7 +360,6 @@ def test_mounted_portrait_and_plain_character_round_trip(
 ):
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     client, _ = export_client
-    client.app.add_middleware(ChaChaOperationMiddleware)
     del client.app.dependency_overrides[chatbooks_endpoints.get_chatbook_service]
     database_dep = chatbooks_endpoints.get_chacha_db
     backend = request.getfixturevalue("pg_restricted_backend") if storage == "postgres" else None

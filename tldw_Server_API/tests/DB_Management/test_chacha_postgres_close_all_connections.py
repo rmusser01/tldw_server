@@ -22,7 +22,7 @@ async def test_an_mcp_tool_call_leaves_the_shared_content_pool_open(pg_database_
     try:
         assert cached.backend is shared
         module = FlashcardsModule(ModuleConfig(name="flashcards"))
-        context = SimpleNamespace(db_paths={"chacha": str(tmp_path / "mcp.db")}, metadata={})
+        context = SimpleNamespace(user_id="1", db_paths={"chacha": str(tmp_path / "mcp.db")}, metadata={})
 
         # The module opens a handle per call and closes it with close_all_connections().
         listed = await module.execute_tool("flashcards.decks.list", {"limit": 5}, context=context)

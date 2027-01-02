@@ -29,6 +29,7 @@ from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as chat
 from tldw_Server_API.app.api.v1.endpoints import character_messages as messages_endpoint
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 from tldw_Server_API.app.core.Chat.history_selection import resolve_history_selection
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Persona.conversation_admission import require_current_persona
@@ -151,6 +152,7 @@ def _client(
     sync_service: SyncV2Service | None,
 ) -> TestClient:
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(chat_sessions_endpoint.router, prefix="/api/v1/chats")
     app.include_router(messages_endpoint.router, prefix="/api/v1")
     app.include_router(chat_endpoint.router, prefix="/api/v1/chat")

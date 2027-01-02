@@ -139,9 +139,14 @@ async def _ingestion_notes_sync(env, monkeypatch):
         async def get_pool():
             return Pool()
 
-        jobs = SimpleNamespace(renew_job_lease=lambda *a, **k: None, complete_job=lambda *a, **k: None, fail_job=lambda *a, **k: None)
+        jobs = JobManager(env.tmp_path / "ingestion-jobs.db")
+        jobs.create_job(domain="ingestion_sources", queue="default", job_type="sync", payload={}, owner_user_id="1")
+        job = jobs.acquire_next_job(domain="ingestion_sources", queue="default", lease_seconds=60, worker_id="w")
         monkeypatch.setattr(ingestion, "get_db_pool", get_pool, raising=False)
-        await ingestion._process_sync_job(jobs, jid=1, lease_id="lease-1", worker_id="w", source_id=int(source["id"]), user_id=1)
+        await ingestion._process_sync_job(
+            jobs, jid=int(job["id"]), lease_id=job["lease_id"], worker_id="w", source_id=int(source["id"]), user_id=1
+        )
+        assert jobs.get_job(int(job["id"]))["status"] == "completed"
 
 
 async def _workflow_chatbooks_step(env, monkeypatch, *, context=None):

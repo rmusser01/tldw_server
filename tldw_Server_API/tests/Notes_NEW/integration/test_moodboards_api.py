@@ -10,6 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoints
@@ -54,6 +55,7 @@ def moodboard_client(tmp_path: Path, request: pytest.FixtureRequest) -> Generato
     db = CharactersRAGDB(tmp_path / "moodboards_api.db", client_id=owner, backend=backend)
 
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(notes_endpoints.router, prefix="/api/v1/notes")
 
     async def override_user():

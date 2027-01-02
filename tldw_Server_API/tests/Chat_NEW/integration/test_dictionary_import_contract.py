@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from tldw_Server_API.app.api.v1.endpoints import chat_dictionaries as routes
 from tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas import ProcessTextRequest
 from tldw_Server_API.app.core.Character_Chat.chat_dictionary import ChatDictionaryService
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
 
 API = "/api/v1/chat/dictionaries"
@@ -30,6 +31,7 @@ def catalog(request, tmp_path):
     service = ChatDictionaryService(owner)
     observer = ChatDictionaryService(reader)
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(routes.router, prefix="/api/v1/chat")
     app.dependency_overrides[routes.get_chacha_db_for_user] = lambda: owner
     try:

@@ -204,6 +204,7 @@ def test_apply_synced_document_content_update_updates_media_creates_version_logs
         client_id="sync-client",
         backend=object(),
         transaction=lambda: _Txn(),
+        _get_txn_conn=lambda: None,  # no caller-owned transaction is open after the commit
         _get_current_utc_timestamp_str=lambda: "2026-03-22T20:00:00Z",
         _fetchone_with_connection=_fetchone,
         _execute_with_connection=_execute,

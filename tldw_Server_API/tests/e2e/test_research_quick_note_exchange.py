@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as parents
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.tests.e2e import test_notes_purge_authority as purge
 
 pytest_plugins = ["tldw_Server_API.tests._plugins.postgres"]
@@ -231,6 +232,7 @@ def test_native_workspace_note_routes_reject_changed_authenticated_account(tmp_p
     owner = str(settings.SINGLE_USER_FIXED_ID)
     db = CharactersRAGDB(str(tmp_path / "account.db"), client_id=owner)
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(workspaces.router, prefix="/api/v1/workspaces")
     app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     for limit in (

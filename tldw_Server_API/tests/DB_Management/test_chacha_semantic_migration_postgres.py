@@ -54,21 +54,18 @@ def _set_tenant_scope(backend: object, conn: object) -> None:
 
 
 def _prepare_live_v85(pg_database_config: DatabaseConfig) -> None:
+    """Build a real v85 catalog: a newer one with a lowered marker is refused as a later fork."""
+
+    class LegacyV85(CharactersRAGDB):
+        _POSTGRES_SCHEMA_VERSION = 85
+
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
-    db = CharactersRAGDB(":memory:", client_id="owner-a", backend=backend)
+    db = LegacyV85(":memory:", client_id="owner-a", backend=backend)
     try:
-        with backend.transaction() as conn:
-            backend.execute(
-                "DROP TABLE IF EXISTS note_semantic_obsolete_vectors CASCADE",
-                connection=conn,
-            )
-            for table in reversed(_TABLES):
-                backend.execute(f"DROP TABLE {table} CASCADE", connection=conn)  # nosec B608
-            backend.execute(
-                "UPDATE db_schema_version SET version = 85 WHERE schema_name = %s",
-                (CharactersRAGDB._SCHEMA_NAME,),
-                connection=conn,
-            )
+        version = backend.execute(
+            "SELECT version FROM db_schema_version WHERE schema_name = %s", (CharactersRAGDB._SCHEMA_NAME,)
+        ).scalar
+        assert int(version) == 85
     finally:
         db.close_all_connections()
 
