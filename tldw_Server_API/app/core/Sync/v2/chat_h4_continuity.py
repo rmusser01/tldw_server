@@ -421,6 +421,29 @@ class ChatSyncH4Service:
             "revoked_at": now,
         }
 
+    def erase_history(self) -> int:
+        """Delete the user's synced chats and files, revoke every device and withdraw consent (ADR-373)."""
+        now = _utc_now()
+        with self._immediate_tx() as conn:
+            conn.execute("PRAGMA secure_delete=ON")
+            state = self._read_consent_in_tx(conn)
+            for path in self._blobs_dir.iterdir():
+                path.unlink()
+            for table in ("sync_h4_objects", "sync_h4_conflicts", "sync_h4_manifests", "sync_h4_staged_blobs"):
+                conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (self._user_id,))  # nosec B608 - fixed table names.
+            erased = conn.execute("DELETE FROM sync_h4_envelopes WHERE user_id = ?", (self._user_id,)).rowcount
+            conn.execute(
+                "UPDATE sync_h4_devices SET status = 'revoked', authorized_datasets_json = NULL, "
+                "revoked_at = COALESCE(revoked_at, ?), updated_at = ? WHERE user_id = ?",
+                (now, now, self._user_id),
+            )
+            conn.execute(
+                "UPDATE sync_h4_consent SET consent_revision = ?, sync_enabled = 0, detached_epochs_json = '{}', "
+                "updated_at = ? WHERE user_id = ?",
+                (state.consent_revision + 1, now, self._user_id),
+            )
+        return erased
+
     def _assert_device_authorized_in_tx(
         self,
         conn: sqlite3.Connection,

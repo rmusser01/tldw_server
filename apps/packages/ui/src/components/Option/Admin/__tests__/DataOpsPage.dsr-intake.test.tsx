@@ -31,6 +31,7 @@ const ITEM = {
 }
 type Request = { path: string, method: string, body?: Record<string, unknown>, headers?: Record<string, string> }
 const previewRequest = vi.fn<() => Promise<unknown>>()
+const executeRequest = vi.fn<() => Promise<unknown>>()
 const recordRequest = vi.fn<(body: Record<string, unknown>) => Promise<unknown>>()
 let history: unknown
 const requests = (path: string, method = "POST"): Request[] =>
@@ -61,6 +62,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   previewRequest.mockReset()
   recordRequest.mockReset()
+  executeRequest.mockReset()
+  executeRequest.mockResolvedValue({ status: "completed" })
   history = { items: [], total: 0, limit: 100, offset: 0 }
   previewRequest.mockResolvedValue(PREVIEW)
   recordRequest.mockImplementation(async (body) => {
@@ -75,7 +78,7 @@ beforeEach(() => {
     if (request.path === `${BASE}?limit=100` && request.method === "GET") return history
     if (request.path === `${BASE}/preview` && request.method === "POST") return previewRequest()
     if (request.path === BASE && request.method === "POST") return recordRequest(request.body ?? {})
-    if (request.path === `${BASE}/42/execute` && request.method === "POST") return { status: "completed" }
+    if (request.path === `${BASE}/42/execute` && request.method === "POST") return executeRequest()
     throw new Error(`Unexpected external request: ${request.method} ${request.path}`)
   })
 })
@@ -131,6 +134,15 @@ describe("DSR intake contract", () => {
     expect(second.body?.client_request_id).toEqual(expect.any(String))
     expect(second.body?.client_request_id).not.toBe(first.body?.client_request_id)
     expect(second.body?.request_type).toBe("access")
+  }, 30000)
+
+  it("offers Sync history and explains that erasing content unlinks devices", async () => {
+    await mountDsr()
+    expect(screen.getByText(/unlinks all of the user's devices/)).toBeVisible()
+    await select("Categories (optional)", "Sync history and linked devices")
+    await preview("Erasure (Right to be Forgotten)")
+    const [request] = requests(`${BASE}/preview`)
+    expect(request.body?.categories).toEqual(["sync_history"])
   }, 30000)
 
   it("offers only the three supported request types", async () => {
@@ -193,6 +205,17 @@ describe("DSR intake contract", () => {
     if (!secondPopover) throw new Error("Missing repeated erasure confirmation")
     fireEvent.click(within(secondPopover as HTMLElement).getByRole("button", { name: /Execute$/ }))
     await waitFor(() => expect(requests(`${BASE}/42/execute`)).toEqual([{ path: `${BASE}/42/execute`, method: "POST", headers: { "Content-Type": "application/json" }, body: {} }]))
+  }, 30000)
+
+  it.each([["completed", "success"], ["failed", "error"]] as const)("reports a %s erasure as %s", async (status, outcome) => {
+    history = { items: [{ ...ITEM, id: 42, request_type: "erasure" }], total: 1, limit: 100, offset: 0 }
+    executeRequest.mockResolvedValue({ status })
+    await mountDsr()
+    fireEvent.click(await screen.findByRole("button", { name: /Execute$/ }))
+    const popover = (await screen.findByText("Execute this DSR? This action cannot be undone.")).closest(".ant-popover")
+    fireEvent.click(within(popover as HTMLElement).getByRole("button", { name: /Execute$/ }))
+    await waitFor(() => expect(message[outcome]).toHaveBeenCalled())
+    expect(message[outcome === "success" ? "error" : "success"]).not.toHaveBeenCalled()
   }, 30000)
 
   it("does not record invalid or failed previews and retains sanitized preview feedback", async () => {
