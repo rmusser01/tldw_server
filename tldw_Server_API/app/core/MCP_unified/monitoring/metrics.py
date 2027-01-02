@@ -791,19 +791,26 @@ class MetricsCollector:
 
         return sorted_values[index]
 
-    async def start_collection(self):
-        """Start background metrics collection"""
-        if self._collection_task is None:
-            self._collection_task = asyncio.create_task(self._collection_loop())
-            logger.info("Metrics collection started")
+    async def start_collection(self) -> bool:
+        """Start background metrics collection.
 
-    async def stop_collection(self):
+        Returns:
+            True if this call started it, so the caller should stop it; False if it was already running.
+        """
+        if self._collection_task is not None and not self._collection_task.done():
+            return False
+        self._collection_task = asyncio.create_task(self._collection_loop())
+        logger.info("Metrics collection started")
+        return True
+
+    async def stop_collection(self) -> None:
         """Stop metrics collection"""
-        if self._collection_task:
-            self._collection_task.cancel()
+        # Detach first: a start during the wait below must create its own task.
+        task, self._collection_task = self._collection_task, None
+        if task:
+            task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await self._collection_task
-            self._collection_task = None
+                await task
             logger.info("Metrics collection stopped")
 
     async def _sample_system_metrics(self):

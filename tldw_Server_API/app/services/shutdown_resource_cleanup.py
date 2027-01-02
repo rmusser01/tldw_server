@@ -10,6 +10,8 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Utils.app_services import app_services
+
 
 async def shutdown_resource_cleanup(
     *,
@@ -93,10 +95,17 @@ async def _shutdown_mcp_server(
     guard_exceptions: tuple[type[BaseException], ...],
 ) -> None:
     try:
-        mcp_server = getattr(heavy_startup_handles, "mcp_server", None)
+        services = app_services()
+        # Startup keeps no handle when MCP failed to start; a request may have started it since.
+        mcp_server = getattr(heavy_startup_handles, "mcp_server", None) or services.mcp_server
         if mcp_server is not None:
-            await mcp_server.shutdown()
-            completed = await mcp_server.wait_for_shutdown_completion()
+            try:
+                await mcp_server.shutdown()
+                completed = await mcp_server.wait_for_shutdown_completion()
+            finally:
+                # Shutdown is final: the next startup in this process needs a new server.
+                if services.mcp_server is mcp_server:
+                    services.mcp_server = None
             if completed:
                 logger.info("App Shutdown: MCP Unified server shutdown")
             else:

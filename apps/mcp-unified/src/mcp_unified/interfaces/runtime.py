@@ -87,7 +87,12 @@ class RateLimiter(Protocol):
 class MetricsCollector(Protocol):
     """Metrics sink used by MCP protocol and server lifecycle paths."""
 
-    async def start_collection(self) -> None: ...
+    async def start_collection(self) -> bool:
+        """Start collection; return True only if this call started it.
+
+        The server stops collection at shutdown only after a True result.
+        """
+        ...
 
     async def stop_collection(self) -> None: ...
 
@@ -351,7 +356,9 @@ class WebSocketStream(Protocol):
 
     def mark_activity(self) -> None: ...
 
-    async def send_json(self, payload: dict[str, Any]) -> None: ...
+    async def send_json(self, payload: dict[str, Any] | list[dict[str, Any]]) -> None:
+        """Send one message, or a list of replies to a JSON-RPC batch."""
+        ...
 
 
 class WebSocketStreamFactory(Protocol):
