@@ -327,3 +327,60 @@ def test_rag_regression_check_post_sanitizes_unexpected_error(client: TestClient
     assert response.status_code == 500
     assert response.json() == {"detail": "Failed to check regression"}
     _assert_sanitized_error_log(logger_stub, "Regression check failed")
+
+
+@pytest.fixture
+def live_caches(monkeypatch, tmp_path):
+    from tldw_Server_API.app.core.RAG.rag_service import advanced_cache, semantic_cache
+
+    monkeypatch.setattr(semantic_cache, "_SHARED_CACHES", {})
+    monkeypatch.setattr(semantic_cache, "_DEFAULT_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(advanced_cache, "_shared_semantic_cache", None)
+    caches = [
+        semantic_cache.get_shared_cache(
+            semantic_cache.SemanticCache, namespace=name, similarity_threshold=0.9, ttl=60, max_size=10
+        )
+        for name in ("first", "second")
+    ]
+    advanced_cache.register_semantic_cache(caches[-1])
+    return caches
+
+
+@pytest.mark.asyncio
+async def test_clear_uses_live_registry_and_preserves_authorization(client, monkeypatch, live_caches):
+    caches = live_caches
+    for cache in caches:
+        await cache.set("query", [{"id": "one", "content": "cached evidence"}])
+        assert await cache.get("query")
+
+    async def denied():
+        return AuthPrincipal(
+            kind="user", user_id=1, subject="user:1", roles=[], permissions=[],
+            is_admin=False, org_ids=[], team_ids=[],
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setitem(app.dependency_overrides, auth_deps.get_auth_principal, denied)
+        assert client.post("/api/v1/rag/cache/clear").status_code == 403
+    assert all(cache.get_stats()["size"] == 1 for cache in caches)
+    response = client.post("/api/v1/rag/cache/clear")
+    assert response.status_code == 200
+    assert response.json()["message"] == "Cache cleared successfully"
+    for cache in caches:
+        assert cache.get_stats()["total_hits"] == 0
+        assert await cache.get("query") is None
+
+
+@pytest.mark.asyncio
+async def test_clear_reports_partial_failure_and_attempts_remaining_caches(client, monkeypatch, live_caches):
+    caches = live_caches
+
+    def fail_clear():
+        raise RuntimeError("private backend error")
+
+    await caches[1].set("query", [{"id": "one", "content": "cached evidence"}])
+    monkeypatch.setattr(caches[0], "clear", fail_clear)
+    failed = client.post("/api/v1/rag/cache/clear")
+    assert failed.status_code == 500
+    assert failed.json() == {"detail": "Failed to clear cache"}
+    assert await caches[1].get("query") is None

@@ -218,3 +218,32 @@ async def test_shared_cache_payloads_remain_tenant_isolated(tmp_path, monkeypatc
         ],
         "metadata": {"kind": "retrieval_documents", "schema_version": 1},
     }
+
+
+@pytest.mark.asyncio
+async def test_exact_clear_preserves_sibling_and_rejects_legacy_snapshot(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setattr(semantic_cache, "_DEFAULT_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(semantic_cache, "_SHARED_CACHES", {})
+    prefix = f"owner:{'a' * 20}|workspace:{'b' * 20}|retrieval:"
+    first, second = [
+        semantic_cache.get_shared_cache(
+            SemanticCache, namespace=prefix + tag * 20, similarity_threshold=0.9, ttl=60, max_size=10
+        )
+        for tag in ("c", "d")
+    ]
+    for cache in (first, second):
+        await cache.set("query", [{"id": "id", "content": "cached evidence"}])
+        cache.save()
+    assert semantic_cache.clear_shared_caches(namespace=first.namespace) == 1
+    assert await first.get("query") is None
+    assert await second.get("query")
+    assert not Path(first.persist_path).exists()
+    assert Path(second.persist_path).exists()
+
+    legacy = SemanticCache(persist_path=first.persist_path)
+    await legacy.set("query", [{"id": "old", "content": "unscoped"}])
+    legacy.save()
+    first.load()
+    assert await first.get("query") is None
