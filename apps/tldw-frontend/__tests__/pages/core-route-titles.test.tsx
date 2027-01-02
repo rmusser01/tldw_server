@@ -13,15 +13,22 @@ vi.mock("@/utils/route-alias-telemetry", () => ({ trackRouteAliasRedirect: vi.fn
 vi.mock("next/dynamic", () => ({
   default: (_load: unknown, options: { ssr?: boolean }) => {
     if (options.ssr !== false) throw new Error("Shared routes require browser-only loading")
-    return ({ to }: { to?: string }) => <main data-redirect-to={to}>Shared route</main>
+    return ({ to, documentTitle }: { to?: string; documentTitle?: string }) => (
+      <main data-redirect-to={to} data-document-title={documentTitle}>
+        Shared route
+      </main>
+    )
   }
 }))
+
+import { RouteRedirect } from "@web/components/navigation/RouteRedirect"
+import { withPageTitle } from "@web/components/navigation/withPageTitle"
 
 import Home from "@web/pages/index"
 import Setup from "@web/pages/setup"
 import Media from "@web/pages/media"
 import MediaTrash from "@web/pages/media-trash"
-import MediaMultiRedirect from "@web/pages/media-multi"
+import MediaCompareRedirect from "@web/pages/media-multi"
 import Knowledge from "@web/pages/knowledge"
 import Flashcards from "@web/pages/flashcards"
 import ServerSettings from "@web/pages/settings/tldw"
@@ -37,9 +44,29 @@ afterEach(() => {
 })
 
 describe("core route title ownership", () => {
-  it("sends the legacy multi-item route to the compare view", () => {
-    const { getByRole } = render(<MediaMultiRedirect />)
-    expect(getByRole("main").getAttribute("data-redirect-to")).toBe("/media?view=compare")
+  it("redirects the legacy comparison route to the Media comparison view", () => {
+    const { getByRole } = render(<MediaCompareRedirect />)
+    const main = getByRole("main")
+    expect(main.getAttribute("data-redirect-to")).toBe("/media?view=compare")
+    expect(main.getAttribute("data-document-title")).toBe("Compare & Batch Review | tldw")
+  })
+
+  it("preserves the registered document title once RouteRedirect mounts", async () => {
+    const manager = initHeadManager()
+    const MountedMediaCompare = withPageTitle("Compare & Batch Review", () => (
+      <RouteRedirect
+        to="/media?view=compare"
+        documentTitle="Compare & Batch Review | tldw"
+      />
+    ))
+    render(
+      <HeadManagerContext.Provider value={manager}>
+        <MountedMediaCompare />
+      </HeadManagerContext.Provider>
+    )
+    await waitFor(() =>
+      expect(document.title).toBe("Compare & Batch Review | tldw")
+    )
   })
 
   it.each([
@@ -47,7 +74,7 @@ describe("core route title ownership", () => {
     [Setup, "Setup | tldw"],
     [Media, "Media | tldw"],
     [MediaTrash, "Trash | tldw"],
-    [MediaMultiRedirect, "Media | tldw"],
+    [MediaCompareRedirect, "Compare & Batch Review | tldw"],
     [Knowledge, "Knowledge | tldw"],
     [Flashcards, "Flashcards | tldw"],
     [ServerSettings, "Server Settings | tldw"],
