@@ -61,11 +61,12 @@ def test_in_operator_uses_any_and_empty_list_is_not_fastpathed():
     assert " = ANY(" in where_sql1
     assert params1 == ["media_id", ["1", "3"]]
 
-    # Empty list → falls back to equality with '[]' string (matches nothing)
+    # An empty list matches nothing, even if a row contains the literal text '[]'.
     where_sql2, params2 = adapter._build_where_from_filter({"media_id": {"$in": []}})
     assert " = ANY(" not in where_sql2
     assert " IN " not in where_sql2
-    assert params2 == ["media_id", "[]"]
+    assert "FALSE" in where_sql2
+    assert params2 == []
 
 
 @pytest.mark.unit
@@ -106,6 +107,33 @@ def test_not_equal_operator_compiles():
     where_sql, params = adapter._build_where_from_filter({"tag": {"$neq": "b"}})
     assert "<> %s" in where_sql
     assert params == ["tag", "b"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "bad_filter",
+    [
+        {"score": {"$lte": "NaN"}},
+        {"score": {"$lt": "Infinity"}},
+        {"score": {"$gt": "-Infinity"}},
+        {"score": {"$gte": True}},
+        {"score": float("nan")},
+        {"score": float("inf")},
+        {"state": None},
+        {123: "open"},
+        {"kind": {"film"}},
+    ],
+)
+def test_non_finite_and_invalid_fast_path_filters_are_rejected(bad_filter):
+    cfg = VectorStoreConfig(
+        store_type=VectorStoreType.PGVECTOR,
+        connection_params={"dsn": "postgresql://u:p@localhost:5432/db"},
+        embedding_dim=8,
+        user_id="1",
+    )
+    adapter = PGVectorAdapter(cfg)
+    with pytest.raises(ValueError):
+        adapter._build_where_from_filter(bad_filter)
 
 
 @pytest.mark.unit
