@@ -25,8 +25,13 @@ import { tldwClient } from "@/services/tldw/TldwApiClient"
 // geometry are declared doubles; H1/account boundary matrices live in focused tests.
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback: string | { defaultValue: string }) =>
-      typeof fallback === "string" ? fallback : fallback?.defaultValue ?? _key
+    t: (key: string, options?: string | { defaultValue?: string; count?: number }) => {
+      if (typeof options === "string") return options
+      if (key === "tutorials:steps") {
+        return options?.count === 1 ? "1 step" : `${options?.count} steps`
+      }
+      return options?.defaultValue ?? key
+    }
   })
 }))
 vi.mock("@plasmohq/storage/hook", () => ({
@@ -106,6 +111,14 @@ const retainedClick = (button: HTMLElement) => {
     .onClick
 }
 
+// The lazy modal can mount before its content becomes visible.
+const waitForLauncher = (text: string) =>
+  waitFor(() => {
+    const dialog = within(screen.getByRole("dialog"))
+    expect(dialog.getByText(text, { exact: true })).toBeVisible()
+    return dialog
+  }, { timeout: 10000 })
+
 describe.each(["Quick Chat", "Page Help"])("%s workspace tutorial lookup", (launcher) => {
   const workspaceSearch = "?mode=workspace&workspace=workspace-1"
   it.each([
@@ -133,12 +146,11 @@ describe.each(["Quick Chat", "Page Help"])("%s workspace tutorial lookup", (laun
       : screen.getByRole("button", { name: "Help opener" })
     opener.focus()
     fireEvent.click(opener)
-    const dialog = within(await screen.findByRole("dialog"))
-    await waitFor(() => expect(dialog.getByText(shown, { exact: true })).toBeVisible())
+    const dialog = await waitForLauncher(shown)
     expect(dialog.queryByText(hidden, { exact: true })).not.toBeInTheDocument()
 
     if (search === workspaceSearch) {
-      const start = dialog.getByRole("button", { name: "Start", exact: true })
+      const start = dialog.getByRole("button", { name: "Start" })
       start.focus()
       fireEvent.click(start)
       const intent = useTutorialStore.getState().activeRun?.focusReturn
@@ -163,11 +175,11 @@ async function askForKnowledge(
   render(
     <MemoryRouter initialEntries={["/?note=private-key"]}>
       <div>
-        <button data-testid="companion-home-action-knowledge">
+        <button data-testid="workspace-hub-link-knowledge">
           Confidential document title
         </button>
       </div>
-      <button hidden data-testid="companion-home-action-chat">
+      <button hidden data-testid="home-primary-new-chat">
         hidden
       </button>
       <PageHelpModalHost />
@@ -206,6 +218,7 @@ it("lets the model point once using only visible authored context without consum
   expect(await screen.findByText("Try Knowledge.")).toBeVisible()
   const body = request.mock.calls[0][0]
   expect(body).toMatchObject({ save_to_db: false, stream: false })
+  expect(body).not.toHaveProperty("extra_body")
   expect(body).not.toHaveProperty("tools")
   expect(body).not.toHaveProperty("tool_choice")
   const prompt = JSON.stringify(body.messages)
@@ -291,12 +304,13 @@ it("constrains llama.cpp to offered labels without unsupported tool parameters",
   expect(body).not.toHaveProperty("tool_choice")
   expect(body).not.toHaveProperty("tools")
   expect(body.extra_body?.grammar).toContain("Knowledge Base")
+  expect(body.extra_body?.chat_template_kwargs).toEqual({ enable_thinking: false })
   expect(JSON.stringify(body)).not.toMatch(
     /Confidential|private-key|data-testid|Chat with AI/
   )
   expect(await screen.findByText("Try Knowledge.")).toBeVisible()
   expect(useTutorialStore.getState().activeRun?.point?.element).toBe(
-    screen.getByTestId("companion-home-action-knowledge")
+    screen.getByTestId("workspace-hub-link-knowledge")
   )
   fireEvent.click(document.querySelector('[data-action="primary"]')!)
   await waitFor(() => expect(useTutorialStore.getState().activeRun).toBeNull())
@@ -313,8 +327,8 @@ it("disambiguates duplicate translated titles and quotes them as grammar literal
   )
   render(
     <>
-      <button data-testid="companion-home-action-chat" />
-      <button data-testid="companion-home-action-knowledge" />
+      <button data-testid="home-primary-new-chat" />
+      <button data-testid="workspace-hub-link-knowledge" />
     </>
   )
   const { point } = await askGuide({
@@ -328,7 +342,7 @@ it("disambiguates duplicate translated titles and quotes them as grammar literal
   const grammar = request.mock.calls[0][0].extra_body?.grammar
   expect(grammar).toContain(JSON.stringify(JSON.stringify("t2 " + title)))
   expect(grammar).not.toContain("Find my documents")
-  expect(point?.element).toBe(screen.getByTestId("companion-home-action-knowledge"))
+  expect(point?.element).toBe(screen.getByTestId("workspace-hub-link-knowledge"))
 })
 
 it("rejects a selector returned in place of an offered ID", async () => {
@@ -445,7 +459,7 @@ it("refuses to point at a replacement element after the question was sent", asyn
   )
   await askForKnowledge()
   await waitFor(() => expect(request).toHaveBeenCalledOnce())
-  const target = screen.getByTestId("companion-home-action-knowledge")
+  const target = screen.getByTestId("workspace-hub-link-knowledge")
   target.replaceWith(target.cloneNode(true))
   await act(async () => resolve(answer("t1")))
   expect(await screen.findByRole("alert")).toBeVisible()
@@ -570,6 +584,37 @@ const geometry = (target: HTMLElement) =>
   vi
     .spyOn(target, "getBoundingClientRect")
     .mockReturnValue(new DOMRect(10, 10, 120, 44))
+
+describe.each(["Quick Chat", "Page Help"])("%s Home tour", (launcher) => {
+  it.each([true, false])("matches the running tour count with Workspace Hub visible=%s", async (visible) => {
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <MemoryRouter initialEntries={["/"]}>
+          <button data-testid="home-primary-new-chat">New Chat</button>
+          <div hidden={!visible}>
+            <a href="/knowledge" data-testid="workspace-hub-link-knowledge">Knowledge</a>
+            <a href="/media-multi" data-testid="workspace-hub-link-media-multi">Media Analysis</a>
+          </div>
+          {launcher === "Quick Chat" ? <QuickChatHelperButton variant="inline" /> : <PageHelpModalHost />}
+          <TutorialRunner />
+        </MemoryRouter>
+      </ConfigProvider>
+    )
+    geometry(screen.getByTestId("home-primary-new-chat"))
+    geometry(screen.getByTestId("workspace-hub-link-knowledge"))
+    geometry(screen.getByTestId("workspace-hub-link-media-multi"))
+    if (launcher === "Quick Chat") {
+      fireEvent.click(screen.getByTestId("quick-chat-helper-open-button"))
+    } else {
+      act(() => useTutorialStore.getState().openHelpModal())
+    }
+    const dialog = await waitForLauncher(visible ? "3 steps" : "1 step")
+    fireEvent.click(dialog.getByRole("button", { name: "Start" }))
+    const tour = await screen.findByRole("alertdialog", { name: "Chat with AI" })
+    expect(tour).toHaveTextContent(visible ? /1 of 3/ : /Finish/)
+  })
+})
+
 const exitTour = async (opener: HTMLElement) => {
   const skip = screen.getByRole("button", { name: "Skip tour" })
   skip.focus()
@@ -596,7 +641,7 @@ it("warm actual Quick Helper transfers its original opener through removal and r
   const opener = screen.getByTestId("quick-chat-helper-open-button")
   opener.focus()
   fireEvent.click(opener)
-  const warm = await screen.findByRole("dialog")
+  const warm = await screen.findByRole("dialog", {}, { timeout: 10000 })
   fireEvent.click(
     within(warm).getByRole("button", { name: "Close" })
   )

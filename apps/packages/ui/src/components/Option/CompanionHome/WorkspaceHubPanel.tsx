@@ -5,8 +5,10 @@ import {
   BookOpen,
   BookText,
   CogIcon,
+  Columns2,
   FolderOpen,
   GitCompare,
+  Library,
   ListTodo,
   MessageSquare,
   Search,
@@ -26,7 +28,9 @@ type WorkspaceHubItem = {
 
 const WORKSPACE_HUB_ITEMS: WorkspaceHubItem[] = [
   { id: "chat", to: "/chat", label: "Chat", icon: MessageSquare },
+  { id: "knowledge", to: "/knowledge", label: "Knowledge", icon: Library },
   { id: "media", to: "/media", label: "Media", icon: BookText },
+  { id: "media-multi", to: "/media-multi", label: "Media Analysis", icon: Columns2 },
   { id: "research", to: "/research-workspace", label: "Research", icon: GitCompare },
   { id: "notes", to: "/notes", label: "Notes", icon: StickyNote },
   { id: "reading", to: "/collections", label: "Reading", icon: BookOpen },

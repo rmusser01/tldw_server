@@ -70,6 +70,7 @@ describe("P0/P1 tutorial selector contracts", () => {
 
   it("uses stable selector formats for all P0/P1 tutorial steps", () => {
     const p0p1TutorialIds = [
+      "getting-started",
       "playground-basics",
       "playground-tools",
       "playground-voice",
