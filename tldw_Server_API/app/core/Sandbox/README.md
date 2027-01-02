@@ -340,6 +340,53 @@ is ownership-eligible. Ownership-eligible means helper metadata proves
 `owner=tldw`, `runtime=vz_linux`, a non-empty `run_id`, a non-empty
 `created_at`, and a non-empty `session_id` when `session_mode=true`.
 
+### Queued runs after restart
+
+The request process holds the executable run spec. SQLite and PostgreSQL save
+the queued status and its queue entry in one transaction. The entry stores
+only the run ID, owner, priority, enqueue timestamp and ordering metadata.
+Recovery never replays commands or persists the run environment.
+
+After `SANDBOX_QUEUE_TTL_SEC` (default 120 seconds, minimum 1), the next
+expiry check marks an abandoned queued run `failed` with reason
+`queue_ttl_expired` and releases its slot in the same transaction. Checks
+run on orchestrator startup, before submissions (including idempotent
+retries) and worker claims, on queued status polls and during background
+maintenance when enabled. A live claim defers expiry until its lease lapses.
+Starting and running work is unaffected. To retry a failed run, submit a new
+request with a new idempotency key.
+
+The internal dequeue helper orders entries by descending priority and FIFO
+within a priority. SQLite breaks timestamp ties by row ID. PostgreSQL adds
+`run_queue.enqueue_order` on upgrade and retains existing entries. The original
+insertion order of older tied timestamps cannot be reconstructed. Dequeue
+leases a queued run for 30 seconds, so worker loss leaves it available after
+lease expiry. Metadata-only entries with no corresponding run status retain
+their legacy pop behavior.
+
+### Artifact publication and quota repair
+
+Workers sharing a Sandbox store must see the same artifact root. Set
+`SANDBOX_SHARED_ARTIFACTS_DIR` to a volume that supports native file locks and
+atomic renames. Keep the owner lock files at the root in place. Writers, TTL
+cleanup, session teardown and quota repair serialize per owner. Update all
+workers together so every writer observes the same lock.
+
+Publication stages one file at a time in `<owner>/runs/.artifact-pending`,
+outside the downloadable tree. A replacement reserves the size difference
+under the per-run and per-user limits, then renames the staged file into place.
+A retry after a failed run completion can replace the same file without paying
+for it twice. Lowering a quota still permits equal-size or smaller replacements.
+Downloads read disk and the listing cache keeps only sizes.
+
+An interrupted worker can leave a reservation and an unpublished file. The
+same slot marks unfinished cleanup until the file removal and quota debit
+both succeed. The next write, cleanup or reconciliation measures the owner's
+published files before clearing an abandoned stage or cleanup marker.
+Reconciliation skips incomplete scans and unavailable roots, retaining the
+prior charge until a complete scan succeeds.
+A confirmed empty owner on an available volume can be repaired to zero.
+
 Selected configuration knobs:
 
 - Queue and idempotency:
@@ -350,6 +397,8 @@ Selected configuration knobs:
   - `SANDBOX_MAX_LOG_BYTES`
   - `SANDBOX_MAX_ARTIFACT_FILE_BYTES`
   - `SANDBOX_MAX_ARTIFACT_TOTAL_BYTES`
+  - `SANDBOX_MAX_ARTIFACT_BYTES_PER_RUN_MB`
+  - `SANDBOX_MAX_ARTIFACT_BYTES_PER_USER_MB`
 - macOS scaffolding:
   - `TLDW_SANDBOX_MACOS_HELPER_SOCKET`
   - `TLDW_SANDBOX_MACOS_HELPER_LOG_DIR`

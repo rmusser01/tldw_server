@@ -10,7 +10,7 @@ import stat
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -18,6 +18,8 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.DB_Management.sandbox_artifact_usage import DRIVER_ERRORS
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 from tldw_Server_API.app.core.testing import is_truthy
 
 from .models import RunPhase, RunSpec, RunStatus, RuntimeType, Session, SessionSpec, TrustLevel
@@ -44,6 +46,7 @@ _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS = (
     UnicodeDecodeError,
     json.JSONDecodeError,
 )
+_ARTIFACT_ERRORS: tuple[type[Exception], ...] = (*_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS, *DRIVER_ERRORS)
 _ARTIFACT_OPENAT_SUPPORTED = os.open in os.supports_dir_fd and os.mkdir in os.supports_dir_fd
 
 _OWNER_ONLY_DIR_MODE = stat.S_IRWXU
@@ -66,33 +69,8 @@ class SessionActiveRunsConflict(Exception):
         self.active_runs = max(0, int(active_runs))
 
 
-def _fingerprint_body(body: dict[str, Any]) -> str:
-    try:
-        canon = json.dumps(body, sort_keys=True, separators=(",", ":"))
-    except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-        # Fallback: string-ify unsafely
-        canon = str(body)
-    import hashlib
-
-    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
-
-
-@dataclass
-class _IdemRecord:
-    key: str
-    endpoint: str
-    user_key: str
-    fingerprint: str
-    object_id: str
-    response_body: dict[str, Any]
-    created_at: float
-
-
 class SandboxOrchestrator:
-    """In-memory orchestrator with idempotency and a simple run queue.
-
-    Not production-grade; intended to be replaced by a pluggable backend.
-    """
+    """Coordinate Sandbox operations with the configured store as the source of truth."""
 
     def __init__(self, policy: SandboxPolicy | None = None) -> None:
         cfg = SandboxPolicyConfig.from_settings()
@@ -101,31 +79,15 @@ class SandboxOrchestrator:
         self._sessions: dict[str, Session] = {}
         # Store backend for runs/idempotency/usage and durable run queue
         self._store = get_store()
-        # In-memory run queue caches (L1 over durable store queue).
-        # These provide fast access for non-critical operations like wait
-        # time estimation and fallback counting when the store is unavailable.
+        # Local timing metadata is advisory. Only the store can admit work.
         self._queue: list[tuple[str, float]] = []
         self._enqueue_index: dict[str, float] = {}
         self._queue_meta: dict[str, dict[str, str | None]] = {}
-        try:
-            self._idem_ttl_sec = int(getattr(app_settings, "SANDBOX_IDEMPOTENCY_TTL_SEC", 600))
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            self._idem_ttl_sec = 600
-        # Queue policy
-        try:
-            import os as _os
-            self._queue_max = int(_os.getenv("SANDBOX_QUEUE_MAX_LENGTH") or getattr(app_settings, "SANDBOX_QUEUE_MAX_LENGTH", 100))
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            self._queue_max = 100
-        try:
-            import os as _os
-            self._queue_ttl = int(_os.getenv("SANDBOX_QUEUE_TTL_SEC") or getattr(app_settings, "SANDBOX_QUEUE_TTL_SEC", 120))
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            self._queue_ttl = 120
         self._artifact_gc_lock = threading.RLock()
         self._artifact_gc_last_run_monotonic = 0.0
         self._session_roots: dict[str, str] = {}
-        self._artifacts: dict[str, dict[str, bytes]] = {}
+        self._artifacts: dict[str, tuple[int, dict[str, int]]] = {}
+        self.prune_queue_ttl()
 
     # -----------------
     # Idempotency Core
@@ -146,44 +108,11 @@ class SandboxOrchestrator:
         except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
             return int(default)
 
-    def _count_queued_runs(
-        self,
-        *,
-        user_id: str | None = None,
-        persona_id: str | None = None,
-        workspace_id: str | None = None,
-        workspace_group_id: str | None = None,
-    ) -> int:
+    @contextlib.contextmanager
+    def _admission_errors(self) -> Iterator[None]:
+        """Keep the public conflict payload independent of the backing store."""
         try:
-            return int(self._store.count_runs(
-                user_id=user_id,
-                persona_id=persona_id,
-                workspace_id=workspace_id,
-                workspace_group_id=workspace_group_id,
-                phase=RunPhase.queued.value,
-            ))
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            with self._lock:
-                if user_id is None and persona_id is None and workspace_id is None and workspace_group_id is None:
-                    return len(self._queue)
-                count = 0
-                for meta in self._queue_meta.values():
-                    if user_id is not None and meta.get("user_id") != user_id:
-                        continue
-                    if persona_id is not None and meta.get("persona_id") != persona_id:
-                        continue
-                    if workspace_id is not None and meta.get("workspace_id") != workspace_id:
-                        continue
-                    if workspace_group_id is not None and meta.get("workspace_group_id") != workspace_group_id:
-                        continue
-                    count += 1
-                return count
-
-
-
-    def _check_idem(self, endpoint: str, user_id: Any, idem_key: str | None, body: dict[str, Any]) -> dict[str, Any] | None:
-        try:
-            return self._store.check_idempotency(endpoint, user_id, idem_key, body)
+            yield
         except StoreIdemConflict as e:
             # Convert store-level epoch seconds into ISO 8601 for API surfaces
             iso_ct: str | None = None
@@ -194,9 +123,6 @@ class SandboxOrchestrator:
             except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
                 iso_ct = None
             raise IdempotencyConflict(e.original_id, key=getattr(e, "key", None), prior_created_at=iso_ct) from e
-
-    def _store_idem(self, endpoint: str, user_id: Any, idem_key: str | None, body: dict[str, Any], object_id: str, response: dict[str, Any]) -> None:
-        self._store.store_idempotency(endpoint, user_id, idem_key, body, object_id, response)
 
     def _session_from_record(self, record: dict[str, Any]) -> Session | None:
         if not isinstance(record, dict):
@@ -318,123 +244,7 @@ class SandboxOrchestrator:
     # Sessions
     # -----------------
     def create_session(self, user_id: Any, spec: SessionSpec, spec_version: str, idem_key: str | None, body: dict[str, Any]) -> Session:
-        # Check idempotency storage first
-        stored = self._check_idem("sessions", user_id, idem_key, body)
-        if stored is not None:
-            sid = stored.get("id")
-            if sid:
-                existing = self.get_session(str(sid))
-                if existing is not None:
-                    owner = self.get_session_owner(str(sid)) or self._user_key(user_id)
-                    with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                        self._ensure_workspace(owner, str(sid))
-                    return existing
-            # Fallback reconstruction from idempotency payload.
-            runtime = spec.runtime or self.policy.cfg.default_runtime
-            runtime_raw = stored.get("runtime")
-            if runtime_raw:
-                try:
-                    runtime = RuntimeType(str(runtime_raw))
-                except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                    runtime = spec.runtime or self.policy.cfg.default_runtime
-            expires_at = None
-            expires_raw = stored.get("expires_at")
-            if expires_raw:
-                try:
-                    expires_at = datetime.fromisoformat(str(expires_raw))
-                except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                    expires_at = None
-            sid_str = str(stored.get("id", "") or "")
-            sess = Session(
-                id=sid_str,
-                runtime=runtime,
-                base_image=(stored.get("base_image") if stored.get("base_image") is not None else spec.base_image),
-                expires_at=expires_at,
-                cpu_limit=(
-                    float(stored.get("cpu_limit"))
-                    if stored.get("cpu_limit") is not None
-                    else spec.cpu_limit
-                ),
-                memory_mb=(
-                    int(stored.get("memory_mb"))
-                    if stored.get("memory_mb") is not None
-                    else spec.memory_mb
-                ),
-                timeout_sec=(
-                    int(stored.get("timeout_sec"))
-                    if stored.get("timeout_sec") is not None
-                    else spec.timeout_sec
-                ),
-                network_policy=(
-                    str(stored.get("network_policy"))
-                    if stored.get("network_policy") is not None
-                    else spec.network_policy
-                ),
-                env=(
-                    {str(k): str(v) for k, v in (stored.get("env") or {}).items()}
-                    if isinstance(stored.get("env"), dict)
-                    else dict(spec.env or {})
-                ),
-                labels=(
-                    {str(k): str(v) for k, v in (stored.get("labels") or {}).items()}
-                    if isinstance(stored.get("labels"), dict)
-                    else dict(spec.labels or {})
-                ),
-                trust_level=(
-                    TrustLevel(str(stored.get("trust_level")))
-                    if stored.get("trust_level") is not None
-                    else spec.trust_level
-                ),
-                persona_id=(
-                    str(stored.get("persona_id"))
-                    if stored.get("persona_id") is not None
-                    else spec.persona_id
-                ),
-                workspace_id=(
-                    str(stored.get("workspace_id"))
-                    if stored.get("workspace_id") is not None
-                    else spec.workspace_id
-                ),
-                workspace_group_id=(
-                    str(stored.get("workspace_group_id"))
-                    if stored.get("workspace_group_id") is not None
-                    else spec.workspace_group_id
-                ),
-                scope_snapshot_id=(
-                    str(stored.get("scope_snapshot_id"))
-                    if stored.get("scope_snapshot_id") is not None
-                    else spec.scope_snapshot_id
-                ),
-            )
-            owner = self.get_session_owner(sid_str) or self._user_key(user_id)
-            ws_path = None
-            with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                ws_path = self._ensure_workspace(owner, sid_str)
-            with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                self._store.put_session(
-                    owner,
-                    session_id=sid_str,
-                    runtime=sess.runtime.value if sess.runtime else None,
-                    base_image=sess.base_image,
-                    cpu_limit=sess.cpu_limit,
-                    memory_mb=sess.memory_mb,
-                    timeout_sec=sess.timeout_sec,
-                    network_policy=sess.network_policy,
-                    env=sess.env,
-                    labels=sess.labels,
-                    trust_level=(sess.trust_level.value if sess.trust_level else None),
-                    expires_at_iso=(sess.expires_at.isoformat() if sess.expires_at else None),
-                    workspace_path=ws_path,
-                    persona_id=sess.persona_id,
-                    workspace_id=sess.workspace_id,
-                    workspace_group_id=sess.workspace_group_id,
-                    scope_snapshot_id=sess.scope_snapshot_id,
-                )
-            with self._lock:
-                self._sessions[sid_str] = sess
-            return sess
-
-        # Create a new session (workspace optional in scaffold)
+        """Publish a workspace and cache only the committed session."""
         sid = str(uuid.uuid4())
         expires_at: datetime | None = None
         try:
@@ -463,30 +273,7 @@ class SandboxOrchestrator:
         owner = self._user_key(user_id)
         ws_path = None
         with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-            ws_path = self._ensure_workspace(owner, sid)
-        with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-            self._store.put_session(
-                owner,
-                session_id=sid,
-                runtime=sess.runtime.value if sess.runtime else None,
-                base_image=sess.base_image,
-                cpu_limit=sess.cpu_limit,
-                memory_mb=sess.memory_mb,
-                timeout_sec=sess.timeout_sec,
-                network_policy=sess.network_policy,
-                env=sess.env,
-                labels=sess.labels,
-                trust_level=(sess.trust_level.value if sess.trust_level else None),
-                expires_at_iso=(sess.expires_at.isoformat() if sess.expires_at else None),
-                workspace_path=ws_path,
-                persona_id=sess.persona_id,
-                workspace_id=sess.workspace_id,
-                workspace_group_id=sess.workspace_group_id,
-                scope_snapshot_id=sess.scope_snapshot_id,
-            )
-        with self._lock:
-            self._sessions[sid] = sess
-        # Store idempotent response body
+            ws_path = str(self._workspace_path(owner, sid))
         resp = {
             "id": sid,
             "runtime": sess.runtime.value,
@@ -504,142 +291,58 @@ class SandboxOrchestrator:
             "workspace_group_id": sess.workspace_group_id,
             "scope_snapshot_id": sess.scope_snapshot_id,
         }
-        self._store_idem("sessions", user_id, idem_key, body, sid, resp)
+        with self._admission_errors():
+            replay_id = self._store.admit_session(owner, idem_key, body, resp, ws_path)
+        if replay_id is not None:
+            existing = self._session_from_record(self._store.get_session(replay_id) or {})
+            if existing is None:
+                raise RuntimeError("sandbox session missing for idempotent replay")
+            sess = existing
+        with contextlib.suppress(*_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+            self._ensure_workspace(owner, sess.id)
+        with self._lock:
+            self._sessions[sess.id] = sess
         return sess
 
     # -----------------
     # Runs
     # -----------------
-    def enqueue_run(self, user_id: Any, spec: RunSpec, spec_version: str, idem_key: str | None, body: dict[str, Any]) -> RunStatus:
-        # Check idempotency
-        stored = self._check_idem("runs", user_id, idem_key, body)
-        if stored is not None:
-            rid = stored.get("id", "")
-            # Return stored status if available
-            try:
-                st = self._store.get_run(rid)
-                if st:
-                    return st
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                pass
-            # Otherwise synthesize minimal queued status
-            stored_policy_hash = stored.get("policy_hash")
-            policy_hash = (
-                stored_policy_hash.strip()
-                if isinstance(stored_policy_hash, str) and stored_policy_hash.strip()
-                else None
-            )
-            if policy_hash is None:
-                try:
-                    policy_hash = compute_policy_hash(self.policy.cfg)
-                except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                    policy_hash = None
-            return RunStatus(
-                id=rid,
-                phase=RunPhase.queued,
-                spec_version=spec_version,
-                runtime=spec.runtime,
-                base_image=spec.base_image,
-                session_id=spec.session_id,
-                persona_id=spec.persona_id,
-                workspace_id=spec.workspace_id,
-                workspace_group_id=spec.workspace_group_id,
-                scope_snapshot_id=spec.scope_snapshot_id,
-                policy_hash=policy_hash,
-            )
-
-        # Enforce queue capacity: prune TTL then check max length
-        self._prune_queue_ttl()
+    def enqueue_run(
+        self,
+        user_id: Any,
+        spec: RunSpec,
+        spec_version: str,
+        idem_key: str | None,
+        body: dict[str, Any],
+        *,
+        on_replay: Callable[[], None] | None = None,
+    ) -> RunStatus:
+        """Admit a queued run once and notify the service when it is a replay."""
+        # A retry must observe an expired run before it can dispatch another callback.
+        self.prune_queue_ttl()
         owner_key = self._user_key(user_id)
-        persona_key = str(spec.persona_id).strip() if spec.persona_id else None
-        workspace_key = str(spec.workspace_id).strip() if spec.workspace_id else None
-        workspace_group_key = str(spec.workspace_group_id).strip() if spec.workspace_group_id else None
-        with self._lock:
-            # Read effective queue capacity at call time to honor per-test env overrides
-            effective_queue_max = self._effective_int_limit(
-                "SANDBOX_QUEUE_MAX_LENGTH",
-                "SANDBOX_QUEUE_MAX_LENGTH",
-                100,
-            )
-            retry_after = max(
-                1,
-                self._effective_int_limit(
-                    "SANDBOX_QUEUE_TTL_SEC",
-                    "SANDBOX_QUEUE_TTL_SEC",
-                    120,
-                ),
-            )
-            # If max length is <= 0, treat as no capacity (force backpressure)
-            queued_global = self._count_queued_runs()
-            if effective_queue_max <= 0 or queued_global >= effective_queue_max:
-                raise QueueFull(
-                    retry_after=retry_after,
-                    reason="queue_capacity_exceeded",
-                    quota_scope="global",
-                    limit=effective_queue_max,
-                )
+        ttl = max(1, self._effective_int_limit("SANDBOX_QUEUE_TTL_SEC", "SANDBOX_QUEUE_TTL_SEC", 120))
+        global_limit = self._effective_int_limit("SANDBOX_QUEUE_MAX_LENGTH", "SANDBOX_QUEUE_MAX_LENGTH", 100)
+        scopes = {
+            "user_id": owner_key,
+            "persona_id": coerce_optional_nonempty_string(spec.persona_id),
+            "workspace_id": coerce_optional_nonempty_string(spec.workspace_id),
+            "workspace_group_id": coerce_optional_nonempty_string(spec.workspace_group_id),
+        }
+        limits = {}
+        for scope, value in scopes.items():
+            if scope == "user_id" or value:
+                setting = "SANDBOX_QUEUE_MAX_PER_" + scope.removesuffix("_id").upper()
+                limits[scope] = self._effective_int_limit(setting, setting, 0)
 
-            per_user_limit = self._effective_int_limit(
-                "SANDBOX_QUEUE_MAX_PER_USER",
-                "SANDBOX_QUEUE_MAX_PER_USER",
-                0,
-            )
-            if per_user_limit > 0:
-                queued_for_user = self._count_queued_runs(user_id=owner_key)
-                if queued_for_user >= per_user_limit:
-                    raise QueueFull(
-                        retry_after=retry_after,
-                        reason="user_queue_quota_exceeded",
-                        quota_scope="user_id",
-                        limit=per_user_limit,
-                    )
+        def check_capacity(counts: dict[str, int]) -> None:
+            if counts["total"] >= global_limit:
+                raise QueueFull(ttl, "queue_capacity_exceeded", "global", global_limit)
+            for scope, limit in limits.items():
+                if limit > 0 and counts[scope] >= limit:
+                    reason = scope.removesuffix("_id") + "_queue_quota_exceeded"
+                    raise QueueFull(ttl, reason, scope, limit)
 
-            per_persona_limit = self._effective_int_limit(
-                "SANDBOX_QUEUE_MAX_PER_PERSONA",
-                "SANDBOX_QUEUE_MAX_PER_PERSONA",
-                0,
-            )
-            if per_persona_limit > 0 and persona_key:
-                queued_for_persona = self._count_queued_runs(persona_id=persona_key)
-                if queued_for_persona >= per_persona_limit:
-                    raise QueueFull(
-                        retry_after=retry_after,
-                        reason="persona_queue_quota_exceeded",
-                        quota_scope="persona_id",
-                        limit=per_persona_limit,
-                    )
-
-            per_workspace_limit = self._effective_int_limit(
-                "SANDBOX_QUEUE_MAX_PER_WORKSPACE",
-                "SANDBOX_QUEUE_MAX_PER_WORKSPACE",
-                0,
-            )
-            if per_workspace_limit > 0 and workspace_key:
-                queued_for_workspace = self._count_queued_runs(workspace_id=workspace_key)
-                if queued_for_workspace >= per_workspace_limit:
-                    raise QueueFull(
-                        retry_after=retry_after,
-                        reason="workspace_queue_quota_exceeded",
-                        quota_scope="workspace_id",
-                        limit=per_workspace_limit,
-                    )
-
-            per_workspace_group_limit = self._effective_int_limit(
-                "SANDBOX_QUEUE_MAX_PER_WORKSPACE_GROUP",
-                "SANDBOX_QUEUE_MAX_PER_WORKSPACE_GROUP",
-                0,
-            )
-            if per_workspace_group_limit > 0 and workspace_group_key:
-                queued_for_workspace_group = self._count_queued_runs(workspace_group_id=workspace_group_key)
-                if queued_for_workspace_group >= per_workspace_group_limit:
-                    raise QueueFull(
-                        retry_after=retry_after,
-                        reason="workspace_group_queue_quota_exceeded",
-                        quota_scope="workspace_group_id",
-                        limit=per_workspace_group_limit,
-                    )
-
-        # Create new run in queued state
         rid = str(uuid.uuid4())
         try:
             policy_hash = compute_policy_hash(self.policy.cfg)
@@ -652,114 +355,75 @@ class SandboxOrchestrator:
             runtime=spec.runtime,
             base_image=spec.base_image,
             session_id=spec.session_id,
-            persona_id=spec.persona_id,
-            workspace_id=spec.workspace_id,
-            workspace_group_id=spec.workspace_group_id,
+            persona_id=scopes["persona_id"],
+            workspace_id=scopes["workspace_id"],
+            workspace_group_id=scopes["workspace_group_id"],
             scope_snapshot_id=spec.scope_snapshot_id,
             policy_hash=policy_hash,
         )
-        # Optional: estimated start time based on queue length and a per-run estimate
-        try:
-            from datetime import datetime, timedelta
-            per_run = int(getattr(app_settings, "SANDBOX_QUEUE_ESTIMATED_WAIT_PER_RUN_SEC", 5))
-            with self._lock:
-                q_len = len(self._queue)
-            status.estimated_start_time = datetime.utcnow() + timedelta(seconds=max(0, q_len) * max(0, per_run))
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            pass
+        with self._admission_errors():
+            result = self._store.admit_run(owner_key, idem_key, body, status, ttl, check_capacity)
+        if result.replay_id is not None:
+            existing = self._store.get_run(result.replay_id)
+            if existing is None:
+                raise RuntimeError("sandbox run missing for idempotent replay")
+            if on_replay is not None:
+                on_replay()
+            return existing
 
-        # Enqueue and persist
+        ts = result.enqueued_at
+        with contextlib.suppress(*_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+            per_run = int(getattr(app_settings, "SANDBOX_QUEUE_ESTIMATED_WAIT_PER_RUN_SEC", 5))
+            status.estimated_start_time = datetime.utcnow() + timedelta(seconds=result.ahead * max(0, per_run))
         with self._lock:
-            ts = time.time()
+            # Another node may already have pruned these cache entries durably.
+            stale = {run_id for run_id, queued_at in self._queue if queued_at < ts - ttl}
+            stale.update(run_id for run_id, _ in result.expired)
+            if stale:
+                self._queue = [entry for entry in self._queue if entry[0] not in stale]
+                for run_id in stale:
+                    self._enqueue_index.pop(run_id, None)
+                    self._queue_meta.pop(run_id, None)
             self._queue.append((rid, ts))
             self._enqueue_index[rid] = ts
-            self._queue_meta[rid] = {
-                "user_id": owner_key,
-                "persona_id": persona_key,
-                "workspace_id": workspace_key,
-                "workspace_group_id": workspace_group_key,
-            }
-        try:
-            self._store.put_run(user_id, status)
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"store.put_run failed: {e}")
-        # Persist to durable queue for cross-restart recovery
-        try:
-            self._store.enqueue_run(rid, owner_key, priority=0)
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"store.enqueue_run failed: {e}")
-        self._store_idem("runs", user_id, idem_key, body, rid, {
-            "id": rid,
-            "phase": status.phase.value,
-            "spec_version": spec_version,
-            "runtime": spec.runtime.value if spec.runtime else None,
-            "base_image": spec.base_image,
-            "session_id": spec.session_id,
-            "persona_id": spec.persona_id,
-            "workspace_id": spec.workspace_id,
-            "workspace_group_id": spec.workspace_group_id,
-            "scope_snapshot_id": spec.scope_snapshot_id,
-            "policy_hash": status.policy_hash,
-            "exit_code": status.exit_code,
-        })
+            self._queue_meta[rid] = scopes
+
+        self._publish_queue_expirations(result.expired)
         return status
 
-    def _prune_queue_ttl(self) -> None:
-        """Drop queued runs older than TTL and mark them expired."""
-        try:
-            ttl = max(1, int(self._queue_ttl))
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            ttl = 120
-        now = time.time()
-        expired: list[str] = []
+    def _publish_queue_expirations(self, expired: list[tuple[str, str | None]]) -> None:
+        for expired_id, runtime in expired:
+            with contextlib.suppress(*_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+                from tldw_Server_API.app.core.Metrics import increment_counter
+
+                labels = {"component": "sandbox", "reason": "queue_ttl_expired"}
+                if runtime:
+                    labels["runtime"] = runtime
+                increment_counter("sandbox_queue_ttl_expired_total", labels=labels)
+            with contextlib.suppress(*_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+                from .streams import get_hub
+
+                get_hub().publish_event(expired_id, "end", {"exit_code": None, "reason": "queue_ttl_expired"})
+
+    def prune_queue_ttl(self) -> None:
+        """Expire abandoned admissions across restarts without replaying a RunSpec."""
+        now = datetime.now(timezone.utc)
+        ttl = max(1, self._effective_int_limit("SANDBOX_QUEUE_TTL_SEC", "SANDBOX_QUEUE_TTL_SEC", 120))
+        cutoff = now - timedelta(seconds=ttl)
+        expired = self._store.expire_queued_runs(cutoff, now)
+        expired_ids = {rid for rid, _ in expired}
+        cutoff_time = cutoff.timestamp()
         with self._lock:
-            kept: list[tuple[str, float]] = []
+            # Another process may already have transitioned a local entry.
+            kept = []
             for rid, ts in self._queue:
-                if now - ts > ttl:
-                    expired.append(rid)
+                if rid in expired_ids or ts < cutoff_time:
+                    self._enqueue_index.pop(rid, None)
+                    self._queue_meta.pop(rid, None)
                 else:
                     kept.append((rid, ts))
             self._queue = kept
-            for rid in expired:
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    self._enqueue_index.pop(rid, None)
-                    self._queue_meta.pop(rid, None)
-        if not expired:
-            return
-        # Remove expired entries from durable queue
-        for rid in expired:
-            with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                self._store.remove_from_queue(rid)
-        from datetime import datetime
-        for rid in expired:
-            try:
-                st = self._store.get_run(rid)
-                if st and st.phase == RunPhase.queued:
-                    st.phase = RunPhase.failed
-                    st.message = "queue_ttl_expired"
-                    st.finished_at = datetime.utcnow()
-                    self._store.update_run(st)
-                    # Metrics: TTL expiry, include runtime label if available
-                    try:
-                        from tldw_Server_API.app.core.Metrics import increment_counter as _inc
-                        rt_label = None
-                        try:
-                            rt_label = st.runtime.value if getattr(st, "runtime", None) else None
-                        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                            rt_label = None
-                        labels = {"component": "sandbox", "reason": "queue_ttl_expired"}
-                        if rt_label:
-                            labels["runtime"] = rt_label
-                        _inc("sandbox_queue_ttl_expired_total", labels=labels)
-                    except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    try:
-                        from .streams import get_hub
-                        get_hub().publish_event(rid, "end", {"exit_code": None, "reason": "queue_ttl_expired"})
-                    except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                        pass
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                continue
+        self._publish_queue_expirations(expired)
 
     def get_enqueue_time(self, run_id: str) -> float | None:
         with self._lock:
@@ -775,11 +439,21 @@ class SandboxOrchestrator:
             logger.debug(f"store.get_run failed: {e}")
             return None
 
-    def update_run(self, run_id: str, status: RunStatus) -> None:
+    def update_run(self, run_id: str, status: RunStatus, *, confirmed_stop: bool = False) -> bool:
         try:
-            self._store.update_run(status)
+            if self._store.update_run(status, confirmed_stop=confirmed_stop) is False:
+                return False
         except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"store.update_run failed: {e}")
+            return False
+        self._cleanup_queue(run_id, status)
+        return True
+
+    def request_run_cancellation(self, run_id: str) -> bool:
+        """Signal a live run on its owning host."""
+        return self._store.request_run_cancellation(run_id)
+
+    def _cleanup_queue(self, run_id: str, status: RunStatus) -> None:
         # Cleanup enqueue index and durable queue when leaving queued phase
         try:
             if status.phase != RunPhase.queued:
@@ -795,6 +469,8 @@ class SandboxOrchestrator:
 
     def try_claim_run(self, run_id: str, *, worker_id: str, lease_seconds: int = 30) -> RunStatus | None:
         try:
+            # A callback may have waited in the executor past its queue TTL.
+            self.prune_queue_ttl()
             return self._store.try_claim_run(str(run_id), worker_id=str(worker_id), lease_seconds=int(lease_seconds))
         except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"store.try_claim_run failed: {e}")
@@ -806,7 +482,7 @@ class SandboxOrchestrator:
             return False
         status = self._store.get_run(run_id)
         if status is not None:
-            self.update_run(run_id, status)
+            self._cleanup_queue(run_id, status)
         return True
 
     def renew_run_claim(self, run_id: str, *, worker_id: str, lease_seconds: int = 30) -> bool:
@@ -977,17 +653,81 @@ class SandboxOrchestrator:
         except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
             return 30
 
+    def _artifact_lock(self, owner: str) -> FileLock:
+        """Serialize publication, cleanup and repair across workers sharing the volume."""
+        digest = hashlib.sha256(owner.encode("utf-8")).hexdigest()
+        return FileLock(self._artifact_root() / f".artifact-{digest}.lock")
+
     @staticmethod
-    def _artifact_dir_stats(art_dir: Path) -> tuple[int, int]:
-        files = 0
-        total_bytes = 0
-        for root, _dirs, names in os.walk(art_dir):
-            for fn in names:
-                files += 1
-                full = Path(root) / fn
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    total_bytes += int(full.stat().st_size)
-        return files, total_bytes
+    def _artifact_sizes(art_dir: Path) -> dict[str, int]:
+        """Read regular file sizes. Propagate incomplete walks instead of undercounting."""
+        sizes: dict[str, int] = {}
+        pending = [art_dir]
+        while pending:
+            directory = pending.pop()
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    path = Path(entry.path)
+                    info = path.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        pending.append(path)
+                    elif stat.S_ISREG(info.st_mode):
+                        sizes[path.relative_to(art_dir).as_posix()] = info.st_size
+        return sizes
+
+    @staticmethod
+    def _artifact_subdirectory_exists(directory: Path) -> bool:
+        """A missing lookup proves absence only when the parent agrees."""
+        try:
+            info = directory.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            with os.scandir(directory.parent) as entries:
+                if any(entry.name == directory.name for entry in entries):
+                    raise
+            return False
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("Invalid artifact directory")
+        return True
+
+    def _owner_artifact_bytes(self, owner: str, *, owner_listed: bool) -> int | None:
+        """Scan just one locked owner. A missing runs tree represents an empty owner."""
+        runs = self._artifact_root() / owner / "runs"
+        if self._artifact_path_has_symlink_ancestor(runs):
+            raise ValueError("Invalid artifact directory")
+        # Confirm a database-only owner is still absent under the lock. Reuse
+        # the root listing so many empty owners do not cause quadratic scans.
+        if not owner_listed:
+            try:
+                runs.parent.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                self._artifact_root().stat()
+                return None
+        if not self._artifact_subdirectory_exists(runs):
+            return None
+        total = 0
+        for run_dir in runs.iterdir():
+            if not stat.S_ISDIR(run_dir.stat(follow_symlinks=False).st_mode):
+                continue
+            directory = run_dir / "artifacts"
+            if self._artifact_subdirectory_exists(directory):
+                total += sum(self._artifact_sizes(directory).values())
+        return total
+
+    def _pending_artifact(self, owner: str) -> Path:
+        """Return the owner-locked staging slot, also used to mark unfinished cleanup."""
+        return self._artifact_root() / owner / "runs" / ".artifact-pending"
+
+    def _repair_owner(self, owner: str, *, owner_listed: bool = True) -> tuple[bool, int]:
+        """Resolve a stale reservation from a complete snapshot while holding the lock."""
+        disk_bytes = self._owner_artifact_bytes(owner, owner_listed=owner_listed)
+        stored_bytes = self._store.get_user_artifact_bytes(owner)
+        delta = (disk_bytes or 0) - stored_bytes
+        if delta:
+            self._store.increment_user_artifact_bytes(owner, delta)
+        # An incomplete worker may have already charged this unpublished file.
+        # Leave the marker intact until both the scan and the adjustment succeed.
+        self._pending_artifact(owner).unlink(missing_ok=True)
+        return disk_bytes is not None, delta
 
     def _remove_run_artifacts(
         self,
@@ -996,26 +736,35 @@ class SandboxOrchestrator:
         owner: str,
         decrement_usage: bool = True,
     ) -> dict[str, int]:
-        art_dir = self._artifact_dir(owner or "unknown", run_id)
-        if not art_dir.exists():
-            with self._lock:
-                self._artifacts.pop(run_id, None)
-            return {"removed_runs": 0, "removed_files": 0, "removed_bytes": 0}
-        removed_files, removed_bytes = self._artifact_dir_stats(art_dir)
-        with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-            shutil.rmtree(art_dir, ignore_errors=True)
-        if art_dir.exists():
-            return {"removed_runs": 0, "removed_files": 0, "removed_bytes": 0}
-        with self._lock:
-            self._artifacts.pop(run_id, None)
-        if decrement_usage and removed_bytes > 0:
-            with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                self._store.increment_user_artifact_bytes(owner or "unknown", -int(removed_bytes))
-        return {
-            "removed_runs": 1,
-            "removed_files": int(removed_files),
-            "removed_bytes": int(removed_bytes),
-        }
+        """Serialize removal with publication so two janitors cannot both debit a run."""
+        owner = owner or "unknown"
+        art_dir = self._artifact_dir(owner, run_id)
+        empty = {"removed_runs": 0, "removed_files": 0, "removed_bytes": 0}
+        try:
+            with self._artifact_lock(owner):
+                if self._artifact_path_has_symlink_ancestor(art_dir):
+                    return empty
+                pending = self._pending_artifact(owner)
+                if pending.exists():
+                    self._repair_owner(owner)
+                if not art_dir.exists():
+                    return empty
+                sizes = self._artifact_sizes(art_dir)
+                removed_bytes = sum(sizes.values())
+                if decrement_usage and removed_bytes:
+                    # A partial delete or lost debit reply needs the same
+                    # locked rescan as an interrupted publication.
+                    pending.touch(mode=0o600, exist_ok=False)
+                shutil.rmtree(art_dir)
+                with self._lock:
+                    self._artifacts.pop(run_id, None)
+                if decrement_usage and removed_bytes:
+                    self._store.increment_user_artifact_bytes(owner, -removed_bytes)
+                    pending.unlink()
+                return {"removed_runs": 1, "removed_files": len(sizes), "removed_bytes": removed_bytes}
+        except _ARTIFACT_ERRORS as exc:
+            logger.warning("Sandbox artifact cleanup incomplete ({})", type(exc).__name__)
+            return empty
 
     def _maybe_prune_expired_artifacts(self) -> None:
         with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
@@ -1121,76 +870,50 @@ class SandboxOrchestrator:
         return summary
 
     def reconcile_artifact_usage(self) -> dict[str, int]:
+        """Repair only fully observed balances, keeping the owner locked through adjustment."""
         start_monotonic = time.monotonic()
-        disk_by_user: dict[str, int] = {}
+        listed_owners: set[str] = set()
         root = self._artifact_root()
-        if root.exists():
-            for user_dir in root.iterdir():
-                try:
-                    if not user_dir.is_dir():
-                        continue
-                    runs_root = user_dir / "runs"
-                    if not runs_root.exists() or not runs_root.is_dir():
-                        continue
-                    user_total = 0
-                    for run_dir in runs_root.iterdir():
-                        if not run_dir.is_dir():
-                            continue
-                        art_dir = run_dir / "artifacts"
-                        if not art_dir.exists() or not art_dir.is_dir():
-                            continue
-                        for walk_root, _dirs, files in os.walk(art_dir):
-                            for fn in files:
-                                full = Path(walk_root) / fn
-                                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                                    user_total += int(full.stat().st_size)
-                    disk_by_user[str(user_dir.name)] = int(user_total)
-                except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                    continue
+        try:
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        listed_owners.add(entry.name)
+        except OSError as exc:
+            # A missing or disconnected shared volume is not proof of zero usage.
+            logger.warning("Sandbox artifact root unavailable ({})", type(exc).__name__)
+            return {"scanned_users": 0, "corrected_users": 0, "corrected_bytes": 0, "disk_users": 0}
 
-        usage_users: set[str] = set(disk_by_user.keys())
-        offset = 0
-        page_size = 500
-        while True:
-            try:
-                rows = self._store.list_usage(limit=page_size, offset=offset, sort_desc=False)
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                rows = []
-            if not rows:
-                break
-            for row in rows:
-                try:
-                    uid = str(row.get("user_id") or "").strip()
-                    if uid:
-                        usage_users.add(uid)
-                except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                    continue
-            if len(rows) < page_size:
-                break
-            offset += page_size
+        usage_users = listed_owners.copy()
+        try:
+            usage_users.update(uid.strip() for uid in self._store.usage_owner_ids() if uid.strip())
+        except _ARTIFACT_ERRORS as exc:
+            # Owners with stored bytes but no artifact directory stay uncorrected until the next pass.
+            logger.warning("Sandbox usage enumeration incomplete ({})", type(exc).__name__)
 
         corrected_users = 0
         corrected_bytes = 0
         scanned_users = 0
+        disk_users = 0
         for uid in sorted(usage_users):
-            scanned_users += 1
-            disk_bytes = int(disk_by_user.get(uid, 0))
+            if uid in {".", ".."} or "/" in uid or "\\" in uid:
+                continue
             try:
-                stored_bytes = int(self._store.get_user_artifact_bytes(uid))
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                stored_bytes = 0
-            delta = int(disk_bytes - stored_bytes)
-            if delta != 0:
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    self._store.increment_user_artifact_bytes(uid, delta)
-                corrected_users += 1
-                corrected_bytes += abs(delta)
+                with self._artifact_lock(uid):
+                    on_disk, delta = self._repair_owner(uid, owner_listed=uid in listed_owners)
+                    disk_users += int(on_disk)
+                    scanned_users += 1
+                    if delta:
+                        corrected_users += 1
+                        corrected_bytes += abs(delta)
+            except _ARTIFACT_ERRORS as exc:
+                logger.warning("Sandbox artifact repair skipped an owner ({})", type(exc).__name__)
 
         summary = {
             "scanned_users": int(scanned_users),
             "corrected_users": int(corrected_users),
             "corrected_bytes": int(corrected_bytes),
-            "disk_users": int(len(disk_by_user)),
+            "disk_users": disk_users,
         }
         try:
             from tldw_Server_API.app.core.Metrics import increment_counter as _inc
@@ -1289,184 +1012,157 @@ class SandboxOrchestrator:
         except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
             return None
 
-    def _open_artifact_file_for_write(self, art_dir: Path, rel: str) -> int | None:
-        parts = list(Path(rel).parts)
-        if not parts or any(part in ("", ".", "..") for part in parts):
-            return None
-        if self._artifact_path_has_symlink_ancestor(art_dir):
-            return None
-        if not _ARTIFACT_OPENAT_SUPPORTED:
-            return self._open_artifact_file_for_write_by_path(art_dir, rel)
-
-        nofollow = getattr(os, "O_NOFOLLOW", 0)
-        directory = getattr(os, "O_DIRECTORY", 0)
-        dir_flags = os.O_RDONLY | directory | nofollow
-        current_fd: int | None = None
-        try:
-            if art_dir.is_symlink():
-                return None
-            art_dir.mkdir(mode=_OWNER_ONLY_DIR_MODE, parents=True, exist_ok=True)
-            current_fd = os.open(str(art_dir), dir_flags)
-            if not stat.S_ISDIR(os.fstat(current_fd).st_mode):
-                return None
-            for part in parts[:-1]:
-                try:
-                    os.mkdir(part, _OWNER_ONLY_DIR_MODE, dir_fd=current_fd)
-                except FileExistsError:
-                    pass
-                next_fd = os.open(part, dir_flags, dir_fd=current_fd)
-                if not stat.S_ISDIR(os.fstat(next_fd).st_mode):
-                    os.close(next_fd)
-                    return None
-                os.close(current_fd)
-                current_fd = next_fd
-            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow
-            return os.open(parts[-1], flags, 0o600, dir_fd=current_fd)
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            return None
-        finally:
-            if current_fd is not None:
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    os.close(current_fd)
-
-    def _open_artifact_file_for_write_by_path(self, art_dir: Path, rel: str) -> int | None:
+    @contextlib.contextmanager
+    def _artifact_destination(self, art_dir: Path, rel: str) -> Iterator[tuple[Path, int | None, int]]:
+        """Pin the parent while measuring and replacing a regular artifact."""
         full = self._prepare_artifact_write_path(art_dir, rel)
         if full is None:
-            return None
+            raise ValueError("Invalid artifact path")
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        parent_fd = None
         try:
-            expected_parent = full.parent.resolve(strict=True)
-            resolved_root = art_dir.resolve(strict=True)
-            if expected_parent != resolved_root and resolved_root not in expected_parent.parents:
-                return None
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            return None
+            if _ARTIFACT_OPENAT_SUPPORTED:
+                flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow
+                parent_fd = os.open(art_dir, flags)
+                for part in Path(rel).parts[:-1]:
+                    child = os.open(part, flags, dir_fd=parent_fd)
+                    os.close(parent_fd)
+                    parent_fd = child
+            destination = Path(full.name) if parent_fd is not None else full
+            try:
+                previous = os.open(
+                    str(destination),
+                    os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0),
+                    dir_fd=parent_fd,
+                )
+            except FileNotFoundError:
+                old_size = 0
+            else:
+                try:
+                    info = os.fstat(previous)
+                    if not stat.S_ISREG(info.st_mode):
+                        raise ValueError("Expected regular artifact")
+                    old_size = info.st_size
+                finally:
+                    os.close(previous)
+            if self._artifact_path_has_symlink_ancestor(full):
+                raise ValueError("Changed artifact path")
+            yield destination, parent_fd, old_size
+        finally:
+            if parent_fd is not None:
+                os.close(parent_fd)
 
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
-        fd: int | None = None
-        try:
-            fd = os.open(str(full), flags, 0o600)
-            current_parent = full.parent.resolve(strict=True)
-            if current_parent != expected_parent:
-                os.close(fd)
-                fd = None
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    full.unlink()
+    def _publish_artifact(
+        self, owner: str, directory: Path, rel: str, data: bytes, remaining: int, user_cap: int
+    ) -> int | None:
+        """Stage outside the downloadable tree. Charge only the change before atomic rename."""
+        with self._artifact_destination(directory, rel) as (destination, parent_fd, previous):
+            delta = len(data) - previous
+            # A reduced ceiling may leave a run over quota. Replays and
+            # shrinking replacements do not require additional capacity.
+            if delta > max(0, remaining):
                 return None
-            return fd
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            if fd is not None:
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    os.close(fd)
-            return None
+            staged = self._pending_artifact(owner)
+            fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            charging = False
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    if stream.write(data) != len(data):
+                        raise OSError("Short artifact write")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if delta:
+                    charging = True
+                    if not self._store.try_reserve_user_artifact_bytes(owner, delta, user_cap):
+                        staged.unlink()
+                        return None
+                if parent_fd is None and self._artifact_path_has_symlink_ancestor(destination):
+                    raise ValueError("Changed artifact path")
+                os.replace(staged, destination, dst_dir_fd=parent_fd)
+                return delta
+            except _ARTIFACT_ERRORS:
+                if charging:
+                    # The database can commit even when its reply is lost.
+                    # A blind inverse adjustment would then also be ambiguous.
+                    self._repair_owner(owner)
+                else:
+                    staged.unlink(missing_ok=True)
+                raise
 
     def store_artifacts(self, run_id: str, items: dict[str, bytes]) -> None:
-        # Enforce caps and persist to filesystem under run's artifacts directory
-        owner = None
+        """Publish each file under the same owner lock used for repair and pruning."""
         try:
-            owner = self._store.get_run_owner(run_id)
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            owner = None
-        owner = owner or "unknown"
-        # Caps (bytes)
-        try:
-            cap_run = int(getattr(app_settings, "SANDBOX_MAX_ARTIFACT_BYTES_PER_RUN_MB", 32)) * 1024 * 1024
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            cap_run = 32 * 1024 * 1024
-        try:
-            cap_user = int(getattr(app_settings, "SANDBOX_MAX_ARTIFACT_BYTES_PER_USER_MB", 128)) * 1024 * 1024
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            cap_user = 128 * 1024 * 1024
-
-        selected: dict[str, bytes] = {}
-        total_run = 0
-        # Deterministic order
-        for path in sorted(items.keys()):
-            data = items[path]
-            sz = len(data)
-            if total_run + sz > cap_run:
-                break
-            try:
-                admitted = bool(self._store.try_reserve_user_artifact_bytes(owner, sz, cap_user))
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                admitted = False
-            if not admitted:
-                break
-            selected[path] = data
-            total_run += sz
-
-        # Persist selected to FS and memory map for backward compatibility
-        art_dir = self._artifact_dir(owner, run_id)
-        with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-            art_dir.mkdir(parents=True, exist_ok=True)
-        persisted: dict[str, bytes] = {}
-        for path, data in selected.items():
-            rel = self._safe_rel(path)
-            try:
-                fd = self._open_artifact_file_for_write(art_dir, rel)
-                if fd is None:
-                    raise ValueError("artifact_path_rejected")
-                with os.fdopen(fd, "wb") as f:
-                    f.write(data)
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Failed to persist artifact {rel}: {e}")
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    self._store.increment_user_artifact_bytes(owner, -len(data))
-                continue
-            persisted[rel] = data
-
-        with self._lock:
-            self._artifacts[run_id] = persisted
+            owner = self._store.get_run_owner(run_id) or "unknown"
+            cap_run = (
+                self._effective_int_limit(
+                    "SANDBOX_MAX_ARTIFACT_BYTES_PER_RUN_MB", "SANDBOX_MAX_ARTIFACT_BYTES_PER_RUN_MB", 32
+                )
+                * 1024
+                * 1024
+            )
+            cap_user = (
+                self._effective_int_limit(
+                    "SANDBOX_MAX_ARTIFACT_BYTES_PER_USER_MB", "SANDBOX_MAX_ARTIFACT_BYTES_PER_USER_MB", 128
+                )
+                * 1024
+                * 1024
+            )
+            directory = self._artifact_dir(owner, run_id)
+            with self._artifact_lock(owner):
+                if self._artifact_path_has_symlink_ancestor(directory):
+                    raise ValueError("Invalid artifact tree")
+                directory.mkdir(mode=_OWNER_ONLY_DIR_MODE, parents=True, exist_ok=True)
+                if self._pending_artifact(owner).exists():
+                    self._repair_owner(owner)
+                previous_mtime_ns = directory.stat().st_mtime_ns
+                sizes = self._artifact_sizes(directory)
+                remaining = cap_run - sum(sizes.values())
+                for path in sorted(items):
+                    rel = self._safe_rel(path)
+                    data = items[path]
+                    try:
+                        delta = self._publish_artifact(owner, directory, rel, data, remaining, cap_user)
+                    except _ARTIFACT_ERRORS as exc:
+                        logger.warning("Sandbox artifact publication failed ({})", type(exc).__name__)
+                        if self._pending_artifact(owner).exists():
+                            break
+                        continue
+                    if delta is None:
+                        break
+                    sizes[rel] = len(data)
+                    remaining -= delta
+                # Nested renames only touch their immediate parent. Touch the run
+                # directory with a strictly advancing timestamp so other processes
+                # discard older cached sizes even within the same clock tick.
+                next_ns = max(time.time_ns(), previous_mtime_ns + 1)
+                os.utime(directory, ns=(next_ns, next_ns))
+                updated_mtime_ns = directory.stat().st_mtime_ns
+                with self._lock:
+                    if updated_mtime_ns != previous_mtime_ns:
+                        self._artifacts[run_id] = (updated_mtime_ns, sizes)
+                    else:
+                        self._artifacts.pop(run_id, None)
+        except _ARTIFACT_ERRORS as exc:
+            logger.warning("Sandbox artifact storage unavailable ({})", type(exc).__name__)
 
     def list_artifacts(self, run_id: str) -> dict[str, int]:
         self._maybe_prune_expired_artifacts()
-        with self._lock:
-            mapping = self._artifacts.get(run_id)
-            if mapping is not None:
-                return {k: len(v) for k, v in mapping.items()}
-        # Try filesystem, fallback to memory
-        owner = None
         try:
-            owner = self._store.get_run_owner(run_id)
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            owner = None
-        art_dir = self._artifact_dir((owner or "unknown"), run_id)
-        result: dict[str, int] = {}
-        if art_dir.exists() and not self._artifact_path_has_symlink_ancestor(art_dir):
-            try:
-                resolved_root = art_dir.resolve()
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                return result
-            for root, dirs, files in os.walk(art_dir):
-                root_path = Path(root)
-                safe_dirs: list[str] = []
-                for dirname in dirs:
-                    dir_path = root_path / dirname
-                    try:
-                        if dir_path.is_symlink():
-                            continue
-                        resolved_dir = dir_path.resolve()
-                        if resolved_dir == resolved_root or resolved_root in resolved_dir.parents:
-                            safe_dirs.append(dirname)
-                    except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                        continue
-                dirs[:] = safe_dirs
-                for fn in files:
-                    full = Path(root) / fn
-                    rel = str(full.relative_to(art_dir)).replace(os.sep, "/")
-                    try:
-                        safe_file = self._resolve_artifact_file(art_dir, rel)
-                        if safe_file is None:
-                            continue
-                        result[rel] = safe_file.stat().st_size
-                    except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                        result[rel] = 0
-            if result:
-                return result
-        with self._lock:
-            mapping = self._artifacts.get(run_id) or {}
-            return {k: len(v) for k, v in mapping.items()}
+            owner = self._store.get_run_owner(run_id) or "unknown"
+            directory = self._artifact_dir(owner, run_id)
+            if self._artifact_path_has_symlink_ancestor(directory):
+                return {}
+            version = directory.stat().st_mtime_ns
+            with self._lock:
+                cached = self._artifacts.get(run_id)
+                if cached is not None and cached[0] == version:
+                    return cached[1].copy()
+            return self._artifact_sizes(directory)
+        except FileNotFoundError:
+            return {}
+        except _ARTIFACT_ERRORS as exc:
+            logger.warning("Sandbox artifact listing unavailable ({})", type(exc).__name__)
+            return {}
 
     def get_artifact(self, run_id: str, path: str) -> bytes | None:
         self._maybe_prune_expired_artifacts()
@@ -1485,9 +1181,7 @@ class SandboxOrchestrator:
                         return f.read()
             except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
                 pass
-        with self._lock:
-            mapping = self._artifacts.get(run_id) or {}
-            return mapping.get(path)
+        return None
 
     def get_artifact_path(self, run_id: str, path: str) -> Path | None:
         self._maybe_prune_expired_artifacts()

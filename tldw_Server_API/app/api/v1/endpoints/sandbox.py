@@ -2,18 +2,26 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
+import gzip
 import hashlib
 import hmac
 import json
+import lzma
 import mimetypes
 import os
-import tempfile
+import tarfile
 import threading
 import time
-from collections.abc import AsyncIterator, Mapping
+import zipfile
+import zlib
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from functools import lru_cache
-from typing import Any
+from typing import IO, Any, BinaryIO, ParamSpec, TypeVar
 
+import anyio
+from anyio import CapacityLimiter, to_thread
+from anyio.lowlevel import RunVar
 from fastapi import (
     APIRouter,
     Body,
@@ -84,9 +92,14 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
     resolve_ws_principal,
 )
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.config_sections.sandbox import (
+    sandbox_public_health_cache_ttl_sec,
+)
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Metrics import observe_histogram
 from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
 from tldw_Server_API.app.core.Sandbox import streams as sandbox_streams
+from tldw_Server_API.app.core.Sandbox import workspace_archives as _workspace_archives
 from tldw_Server_API.app.core.Sandbox.audit_metadata import build_run_completion_audit_metadata
 from tldw_Server_API.app.core.Sandbox.models import RunPhase, RunSpec, SessionSpec
 from tldw_Server_API.app.core.Sandbox.models import RuntimeType as CoreRuntimeType
@@ -107,6 +120,12 @@ from tldw_Server_API.app.core.Sandbox.service import (
     SandboxService,
 )
 from tldw_Server_API.app.core.Sandbox.streams import RunStreamHub, get_hub
+from tldw_Server_API.app.core.Sandbox.workspace_archives import (
+    ArchiveBudget,
+    ArchiveLimitError,
+    check_zip_directory,
+    checked_tar,
+)
 from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
 from tldw_Server_API.app.core.testing import (
     is_test_mode,
@@ -354,6 +373,35 @@ def _is_admin_user(user: User) -> bool:
     return False
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+_operation_limit: RunVar[CapacityLimiter] = RunVar("sandbox_operation_limit")
+
+
+async def _run_sandbox_operation(operation: Callable[_P, _R], /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+    """Drain started writes, without letting foreground work consume control-request capacity."""
+    limiter = _operation_limit.get(None)
+    if limiter is None:
+        # Use the server's thread budget, with separate tokens for long calls.
+        # The service still owns execution quotas and background submission.
+        limiter = CapacityLimiter(to_thread.current_default_thread_limiter().total_tokens)
+        _operation_limit.set(limiter)
+    cancelled = threading.Event()
+
+    def dispatch() -> _R:
+        # A disconnect while waiting for capacity must not start a new mutation.
+        if cancelled.is_set():
+            raise asyncio.CancelledError
+        return operation(*args, **kwargs)
+
+    async with limiter:
+        result: _R = await await_owned_worker(
+            to_thread.run_sync(dispatch, limiter=CapacityLimiter(1)),
+            cancel_event=cancelled,
+        )
+        return result
+
+
 def _require_run_owner(run_id: str, current_user: User) -> str:
     owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     if owner is None:
@@ -392,75 +440,136 @@ def _workspace_usage_bytes_sync(root: str) -> int:
     return total
 
 
-def _existing_file_size_sync(target: str) -> int:
-    try:
-        if os.path.isfile(target):
-            return int(os.path.getsize(target))
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        return 0
-    return 0
-
-
-def _prepare_temp_target_sync(target: str) -> tuple[int, str, int]:
-    parent = os.path.dirname(target)
-    os.makedirs(parent, exist_ok=True)
-    existing_size = _existing_file_size_sync(target)
-    fd, temp_path = tempfile.mkstemp(
-        dir=parent,
-        prefix=f".{os.path.basename(target)}.",
-        suffix=".upload",
-    )
-    return fd, temp_path, existing_size
-
-
-def _write_fd_chunk_sync(fd: int, chunk: bytes) -> None:
-    os.write(fd, chunk)
-
-
-def _finalize_temp_target_sync(fd: int, temp_path: str, target: str) -> None:
-    try:
-        os.close(fd)
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        pass
-    os.replace(temp_path, target)
-
-
-def _cleanup_temp_target_sync(fd: int, temp_path: str) -> None:
-    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-        os.close(fd)
-    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-        os.unlink(temp_path)
-
-
 def _make_directory_sync(path: str) -> None:
     os.makedirs(path, exist_ok=True)
 
 
-def _stream_reader_to_target_sync(
-    target: str,
-    read_chunk,
-    *,
-    chunk_size: int,
-    workspace_used: int,
-    cap_bytes: int,
+_UploadResult = TypeVar("_UploadResult")
+
+
+async def _settle_upload_io(
+    operation: Awaitable[_UploadResult], *, cancelled: threading.Event | None = None
+) -> _UploadResult:
+    """Keep descriptors and archive members alive until the submitted worker stops."""
+    pending = asyncio.ensure_future(operation)
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        if cancelled is not None:
+            cancelled.set()
+        # A second Task.cancel() must not cancel the worker future while the
+        # underlying thread still owns the file descriptor.
+        with anyio.CancelScope(shield=True):
+            settled = asyncio.gather(pending, return_exceptions=True)
+            while not settled.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(settled)
+        raise
+
+
+async def _stream_upload_to_target(
+    upload: UploadFile, target: str, *, workspace_used: int, chunk_size: int, cap_bytes: int
 ) -> tuple[int, int]:
-    fd, temp_path, existing_size = _prepare_temp_target_sync(target)
+    """Stage an ordinary upload, including cleanup on cancellation during open or write."""
+    prepared = asyncio.create_task(asyncio.to_thread(_workspace_archives._prepare_temp_target_sync, target))
     file_bytes = 0
     try:
-        while True:
-            chunk = read_chunk(chunk_size)
-            if not chunk:
-                break
-            next_total = workspace_used - existing_size + file_bytes + len(chunk)
-            if next_total > cap_bytes:
+        fd, temp_path, existing_size = await _settle_upload_io(prepared)
+        while chunk := await upload.read(chunk_size):
+            if workspace_used - existing_size + file_bytes + len(chunk) > cap_bytes:
                 raise HTTPException(status_code=413, detail="workspace_cap_exceeded")
-            _write_fd_chunk_sync(fd, chunk)
+            await _settle_upload_io(asyncio.to_thread(_workspace_archives._write_fd_chunk_sync, fd, chunk))
             file_bytes += len(chunk)
-        _finalize_temp_target_sync(fd, temp_path, target)
-        return file_bytes, workspace_used - existing_size + file_bytes
-    except Exception:
-        _cleanup_temp_target_sync(fd, temp_path)
+    except BaseException:
+        if not prepared.cancelled() and prepared.exception() is None:
+            fd, temp_path, _ = prepared.result()
+            with anyio.CancelScope(shield=True):
+                await _settle_upload_io(asyncio.to_thread(_workspace_archives._cleanup_temp_target_sync, fd, temp_path))
         raise
+    await _settle_upload_io(asyncio.to_thread(_workspace_archives._finalize_temp_target_sync, fd, temp_path, target))
+    return file_bytes, workspace_used - existing_size + file_bytes
+
+
+def _upload_archive_sync(
+    source: BinaryIO,
+    *,
+    is_zip: bool,
+    ws_root: str,
+    budget: ArchiveBudget,
+    cancelled: threading.Event,
+    workspace_used: int,
+    cap_bytes: int,
+    chunk_size: int,
+) -> tuple[int, int, int]:
+    """Inspect a complete archive before publishing its members one file at a time."""
+    count = written = 0
+
+    def _safe_reader(reader: IO[bytes]) -> Callable[[int], bytes]:
+        def _read(size: int) -> bytes:
+            try:
+                return reader.read(size)
+            except (gzip.BadGzipFile, lzma.LZMAError, NotImplementedError, RuntimeError, OSError) as exc:
+                if is_zip:
+                    raise zipfile.BadZipFile("Invalid ZIP member stream") from exc
+                raise tarfile.ReadError("Invalid TAR member stream") from exc
+
+        return _read
+
+    def publish(target: str, reader: IO[bytes]) -> None:
+        nonlocal count, written, workspace_used
+        size, workspace_used = _workspace_archives._stream_reader_to_target_sync(
+            target,
+            _safe_reader(reader),
+            cancelled=cancelled,
+            chunk_size=chunk_size,
+            workspace_used=workspace_used,
+            cap_bytes=cap_bytes,
+        )
+        count += 1
+        written += size
+
+    source.seek(0)
+    if is_zip:
+        check_zip_directory(source, budget)
+        try:
+            zf = zipfile.ZipFile(source)
+        except (NotImplementedError, RuntimeError, OSError) as exc:
+            raise zipfile.BadZipFile("Invalid ZIP archive") from exc
+        with zf:
+            for entry in zf.infolist():
+                if cancelled.is_set():
+                    raise asyncio.CancelledError
+                if entry.is_dir() or (entry.external_attr >> 16) & 0xF000 == 0xA000:
+                    continue
+                target = safe_join(ws_root, entry.filename)
+                if target is not None:
+                    try:
+                        reader = zf.open(entry)
+                    except (NotImplementedError, RuntimeError, OSError) as exc:
+                        raise zipfile.BadZipFile("Unsupported or encrypted ZIP member") from exc
+                    with reader:
+                        publish(target, reader)
+    else:
+        with checked_tar(source, budget, cap_bytes) as tf:
+            for member in tf:
+                if cancelled.is_set():
+                    raise asyncio.CancelledError
+                if not (member.isdir() or member.isfile()):
+                    continue
+                target = safe_join(ws_root, member.name)
+                if target is None:
+                    continue
+                if member.isdir():
+                    _make_directory_sync(target)
+                    continue
+                try:
+                    extracted = tf.extractfile(member)
+                except (gzip.BadGzipFile, lzma.LZMAError, NotImplementedError, OSError) as exc:
+                    raise tarfile.ReadError("Invalid TAR member") from exc
+                if extracted is not None:
+                    with contextlib.closing(extracted):
+                        publish(target, extracted)
+    return count, written, workspace_used
 
 
 async def _resolve_sandbox_ws_user_id(websocket: WebSocket, *, signed_url_token: bool = False) -> int:
@@ -565,23 +674,75 @@ def _runtime_unavailable_suggestions(runtime_name: str) -> list[str]:
 
 @router.get("/runtimes", response_model=SandboxRuntimesResponse, summary="Discover available runtimes")
 async def get_runtimes(current_user: User = Depends(get_request_user)) -> SandboxRuntimesResponse:
-    info = _sandbox_default.sandbox_service.feature_discovery()
+    info = await asyncio.to_thread(_sandbox_default.sandbox_service.feature_discovery)
     return SandboxRuntimesResponse(runtimes=info)  # type: ignore[arg-type]
 
 
-async def _sandbox_store_health() -> tuple[dict, dict]:
-    """Check the store used for dispatch, without creating another store on probe."""
-    active = _sandbox_default.sandbox_service._orch._store
-    timings = {}
+_SANDBOX_HEALTH_INFLIGHT: dict[tuple[int, int], asyncio.Task[tuple[dict, dict]]] = {}
+_SANDBOX_HEALTH_PUBLIC_CACHE: dict[str, tuple[object, float, dict, dict]] = {}
+
+
+def _public_health_cache_ttl_sec() -> float:
+    return sandbox_public_health_cache_ttl_sec()
+
+
+async def _sandbox_store_health(*, use_public_cache: bool = False) -> tuple[dict, dict]:
+    """Check the store used for dispatch, coalescing concurrent probes without creating another store."""
+    mode = "unknown"
+    timings: dict[str, float] = {}
     try:
-        if active.mode != "memory":
-            started = time.perf_counter()
-            await asyncio.to_thread(active.check_health)
-            timings["store_ms"] = (time.perf_counter() - started) * 1000.0
-    except Exception as exc:  # noqa: BLE001 - drivers have distinct errors and may include secrets.
-        logger.warning("Sandbox store probe failed ({})", type(exc).__name__)
-        return {"mode": active.mode, "healthy": False, "code": "internal_error"}, timings
-    return {"mode": active.mode, "healthy": True}, timings
+        active = _sandbox_default.sandbox_service._orch._store
+        if active is None:
+            return {"mode": mode, "healthy": False, "code": "internal_error"}, timings
+        mode = str(getattr(active, "mode", "unknown") or "unknown")
+    except Exception as exc:  # noqa: BLE001 - service/orchestrator may be partially initialized or replaced in tests.
+        logger.warning("Sandbox store handle lookup failed ({})", type(exc).__name__)
+        return {"mode": mode, "healthy": False, "code": "internal_error"}, timings
+
+    if mode == "memory":
+        return {"mode": mode, "healthy": True}, timings
+
+    ttl = _public_health_cache_ttl_sec() if use_public_cache else 0.0
+    if ttl > 0.0:
+        cached = _SANDBOX_HEALTH_PUBLIC_CACHE.get("entry")
+        if cached is not None and cached[0] is active and (time.monotonic() - cached[1]) < ttl:
+            return dict(cached[2]), dict(cached[3])
+
+    loop = asyncio.get_running_loop()
+    inflight_key = (id(loop), id(active))
+    task = _SANDBOX_HEALTH_INFLIGHT.get(inflight_key)
+    if task is None or task.done():
+        async def _run_probe() -> tuple[dict, dict]:
+            probe_timings: dict[str, float] = {}
+            try:
+                started = time.perf_counter()
+                await asyncio.to_thread(active.check_health)
+                probe_timings["store_ms"] = (time.perf_counter() - started) * 1000.0
+                result_info: dict = {"mode": mode, "healthy": True}
+            except Exception as exc:  # noqa: BLE001 - drivers have distinct errors and may include secrets.
+                logger.warning("Sandbox store probe failed ({})", type(exc).__name__)
+                result_info = {"mode": mode, "healthy": False, "code": "internal_error"}
+            if _public_health_cache_ttl_sec() > 0.0:
+                _SANDBOX_HEALTH_PUBLIC_CACHE["entry"] = (
+                    active,
+                    time.monotonic(),
+                    dict(result_info),
+                    dict(probe_timings),
+                )
+            return result_info, probe_timings
+
+        def _cleanup_probe(done_task: asyncio.Task[tuple[dict, dict]]) -> None:
+            if _SANDBOX_HEALTH_INFLIGHT.get(inflight_key) is done_task:
+                _SANDBOX_HEALTH_INFLIGHT.pop(inflight_key, None)
+            if not done_task.cancelled():
+                done_task.exception()
+
+        task = loop.create_task(_run_probe(), context=contextvars.Context())
+        _SANDBOX_HEALTH_INFLIGHT[inflight_key] = task
+        task.add_done_callback(_cleanup_probe)
+
+    info, shared_timings = await asyncio.shield(task)
+    return dict(info), dict(shared_timings)
 
 
 @router.get("/health", summary="Sandbox health and readiness probe")
@@ -605,7 +766,7 @@ async def sandbox_health_public() -> dict:
     Reports the same payload as /sandbox/health, including store mode, connectivity,
     Redis fan-out status and ping timings when available.
     """
-    store_info, timings = await _sandbox_store_health()
+    store_info, timings = await _sandbox_store_health(use_public_cache=True)
     # Redis status via hub (no auth required)
     redis_status, redis_ok = await sandbox_streams.redis_fanout_health(timings)
     ok = bool(store_info.get("healthy", True)) and redis_ok
@@ -642,7 +803,8 @@ async def create_session(
         scope_snapshot_id=payload.scope_snapshot_id,
     )
     try:
-        session = _sandbox_default.sandbox_service.create_session(
+        session = await _run_sandbox_operation(
+            _sandbox_default.sandbox_service.create_session,
             user_id=current_user.id,
             spec=spec,
             spec_version=payload.spec_version,
@@ -653,7 +815,7 @@ async def create_session(
         if isinstance(e, SandboxPolicy.RuntimeUnavailable):
             # Map to 503 with details per PRD; read runtime from exception with safe fallback
             rt = _runtime_name_from_policy_exception(e)
-            suggestions = _runtime_unavailable_suggestions(rt)
+            suggestions = await asyncio.to_thread(_runtime_unavailable_suggestions, rt)
             reasons = list(getattr(e, "reasons", []) or [])
             logger.exception("RuntimeUnavailable error occurred on sandbox session creation: {}", str(e))
             return JSONResponse(status_code=503, content={
@@ -800,9 +962,9 @@ async def delete_session(
     session_id: str = Path(..., min_length=1),
     current_user: User = Depends(get_request_user),
 ) -> dict:
-    _require_session_owner(session_id, current_user)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
     try:
-        ok = _sandbox_default.sandbox_service.destroy_session(session_id)
+        ok = await _run_sandbox_operation(_sandbox_default.sandbox_service.destroy_session, session_id)
     except SessionActiveRunsConflict as e:
         err = str(e) or "session_has_active_runs"
         raise HTTPException(
@@ -835,9 +997,9 @@ async def create_snapshot(
 
     The snapshot can be used later to restore the session to this point in time.
     """
-    _require_session_owner(session_id, current_user)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
     try:
-        result = _sandbox_default.sandbox_service.create_snapshot(session_id)
+        result = await _run_sandbox_operation(_sandbox_default.sandbox_service.create_snapshot, session_id)
         return SnapshotCreateResponse(
             snapshot_id=result["snapshot_id"],
             created_at=result["created_at"],
@@ -873,9 +1035,11 @@ async def restore_snapshot(
 
     This will clear the current workspace and replace it with the snapshot contents.
     """
-    _require_session_owner(session_id, current_user)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
     try:
-        restored = _sandbox_default.sandbox_service.restore_snapshot(session_id, payload.snapshot_id)
+        restored = await _run_sandbox_operation(
+            _sandbox_default.sandbox_service.restore_snapshot, session_id, payload.snapshot_id
+        )
         return SnapshotRestoreResponse(
             restored=restored,
             snapshot_id=payload.snapshot_id,
@@ -910,9 +1074,10 @@ async def clone_session(
 
     The new session will have a copy of the original session's workspace.
     """
-    _require_session_owner(session_id, current_user)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
     try:
-        new_session = _sandbox_default.sandbox_service.clone_session(
+        new_session = await _run_sandbox_operation(
+            _sandbox_default.sandbox_service.clone_session,
             session_id,
             new_name=(payload.new_session_name if payload else None),
         )
@@ -947,8 +1112,8 @@ async def list_snapshots(
     current_user: User = Depends(get_request_user),
 ) -> SnapshotListResponse:
     """List all available snapshots for a session, sorted by creation time (newest first)."""
-    _require_session_owner(session_id, current_user)
-    snapshots = _sandbox_default.sandbox_service.list_snapshots(session_id)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
+    snapshots = await asyncio.to_thread(_sandbox_default.sandbox_service.list_snapshots, session_id)
     items = [
         SnapshotInfo(
             snapshot_id=s.get("snapshot_id", ""),
@@ -971,8 +1136,8 @@ async def delete_snapshot(
     current_user: User = Depends(get_request_user),
 ) -> dict:
     """Delete a specific snapshot from a session."""
-    _require_session_owner(session_id, current_user)
-    deleted = _sandbox_default.sandbox_service.delete_snapshot(session_id, snapshot_id)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
+    deleted = await _run_sandbox_operation(_sandbox_default.sandbox_service.delete_snapshot, session_id, snapshot_id)
     return {"ok": deleted, "snapshot_id": snapshot_id}
 
 
@@ -984,7 +1149,7 @@ async def upload_files(
     current_user: User = Depends(get_request_user),
     audit_service=Depends(get_audit_service_for_user),
 ) -> SandboxFileUploadResponse:
-    _require_session_owner(session_id, current_user)
+    await asyncio.to_thread(_require_session_owner, session_id, current_user)
     written = 0
     count = 0
 
@@ -996,100 +1161,40 @@ async def upload_files(
                 cap_mb = 256
             cap_bytes = cap_mb * 1024 * 1024
             chunk_size = 64 * 1024
-            import tarfile
-            import zipfile
-
-            async def _stream_upload_to_target(
-                upload: UploadFile,
-                target: str,
-                *,
-                workspace_used: int,
-            ) -> tuple[int, int]:
-                fd, temp_path, existing_size = await asyncio.to_thread(_prepare_temp_target_sync, target)
-                file_bytes = 0
-                try:
-                    while True:
-                        chunk = await upload.read(chunk_size)
-                        if not chunk:
-                            break
-                        next_total = workspace_used - existing_size + file_bytes + len(chunk)
-                        if next_total > cap_bytes:
-                            raise HTTPException(status_code=413, detail="workspace_cap_exceeded")
-                        await asyncio.to_thread(_write_fd_chunk_sync, fd, chunk)
-                        file_bytes += len(chunk)
-                    await asyncio.to_thread(_finalize_temp_target_sync, fd, temp_path, target)
-                    return file_bytes, workspace_used - existing_size + file_bytes
-                except Exception:
-                    await asyncio.to_thread(_cleanup_temp_target_sync, fd, temp_path)
-                    raise
+            budget = ArchiveBudget.configured()
 
             workspace_used = await asyncio.to_thread(_workspace_usage_bytes_sync, ws_root)
 
             for up in files:
                 lower = (up.filename or "").lower()
-                if lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2")):
+                if lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".zip")):
+                    cancelled = threading.Event()
+                    worker = asyncio.create_task(
+                        asyncio.to_thread(
+                            _upload_archive_sync,
+                            up.file,
+                            is_zip=lower.endswith(".zip"),
+                            ws_root=ws_root,
+                            budget=budget,
+                            cancelled=cancelled,
+                            workspace_used=workspace_used,
+                            cap_bytes=cap_bytes,
+                            chunk_size=chunk_size,
+                        )
+                    )
                     try:
-                        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                            await up.seek(0)
-                        with tarfile.open(fileobj=up.file, mode="r:*") as tf:
-                            for member in tf.getmembers():
-                                if member.isdev() or member.issym() or member.islnk():
-                                    continue
-                                target = safe_join(ws_root, member.name)
-                                if target is None:
-                                    continue
-                                if member.isdir():
-                                    await asyncio.to_thread(_make_directory_sync, target)
-                                    continue
-                                fileobj = tf.extractfile(member)
-                                if fileobj is None:
-                                    continue
-                                try:
-                                    file_bytes, workspace_used = await asyncio.to_thread(
-                                        _stream_reader_to_target_sync,
-                                        target,
-                                        fileobj.read,
-                                        chunk_size=chunk_size,
-                                        workspace_used=workspace_used,
-                                        cap_bytes=cap_bytes,
-                                    )
-                                finally:
-                                    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                                        fileobj.close()
-                                written += file_bytes
-                                count += 1
+                        added, size, workspace_used = await _settle_upload_io(worker, cancelled=cancelled)
+                    except ArchiveLimitError as exc:
+                        raise HTTPException(status_code=413, detail=str(exc)) from exc
+                    except (tarfile.TarError, zipfile.BadZipFile, EOFError, zlib.error, ValueError) as exc:
+                        raise HTTPException(status_code=400, detail="invalid_archive") from exc
                     except HTTPException:
                         raise
                     except _SANDBOX_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(f"Failed to extract tar: {e}")
-                elif lower.endswith(".zip"):
-                    try:
-                        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                            await up.seek(0)
-                        with zipfile.ZipFile(up.file) as zf:
-                            for member in zf.infolist():
-                                if member.is_dir():
-                                    continue
-                                if (member.external_attr >> 16) & 0xF000 == 0xA000:
-                                    continue
-                                target = safe_join(ws_root, member.filename)
-                                if target is None:
-                                    continue
-                                with zf.open(member) as fileobj:
-                                    file_bytes, workspace_used = await asyncio.to_thread(
-                                        _stream_reader_to_target_sync,
-                                        target,
-                                        fileobj.read,
-                                        chunk_size=chunk_size,
-                                        workspace_used=workspace_used,
-                                        cap_bytes=cap_bytes,
-                                    )
-                                written += file_bytes
-                                count += 1
-                    except HTTPException:
-                        raise
-                    except _SANDBOX_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(f"Failed to extract zip: {e}")
+                        logger.warning(f"Failed to extract archive {up.filename}: {e}")
+                        continue
+                    count += added
+                    written += size
                 else:
                     target = safe_join(ws_root, up.filename or f"file_{count}")
                     if target is None:
@@ -1101,6 +1206,8 @@ async def upload_files(
                             up,
                             target,
                             workspace_used=workspace_used,
+                            chunk_size=chunk_size,
+                            cap_bytes=cap_bytes,
                         )
                     except HTTPException:
                         raise
@@ -1151,6 +1258,25 @@ async def upload_files(
     return SandboxFileUploadResponse(session_id=session_id, bytes_received=written, file_count=count)
 
 
+async def _prepare_inline_files(payload: SandboxRunCreateRequest) -> list[tuple[str, bytes]]:
+    """Prepare the bounded batch off-loop and retain the REST error contract."""
+    try:
+        return await asyncio.to_thread(
+            _sandbox_default.sandbox_service.parse_inline_files,
+            [{"path": f.path, "content_b64": f.content_b64} for f in payload.files or ()],
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": {
+                    "code": "invalid_inline_file",
+                    "message": str(e),
+                }
+            },
+        ) from e
+
+
 @router.post("/runs", response_model=SandboxRunStatus, summary="Start a sandbox run (one-shot or for a session)")
 async def start_run(
     request: Request,
@@ -1179,19 +1305,8 @@ async def start_run(
         HTTPException: 400 with code "invalid_spec_version" when the provided spec_version is unsupported.
     """
     if payload.session_id:
-        _require_session_owner(payload.session_id, current_user)
-    try:
-        files_inline = _sandbox_default.sandbox_service.parse_inline_files([(f.model_dump() if hasattr(f, "model_dump") else f.dict()) for f in (payload.files or [])])
-    except ValueError as e:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": {
-                    "code": "invalid_inline_file",
-                    "message": str(e),
-                }
-            },
-        ) from e
+        await asyncio.to_thread(_require_session_owner, payload.session_id, current_user)
+    files_inline = await _prepare_inline_files(payload)
     try:
         default_exec_to = int(getattr(app_settings, "SANDBOX_DEFAULT_EXEC_TIMEOUT_SEC", 300))
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
@@ -1244,9 +1359,10 @@ async def start_run(
         workspace_group_id=workspace_group_id,
         scope_snapshot_id=scope_snapshot_id,
     )
-    # Scaffold: return immediate completed status without real execution
+    # Foreground execution completes here. Background dispatch returns its queue receipt.
     try:
-        status = _sandbox_default.sandbox_service.start_run_scaffold(
+        status = await _run_sandbox_operation(
+            _sandbox_default.sandbox_service.start_run_scaffold,
             user_id=current_user.id,
             spec=spec,
             spec_version=payload.spec_version,
@@ -1258,7 +1374,7 @@ async def start_run(
         if isinstance(e, SandboxPolicy.RuntimeUnavailable):
             # Use runtime from exception; fallback only if missing/None
             rt = _runtime_name_from_policy_exception(e)
-            suggestions = _runtime_unavailable_suggestions(rt)
+            suggestions = await asyncio.to_thread(_runtime_unavailable_suggestions, rt)
             reasons = list(getattr(e, "reasons", []) or [])
             return JSONResponse(status_code=503, content={
                     "error": {
@@ -1552,8 +1668,8 @@ async def get_run_status(
     run_id: str = Path(..., min_length=1),
     current_user: User = Depends(get_request_user),
 ) -> SandboxRunStatus:
-    _require_run_owner(run_id, current_user)
-    st = _sandbox_default.sandbox_service.get_run(run_id)
+    await asyncio.to_thread(_require_run_owner, run_id, current_user)
+    st = await asyncio.to_thread(_sandbox_default.sandbox_service.get_run, run_id)
     if not st:
         raise HTTPException(status_code=404, detail="run_not_found")
     status_reason_code = _status_reason_code(
@@ -1593,7 +1709,7 @@ async def list_artifacts(
     run_id: str = Path(..., min_length=1),
     current_user: User = Depends(get_request_user),
 ) -> ArtifactListResponse:
-    _require_run_owner(run_id, current_user)
+    await asyncio.to_thread(_require_run_owner, run_id, current_user)
     # If a traversal attempt like `/artifacts/../x` was normalized to this route,
     # detect it via the raw ASGI path and reject with 400 to satisfy security tests.
     try:
@@ -1665,7 +1781,7 @@ async def download_artifact(
     current_user: User = Depends(get_request_user),
     range_header: str | None = Header(None, alias="Range"),
 ):
-    _require_run_owner(run_id, current_user)
+    await asyncio.to_thread(_require_run_owner, run_id, current_user)
     # Basic path normalization checks (orchestrator also normalizes on FS)
     # Reject absolute or traversal attempts early (defense in depth). When the ASGI router
     # normalizes the URL (e.g., collapsing '/artifacts/../x' to '/artifacts/x'), the path
@@ -1800,10 +1916,21 @@ async def cancel_run(
     run_id: str = Path(..., min_length=1),
     current_user: User = Depends(get_request_user),
 ) -> CancelResponse:
+    return await await_owned_worker(asyncio.to_thread(_cancel_run_sync, run_id, current_user))
+
+
+def _cancel_run_sync(run_id: str, current_user: User) -> CancelResponse:
+    """Check ownership and deliver the stop request independently of long-running calls."""
     try:
         _require_run_owner(run_id, current_user)
         ok = _sandbox_default.sandbox_service.cancel_run(run_id)
-        return CancelResponse(id=run_id, cancelled=bool(ok), message=("canceled_by_user" if ok else "not_running_or_not_found"))
+        if ok:
+            return CancelResponse(id=run_id, cancelled=True, message="canceled_by_user")
+        current = _sandbox_default.sandbox_service.get_run(run_id)
+        pending = current is not None and current.message == "cancellation_requested"
+        return CancelResponse(
+            id=run_id, cancelled=False, message="cancellation_requested" if pending else "not_running_or_not_found"
+        )
     except _SANDBOX_NONCRITICAL_EXCEPTIONS as e:
         raise HTTPException(status_code=500, detail={
             "error": {
@@ -2270,7 +2397,7 @@ async def admin_macos_diagnostics(
     _current_user: User = Depends(get_request_user),
 ) -> SandboxAdminMacOSDiagnosticsResponse:
     """Return detailed macOS sandbox diagnostics for admin troubleshooting."""
-    payload = dict(_sandbox_default.sandbox_service.macos_diagnostics())
+    payload = dict(await asyncio.to_thread(_sandbox_default.sandbox_service.macos_diagnostics))
     payload["startup_warning_summary"] = _sandbox_startup_warning_summary(request)
 
     return SandboxAdminMacOSDiagnosticsResponse.model_validate(payload)
@@ -2343,7 +2470,9 @@ async def admin_list_runs(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminRunListResponse:
-    items_raw = _sandbox_default.sandbox_service._orch.list_runs(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+    orchestrator = _sandbox_default.sandbox_service._orch
+    items_raw = await asyncio.to_thread(
+        orchestrator.list_runs,
         image_digest=image_digest,
         user_id=user_id,
         workspace_id=workspace_id,
@@ -2356,7 +2485,8 @@ async def admin_list_runs(
         offset=offset,
         sort_desc=(str(sort).lower() != "asc"),
     )
-    total = _sandbox_default.sandbox_service._orch.count_runs(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+    total = await asyncio.to_thread(
+        orchestrator.count_runs,
         image_digest=image_digest,
         user_id=user_id,
         workspace_id=workspace_id,
@@ -2425,11 +2555,11 @@ async def admin_get_run_details(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminRunDetails:
-    st = _sandbox_default.sandbox_service.get_run(run_id)
+    st = await asyncio.to_thread(_sandbox_default.sandbox_service.get_run, run_id)
     if not st:
         raise HTTPException(status_code=404, detail="run_not_found")
     try:
-        owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+        owner = await asyncio.to_thread(_sandbox_default.sandbox_service._orch.get_run_owner, run_id)
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         owner = None
     status_reason_code = _status_reason_code(
@@ -2533,7 +2663,9 @@ async def admin_list_idempotency(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminIdempotencyListResponse:
-    items_raw = _sandbox_default.sandbox_service._orch._store.list_idempotency(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+    store = _sandbox_default.sandbox_service._orch._store
+    items_raw = await asyncio.to_thread(
+        store.list_idempotency,
         endpoint=endpoint,
         user_id=user_id,
         key=key,
@@ -2543,7 +2675,8 @@ async def admin_list_idempotency(
         offset=offset,
         sort_desc=(str(sort).lower() != "asc"),
     )
-    total = _sandbox_default.sandbox_service._orch._store.count_idempotency(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+    total = await asyncio.to_thread(
+        store.count_idempotency,
         endpoint=endpoint,
         user_id=user_id,
         key=key,
@@ -2592,13 +2725,15 @@ async def admin_usage(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminUsageResponse:
-    items_raw = _sandbox_default.sandbox_service._orch._store.list_usage(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+    store = _sandbox_default.sandbox_service._orch._store  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+    items_raw = await asyncio.to_thread(
+        store.list_usage,
         user_id=user_id,
         limit=limit,
         offset=offset,
         sort_desc=(str(sort).lower() != "asc"),
     )
-    total = _sandbox_default.sandbox_service._orch._store.count_usage(user_id=user_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
+    total = await asyncio.to_thread(store.count_usage, user_id=user_id)
     items: list[SandboxAdminUsageItem] = []
     for r in items_raw:
         items.append(

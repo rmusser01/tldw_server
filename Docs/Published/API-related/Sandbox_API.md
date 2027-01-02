@@ -366,8 +366,53 @@ Response:
 { "id": "<session_id>", "runtime": "docker", "base_image": "python:3.11-slim", "expires_at": null, "policy_hash": "<hash>" }
 ```
 
+## Upload workspace files
+
+POST `/api/v1/sandbox/sessions/{session_id}/files` accepts multipart `files`.
+The server expands ZIP, TAR, TAR.GZ, TGZ, TAR.BZ2 and TBZ2 files. Archive
+inspection runs in a worker while the session workspace is locked.
+
+Two limits apply across all archives in one request. Set positive integer
+environment values to override the defaults.
+
+| Variable | Default | What counts |
+| --- | ---: | --- |
+| `SANDBOX_ARCHIVE_MAX_ENTRIES` | 4096 | Members including directories and skipped paths |
+| `SANDBOX_ARCHIVE_MAX_METADATA_BYTES` | 8388608 | ZIP central directory and archive comment, TAR headers and extension data |
+
+An archive that exceeds either limit returns HTTP 413 with
+`archive_entry_limit_exceeded` or `archive_metadata_limit_exceeded` before any
+of its members are written. Malformed directories and unsupported sparse TAR
+members return HTTP 400 with `invalid_archive`.
+
+The existing workspace byte limit still counts the net size of replacements.
+Files are published individually. If payload extraction fails or exceeds the
+workspace byte limit, completed files remain, including files from earlier
+parts of the request. The incomplete file does not replace an existing file.
+If the server receives a cancellation during archive extraction, it waits
+for the active writer before releasing the workspace lock. Files already
+published remain in place. The worker discards the current staged file
+and stops before publishing later members.
+
 ## Start a run (one‑shot or session)
 POST `/api/v1/sandbox/runs`
+
+REST and MCP `sandbox.run` accept up to 32 inline files. Give each file a relative
+`path` and standard padded base64 `content_b64`. Decoded data is limited to 1 MiB
+per file and 4 MiB per request. Lower workspace and upload limits take precedence.
+The server checks the whole batch before decoding or queuing a run. For larger
+inputs, stream the files to `POST /api/v1/sandbox/sessions/{session_id}/files`
+and run the command in that session.
+
+With foreground execution, the HTTP response waits for the run result.
+With `SANDBOX_BACKGROUND_EXECUTION=true`, the service queues work and returns
+the run status. Reuse the same idempotency key and payload after a disconnect.
+
+Run, session and snapshot operations use bounded workers so health, status
+and cancellation requests can proceed while an operation is running. Cancelling
+an HTTP request does not stop a run that has already started. To request a stop,
+use `POST /api/v1/sandbox/runs/{run_id}/cancel`.
+
 Headers: `Idempotency-Key: <uuid>` (recommended)
 Body (1.0):
 ```

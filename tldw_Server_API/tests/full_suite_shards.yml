@@ -1486,6 +1486,7 @@ shards:
   platform-sandbox-state-store:
     paths:
       - tldw_Server_API/tests/sandbox/test_acp_*.py
+      - tldw_Server_API/tests/sandbox/test_atomic_admission.py
       - tldw_Server_API/tests/sandbox/test_cross_*.py
       - tldw_Server_API/tests/sandbox/test_execution_*.py
       - tldw_Server_API/tests/sandbox/test_feature_*.py
@@ -1501,9 +1502,12 @@ shards:
       - tldw_Server_API/tests/sandbox/test_sandbox_*.py
       - tldw_Server_API/tests/sandbox/test_snapshot_*.py
       - tldw_Server_API/tests/sandbox/test_store_*.py
+      - tldw_Server_API/tests/sandbox/test_upload_short_writes.py
       - tldw_Server_API/tests/sandbox/test_warm_*.py
       - tldw_Server_API/tests/sandbox/test_workspace_*.py
       - tldw_Server_API/tests/sandbox/test_worktree_*.py
+      - tldw_Server_API/tests/sandbox/test_inline_files.py
+      - tldw_Server_API/tests/sandbox/test_usage_pages.py
       - tldw_Server_API/tests/sandbox/test_volume_provisioning.py
   platform-sandbox-ws-streams:
     paths:
