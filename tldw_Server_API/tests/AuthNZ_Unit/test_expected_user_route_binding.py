@@ -50,6 +50,7 @@ def test_expected_user_guard_is_bound_only_to_scope_bound_routes() -> None:
         ("character-messages", "POST", "/chats/{chat_id}/messages"),
         ("character-messages", "POST", "/chats/{chat_id}/roleplay/messages"),
         ("character-messages", "GET", "/chats/{chat_id}/messages"),
+        ("character-messages", "GET", "/chats/{chat_id}/messages/{message_id}/attachments/{position}"),
         ("character-messages", "GET", "/messages/{message_id}"),
         ("character-messages", "PUT", "/messages/{message_id}"),
         ("character-messages", "DELETE", "/messages/{message_id}"),

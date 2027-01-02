@@ -878,7 +878,8 @@ export const WritingPlayground = () => {
     t
   })
   const {
-    libraryOpen, setLibraryOpen,
+    layoutMode,
+    libraryOpen, setLibraryOpen, closeLibraryDrawer,
     inspectorOpen, setInspectorOpen,
     activeInspectorTab, setActiveInspectorTab,
     showPromptChunks, setShowPromptChunks,
@@ -3199,6 +3200,7 @@ export const WritingPlayground = () => {
           <ManuscriptTreePanel
             isOnline={isOnline}
             onBeforeSelectNode={handleBeforeManuscriptNodeSelect}
+            onSceneSelected={layoutMode === "compact" ? closeLibraryDrawer : undefined}
           />
         ) : (
         sessionsLoading ? (<Skeleton active />) : sessionsError ? (
@@ -3222,13 +3224,21 @@ export const WritingPlayground = () => {
                 { type: "divider" },
                 { key: "delete", icon: <Trash2 className="h-4 w-4" />, label: t("option:writingPlayground.deleteSession", "Delete session"), danger: true, onClick: () => confirmDeleteSession(session) }
               ]
+              const openSession = () => {
+                if (isWritingRequestBusy && !isActive) {
+                  message.info(t("option:writingPlayground.sessionSwitchBusy", "Wait for the current writing request to finish before switching sessions."))
+                  return
+                }
+                handleSelectSession(session)
+                closeLibraryDrawer()
+              }
               return (
                 <div
                   key={session.id}
                   className={`cursor-pointer rounded-md px-2 py-3 transition ${isActive ? "bg-surface-hover" : "hover:bg-surface-hover/60"}`}
                   role="button" tabIndex={0}
-                  onClick={() => handleSelectSession(session)}
-                  onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); handleSelectSession(session) } }}>
+                  onClick={openSession}
+                  onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openSession() } }}>
                   <div className="flex w-full items-center justify-between gap-3">
                     <div className="flex flex-col">
                       <span className="text-sm font-medium text-text">{session.name}</span>
@@ -3361,6 +3371,7 @@ export const WritingPlayground = () => {
       )}
       {!showOffline && !showUnsupported && (
         <WritingPlaygroundShell
+          layoutMode={layoutMode}
           focusMode={focusMode}
           libraryOpen={libraryOpen}
           inspectorOpen={inspectorOpen}
@@ -3370,10 +3381,10 @@ export const WritingPlayground = () => {
           onInspectorClose={() => setInspectorOpen(false)}
           libraryContent={libraryDrawerContent}
           inspectorContent={inspectorDrawerContent}>
-          <div data-testid="writing-playground-topbar" className="flex items-center gap-3 px-4 py-2 border-b border-border bg-surface flex-shrink-0">
-            <Button type="text" size="small" icon={<Menu className="h-4 w-4" />} onClick={() => setLibraryOpen((prev) => !prev)} aria-label={t("option:writingPlayground.toggleLibrary", "Toggle sessions")} className={libraryOpen ? "text-primary" : ""} />
-            <span className="text-sm font-medium truncate max-w-[200px]">{activeSessionName || t("option:writingPlayground.noSession", "No session")}</span>
-            <div className="flex-1" />
+          <div data-testid="writing-playground-topbar" className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 border-b border-border bg-surface flex-shrink-0 sm:flex-nowrap">
+            <Button type="text" size="small" icon={<Menu className="h-4 w-4" />} onClick={() => setLibraryOpen((prev) => !prev)} aria-label={t("option:writingPlayground.toggleLibrary", "Toggle sessions")} aria-expanded={libraryOpen} className={libraryOpen ? "text-primary" : ""} />
+            <span className="min-w-16 flex-1 text-sm font-medium truncate sm:min-w-0 sm:max-w-[200px] sm:flex-initial">{activeSessionName || t("option:writingPlayground.noSession", "No session")}</span>
+            <div className="hidden flex-1 sm:block" />
             <Input size="small" value={selectedModel || ""} placeholder={t("option:writingPlayground.modelPlaceholder", "e.g. gpt-4o")} onChange={(event) => { void setSelectedModel(event.target.value) }} data-testid="writing-topbar-model" className="!w-[200px]" />
             <Tooltip title={generateDisabledReason}>
               <Button
@@ -3389,7 +3400,7 @@ export const WritingPlayground = () => {
             <Tag color={diagnosticsSummary.status === "warning" ? "gold" : diagnosticsSummary.status === "busy" ? "blue" : "green"} className="!m-0">
               {diagnosticsSummary.status === "warning" ? t("option:writingPlayground.diagnosticsWarning", "Warning") : diagnosticsSummary.status === "busy" ? t("option:writingPlayground.diagnosticsBusy", "Busy") : t("option:writingPlayground.diagnosticsReady", READY_STATE_LABEL)}
             </Tag>
-            <Button type="text" size="small" icon={<Settings className="h-4 w-4" />} onClick={() => setInspectorOpen((prev) => !prev)} aria-label={t("option:writingPlayground.toggleInspector", "Toggle settings")} className={inspectorOpen ? "text-primary" : ""} />
+            <Button type="text" size="small" icon={<Settings className="h-4 w-4" />} onClick={() => setInspectorOpen((prev) => !prev)} aria-label={t("option:writingPlayground.toggleInspector", "Toggle settings")} aria-expanded={inspectorOpen} className={inspectorOpen ? "text-primary" : ""} />
           </div>
           <div className="flex-1 min-h-0">
           <div data-testid="writing-playground-main-grid" className="flex flex-col h-full">
@@ -3523,7 +3534,7 @@ export const WritingPlayground = () => {
                     )}
                   {editorView === "edit" && (
                     editorMode === "tiptap" ? (
-                      <div className="flex flex-1 items-start gap-4">
+                      <div className="flex flex-1 items-start gap-4 [container-type:inline-size]">
                         <React.Suspense fallback={<div className="p-4 text-sm text-gray-400">Loading editor...</div>}>
                           <LazyWritingTipTapEditor
                             content={tipTapContent}
@@ -3557,7 +3568,7 @@ export const WritingPlayground = () => {
                       <div className="flex flex-1 flex-col gap-4 lg:flex-row">
                         <div className={cn("flex-1", isGenerating && "ring-2 ring-primary/50 ring-offset-1 animate-pulse rounded-md")}>
                           {editorMode === "tiptap" ? (
-                            <div className="flex items-start gap-4">
+                            <div className="flex items-start gap-4 [container-type:inline-size]">
                               <React.Suspense fallback={<div className="p-4 text-sm text-gray-400">Loading editor...</div>}>
                                 <LazyWritingTipTapEditor
                                   content={tipTapContent}

@@ -262,6 +262,12 @@ signature = {
 }
 ```
 
+### Python prompt generation
+
+`PromptGenerator(db).generate_prompt(..., template_name="json")` includes the selected system and user templates in one generation request. The default request stays unchanged. Unknown templates raise `ValueError` before a provider call or database write. Use `generate_react_prompt(..., tools=["lookup", "read"])` to include available tool names in that request.
+
+`PromptGenerator().generate(..., max_length=500)` limits the combined character count of the returned `system` and `user` strings, including the JSON instruction for an explicit empty schema (`{}`). Omit the limit for unrestricted length. A positive integer limit can shorten a plain task. A limit that would remove required text or cut a composed prompt raises `ValueError`.
+
 ### Test Case Management
 
 ```python
@@ -311,6 +317,14 @@ scores = metrics.evaluate(
     metrics=[MetricType.FUZZY_MATCH, MetricType.TOKEN_OVERLAP]
 )
 ```
+
+### Local prompt improvement
+
+The clarity, specificity, simplification and formalization heuristics replace complete lowercase phrases. They preserve case elsewhere and skip placeholders, code spans, quoted examples and labeled example blocks. Use these heuristics on prose.
+
+`PromptImprover(db, enable_cache=True)` reuses the 128 most recently used successful results per instance. Inputs include the requested strategy, context, examples, constraints, fallback flag and current policy. Callers receive independent results. The cache preserves nested dictionary order because it affects rendered examples. Values outside the native JSON types, such as tuples and dictionaries with non-string keys, bypass caching. Use `clear_cache()` to release entries.
+
+`fuzzy_compare_outputs` measures sequence similarity after trimming and case folding. The threshold is inclusive and must be between 0 and 1. Missing, blank and non-string text never matches.
 
 ### Optimization Strategies
 
@@ -553,9 +567,22 @@ PDF generation requires Matplotlib and an existing destination directory. Each i
 
 ### WebSocket Real-time Updates
 
+Connect to `/api/v1/prompt-studio/ws` with the same identity used for Prompt Studio.
+API keys require read access. A browser with a valid same-origin single-user session can
+use the session cookie. Both `/ws/{project_id}` and `/ws?project_id={project_id}` check
+project access before accepting the socket.
+
+The base socket receives updates for the caller's own projects. Sending a
+`subscribe` message replaces that subscription with one authorized project.
+Sending `{"type":"subscribe","project_id":null}` returns to the owner's general stream.
+The server acknowledges successful changes with `subscribed`.
+
 ```javascript
-// JavaScript client example
-const ws = new WebSocket('ws://localhost:8000/ws/prompt_studio?client_id=my_client');
+// Example for a signed-in, same-origin browser
+const url = new URL('/api/v1/prompt-studio/ws', location.href);
+url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+const ws = new WebSocket(url);
+ws.onopen = () => ws.send(JSON.stringify({type: 'subscribe', project_id: 123}));
 
 ws.onmessage = (event) => {
     const data = JSON.parse(event.data);
@@ -572,14 +599,12 @@ ws.onmessage = (event) => {
             break;
     }
 };
-
-// Subscribe to specific optimization
-ws.send(JSON.stringify({
-    type: 'subscribe',
-    entity_type: 'optimization',
-    entity_id: 123
-}));
 ```
+
+Private events require a database owner and a verified project. Missing projects,
+ownership mismatches and empty recipient lists produce no messages. System notices
+from `EventBroadcaster` remain owner-scoped. Use the connection manager's explicit
+`broadcast_to_all` only for public notices such as planned maintenance.
 
 ## Best Practices
 

@@ -63,6 +63,8 @@ class CodeGraphReferenceResolver:
             return ResolutionResult(truncated=True)
 
         stale = self._repository.clear_stale_reference_resolutions(file_paths=source_file_paths)
+        if _deadline_expired(deadline_monotonic, clock):
+            return ResolutionResult(truncated=True, stale_resolutions_cleared=stale)
         import_nodes = self._repository.list_import_nodes(
             file_paths=source_file_paths,
             limit=_limit_plus_one(max_import_nodes),
@@ -79,6 +81,13 @@ class CodeGraphReferenceResolver:
         incomplete_file = import_nodes[evaluated].file_path if truncated else None
         stale += self._repository.reconcile_import_edges(selected[:evaluated], import_edges)
 
+        if _deadline_expired(deadline_monotonic, clock):
+            return ResolutionResult(
+                resolved_imports=len(import_edges),
+                stale_resolutions_cleared=stale,
+                truncated=True,
+                import_nodes_scanned=evaluated,
+            )
         references = self._repository.list_references_for_resolution(
             file_paths=source_file_paths,
             limit=_limit_plus_one(max_refs),
@@ -121,7 +130,7 @@ class CodeGraphReferenceResolver:
             resolved_calls=len(resolved_references),
             resolved_imports=len(import_edges),
             stale_resolutions_cleared=stale,
-            truncated=truncated,
+            truncated=truncated or _deadline_expired(deadline_monotonic, clock),
             import_nodes_scanned=evaluated,
             references_scanned=len(references),
         )

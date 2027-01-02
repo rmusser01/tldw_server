@@ -3,13 +3,16 @@
 Conditions are pre-resolved into the policy snapshot at build time.
 GovernanceFilter evaluates them synchronously (no DB lookups at call time).
 """
+
 from __future__ import annotations
 
-from ipaddress import ip_address, ip_network
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from ipaddress import ip_address, ip_network
 from typing import Any
+
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 
 @dataclass
@@ -34,22 +37,6 @@ class DelegationCondition:
         if not principal_type or not principal_id:
             return None
         return cls(principal_type=principal_type, principal_id=principal_id)
-
-
-def _parse_datetime(value: Any) -> datetime | None:
-    """Parse an ISO-format datetime string, returning None on failure."""
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value
-    try:
-        dt = datetime.fromisoformat(str(value))
-        # Ensure timezone-aware (assume UTC if naive)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt
-    except (ValueError, TypeError):
-        return None
 
 
 def _format_datetime(dt: datetime | None) -> str | None:
@@ -121,8 +108,8 @@ class PolicyConditions:
         if not data or not isinstance(data, dict):
             return cls()
         return cls(
-            valid_from=_parse_datetime(data.get("valid_from")),
-            valid_until=_parse_datetime(data.get("valid_until")),
+            valid_from=parse_iso_utc(data.get("valid_from")),
+            valid_until=parse_iso_utc(data.get("valid_until")),
             source_ips=_normalize_source_ips(data.get("source_ips")),
             required_labels=_normalize_required_labels(data.get("required_labels")),
             delegation=DelegationCondition.from_dict(data.get("delegation")),
@@ -139,6 +126,10 @@ class PolicyConditions:
             return cls.from_dict(json.loads(raw))
         except (json.JSONDecodeError, TypeError):
             return cls()
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def evaluate_conditions(
@@ -162,7 +153,7 @@ def evaluate_conditions(
         return True
 
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = _utcnow()
 
     # --- Time window ---
     if conditions.valid_from is not None and now < conditions.valid_from:
@@ -204,3 +195,75 @@ def evaluate_conditions(
             return False
 
     return True
+
+
+def snapshot_conditions_match(
+    raw: Any,
+    context: dict[str, Any],
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Reject malformed stored restrictions before using the permissive legacy parser."""
+    if raw is None:
+        return True
+    if not isinstance(raw, dict):
+        return False
+    if raw.keys() - {"valid_from", "valid_until", "required_labels", "source_ips", "delegation"}:
+        return False
+    raw = {k: v for k, v in raw.items() if v is not None}
+    if not raw:
+        return True
+    for key in ("valid_from", "valid_until"):
+        if key in raw and parse_iso_utc(raw[key]) is None:
+            return False
+    if "required_labels" in raw:
+        required = raw["required_labels"]
+        if not isinstance(required, dict) or not all(
+            isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in required.items()
+        ):
+            return False
+    if "source_ips" in raw:
+        values = raw["source_ips"]
+        entries = [values] if isinstance(values, str) else values
+        if not isinstance(entries, list) or not entries:
+            return False
+        for entry in entries:
+            if not isinstance(entry, str):
+                return False
+            try:
+                ip_network(entry.strip(), strict=False)
+            except ValueError:
+                return False
+
+    # Legacy ID-only chains cannot establish which kind of principal delegated.
+    matching_ids: list[str] = []
+    if "delegation" in raw:
+        principal = raw["delegation"]
+        if (
+            not isinstance(principal, dict)
+            or principal.keys() != {"principal_type", "principal_id"}
+            or principal["principal_type"] not in ("user", "agent")
+            or not isinstance(principal["principal_id"], str)
+            or not principal["principal_id"].strip()
+        ):
+            return False
+        chain = context.get("ancestry_chain")
+        if not isinstance(chain, list):
+            return False
+        kind = principal["principal_type"]
+        for item in chain:
+            if isinstance(item, dict) and item.get("principal_type") == kind:
+                principal_id = item.get("principal_id")
+                if isinstance(principal_id, str):
+                    matching_ids.append(principal_id)
+            elif isinstance(item, str) and item.startswith(f"{kind}:"):
+                matching_ids.append(item.partition(":")[2])
+
+    labels = context.get("labels")
+    return evaluate_conditions(
+        PolicyConditions.from_dict(raw),
+        resource_labels=labels if isinstance(labels, dict) else None,
+        ancestry_chain=matching_ids,
+        source_ip=context.get("client_ip"),
+        now=now,
+    )

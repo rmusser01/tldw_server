@@ -380,7 +380,7 @@ class ChatDictionaryEntry:
     def should_apply(self) -> bool:
         """Check probability and timed effects to determine if replacement should occur."""
         # Check probability (0.0 - 1.0)
-        if self.probability < 1.0 and random.random() > self.probability:
+        if self.probability < 1.0 and random.random() > self.probability:  # nosec B311 - entry firing probability, not a security decision.
             return False
 
         # Check timed effects
@@ -405,9 +405,11 @@ class ChatDictionaryEntry:
 
         return True
 
-    def apply_replacement(self, text: str) -> tuple[str, int]:
+    def apply_replacement(self, text: str, *, max_count: int | None = None) -> tuple[str, int]:
         """
-        Apply the replacement to the text.
+        Apply one pass using the supplied remaining count or the configured limit.
+
+        A count or limit of 0 means unlimited; callers with no allowance left skip the call.
 
         Returns:
             Tuple of (modified text, number of replacements made)
@@ -415,12 +417,10 @@ class ChatDictionaryEntry:
         if not self.should_apply():
             return text, 0
 
-        replacement_count = 0
-
-        if self.is_regex and _is_compiled_regex(self.key):
-            # Use subn to support backreferences and count replacements
+        if max_count is None:
             max_count = max(0, int(self.max_replacements))
-            # subn with count=0 means replace all
+        if self.is_regex and _is_compiled_regex(self.key):
+            # Regex content supports backreferences. A zero count means unlimited.
             try:
                 if isinstance(self.key, _regex.Pattern):
                     text, replacement_count = self.key.subn(
@@ -437,27 +437,13 @@ class ChatDictionaryEntry:
                     preview = preview[:50] + "..."
                 logger.warning(f"Regex replacement timed out for pattern '{preview}'")
                 return text, 0
+        elif self.case_sensitive:
+            parts = text.split(self.raw_key, maxsplit=max_count or -1)
+            replacement_count = len(parts) - 1
+            text = self.content.join(parts)
         else:
-            # Literal replacement; support case sensitivity
-            max_count = max(0, int(self.max_replacements))
-            if not self.case_sensitive:
-                pattern = re.compile(re.escape(self.raw_key), flags=re.IGNORECASE)
-                text, replacement_count = pattern.subn(self.content, text, count=max_count)
-            else:
-                parts = text.split(self.raw_key)
-                if len(parts) > 1:
-                    replacements_to_make = (len(parts) - 1) if max_count == 0 else min(len(parts) - 1, max_count)
-                    replacement_count = replacements_to_make
-                    result: list[str] = []
-                    for i, part in enumerate(parts):
-                        result.append(part)
-                        if i < len(parts) - 1:
-                            if replacements_to_make > 0:
-                                result.append(self.content)
-                                replacements_to_make -= 1
-                            else:
-                                result.append(self.raw_key)
-                    text = "".join(result)
+            pattern = re.compile(re.escape(self.raw_key), flags=re.IGNORECASE)
+            text, replacement_count = pattern.subn(lambda _: self.content, text, count=max_count)
 
         if replacement_count > 0:
             self.last_triggered = datetime.now(timezone.utc)
@@ -541,7 +527,7 @@ def process_dictionary_entries(
     on_replacement: Optional[Callable[[ChatDictionaryEntry, int], None]] = None,
     reject_over_budget: bool = False,
 ) -> tuple[str, dict[str, Any]]:
-    """Apply the existing iterative replacement loop to detached entry objects."""
+    """Apply detached entries with one occurrence limit per entry for the entire input."""
     if len(text) > MAX_CHAT_DICTIONARY_TEXT_LENGTH:
         raise InputError(f"Input text exceeds maximum length ({len(text)} > {MAX_CHAT_DICTIONARY_TEXT_LENGTH})")
     stats = {
@@ -550,21 +536,22 @@ def process_dictionary_entries(
     }
     if not entries:
         return text, stats
+    # None denotes unlimited. Zero means a finite allowance has been exhausted.
+    remaining = {entry: max(0, int(entry.max_replacements)) or None for entry in entries}
     for _iteration in range(max_iterations):
         iteration_replacements = 0
         for entry in entries:
-            if entry.matches(text):
-                original_max = entry.max_replacements
-                if token_budget is not None and original_max == 0:
-                    entry.max_replacements = 1
-                try:
-                    new_text, count = entry.apply_replacement(text)
-                finally:
-                    entry.max_replacements = original_max
+            available = remaining[entry]
+            if available != 0 and entry.matches(text):
+                # Unlimited rules with a token budget still check output after each hit.
+                limit = 1 if available is None and token_budget is not None else available
+                new_text, count = entry.apply_replacement(text, max_count=limit)
                 if count > 0:
                     over_budget = token_budget is not None and token_budget != 0 and count_tokens(new_text) > token_budget
                     if not (over_budget and reject_over_budget):
                         text = new_text
+                        if available is not None:
+                            remaining[entry] = available - count
                         iteration_replacements += count
                         stats["replacements"] += count
                         if entry.entry_id not in stats["entries_used"]:
@@ -3290,7 +3277,7 @@ class ChatDictionaryService:
                 "replacements": 0,
                 "iterations": 0,
                 "entries_used": [],
-                "token_budget_exceeded": False,
+                "token_budget_exceeded": False,  # nosec B105 - Token-budget status flags contain no credentials.
                 "token_budget_used": effective_token_budget,
             }
             explicit_dictionary_id = self._coerce_dictionary_id(dictionary_id)
@@ -3906,7 +3893,7 @@ class ChatDictionaryService:
                     probability=probability,
                     timed_effects=timed_effects,
                     group=e.get("group") or e.get("group_name"),
-                    max_replacements=e.get("max_replacements", 1),
+                    max_replacements=e.get("max_replacements", 0),
                     enabled=e.get("enabled", True),
                     case_sensitive=e.get("case_sensitive", True),
                     record_snapshot=False,

@@ -26,7 +26,7 @@ def search_db():
           deleted INTEGER DEFAULT 0, system_operation_id TEXT, visibility TEXT,
           owner_user_id INTEGER, team_id INTEGER, org_id INTEGER);
         CREATE TABLE DocumentVersions(id INTEGER PRIMARY KEY, media_id INTEGER,
-          version_number INTEGER, safe_metadata TEXT, deleted INTEGER);
+          version_number INTEGER, safe_metadata TEXT, analysis_content TEXT, deleted INTEGER);
         CREATE VIRTUAL TABLE media_fts USING fts5(title, content);
         CREATE TABLE Keywords(id INTEGER PRIMARY KEY, keyword TEXT COLLATE NOCASE, uuid TEXT,
           version INTEGER DEFAULT 1, deleted INTEGER DEFAULT 0);
@@ -96,6 +96,21 @@ def test_actual_fts_and_literal_fallback_preserve_query_and_owner(search_db, que
     assert ([row["id"] for row in rows], total) == (expected, len(expected))
 
 
+@pytest.mark.parametrize("query", ["alpha -beta", "alpha AND -bet*", 'alpha -"gamma beta"', "alpha -beta gamma"])
+def test_exclusions_preserve_content_scope_and_paged_totals(search_db, query):
+    """Index exclusions apply before owner filters and page totals are calculated."""
+    repo, _, add, _ = search_db
+    add(10, "alpha gamma", title="beta")
+    add(11, "alpha gamma beta")
+    add(12, "alpha gamma")
+    add(13, "alpha gamma", owner=2)
+    add(14, "alpha gamma", deleted=1)
+    add(15, "alpha gamma", is_trash=1)
+    for page, expected in enumerate(([12], [10], []), start=1):
+        rows, total = repo.search(query, search_fields=["content"], page=page, results_per_page=1)
+        assert ([row["id"] for row in rows], total) == (expected, 2)
+
+
 def test_fallback_pagination_counts_only_literal_matches(search_db):
     rows, total = search_db[0].search("AURORA-CYCLE5-MULTI-23", page=2, results_per_page=1)
     assert ([row["id"] for row in rows], total) == ([1], 2)
@@ -120,7 +135,8 @@ def test_fallback_retains_media_ids_keywords_and_trash_controls(search_db):
     assert ([row["id"] for row in rows], total) == ([6, 5, 3, 1], 4)
 
 
-def test_result_only_fts_failure_recounts_literal_results(search_db):
+@pytest.mark.parametrize("include_analysis", [False, True])
+def test_result_only_fts_failure_recounts_literal_results(search_db, include_analysis):
     repo, connection, _, db = search_db
     page_failures = 0
 
@@ -132,7 +148,7 @@ def test_result_only_fts_failure_recounts_literal_results(search_db):
         return connection.execute(sql, params)
     db.execute_query = execute
     # FTS matches separate tokens; literal fallback must not reuse that count.
-    rows, total = repo.search("blue AND harbor")
+    rows, total = repo.search("blue AND harbor", include_analysis=include_analysis)
     assert page_failures == 1
     assert (rows, total) == ([], 0)
 
@@ -155,6 +171,26 @@ def test_unterminated_fts_phrase_falls_back_to_the_literal_text(search_db, query
     assert ([row["id"] for row in rows], total) == ([7], 1)
 
 
+@pytest.mark.parametrize("query", ["hello!", "x < 10", "<html>", "hello 'world'", "'"])
+def test_prose_punctuation_falls_back_to_literal_media_match(search_db, query):
+    repo, _, add, _ = search_db
+    add(7, f"note with {query} marker")
+    rows, total = repo.search(query, search_fields=["content"])
+    assert ([row["id"] for row in rows], total) == ([7], 1), query
+
+
+def test_empty_quoted_phrase_returns_zero_rows_on_sqlite_and_postgresql(search_db):
+    repo, _, _, _ = search_db
+    assert repo.search('""') == ([], 0)
+    assert repo.search('""', search_fields=["author"]) == ([], 0)
+    pg_db = SimpleNamespace(
+        backend_type=BackendType.POSTGRESQL,
+        db_path_str="pg-test",
+        execute_query=lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("should not query DB")),
+    )
+    assert MediaSearchRepository(pg_db).search('""') == ([], 0)
+
+
 def test_missing_fts_table_uses_same_filtered_fallback(search_db):
     repo, connection, _, _ = search_db
     connection.execute("DROP TABLE media_fts")
@@ -163,7 +199,8 @@ def test_missing_fts_table_uses_same_filtered_fallback(search_db):
 
 
 @pytest.mark.parametrize("failure", ["missing_index", "page_parser_error"])
-def test_fallback_field_alternatives_keep_every_filter_and_page_count(search_db, failure):
+@pytest.mark.parametrize("include_analysis", [False, True])
+def test_fallback_field_alternatives_keep_every_filter_and_page_count(search_db, failure, include_analysis):
     repo, connection, add, db = search_db
     add(7, "unrelated", author="Harbor archivist")
     add(8, "unrelated", author="Harbor hidden", owner=2)
@@ -199,6 +236,7 @@ def test_fallback_field_alternatives_keep_every_filter_and_page_count(search_db,
                 media_ids_filter=list(range(1, 12)),
                 include_trash=include_inactive,
                 include_deleted=include_inactive,
+                include_analysis=include_analysis,
                 results_per_page=2,
                 page=page,
             )
@@ -206,8 +244,7 @@ def test_fallback_field_alternatives_keep_every_filter_and_page_count(search_db,
         ]
         assert [total for _, total in pages] == [len(expected)] * len(pages)
         assert [row["id"] for rows, _ in pages for row in rows] == expected
-    if failure == "page_parser_error":
-        assert page_failures > 0
+    assert (page_failures > 0) == (failure == "page_parser_error")
 
 
 def test_fallback_retains_team_org_visibility_and_date_exclusion(search_db):
