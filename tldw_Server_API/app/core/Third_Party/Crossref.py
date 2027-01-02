@@ -39,16 +39,24 @@ def _first(lst: Any) -> str | None:
 
 def _date_from_message(msg: dict[str, Any]) -> str | None:
     for key in ("published-online", "published-print", "issued"):
-        parts = (((msg.get(key) or {}).get("date-parts") or []) or [])
-        if parts and isinstance(parts[0], list) and parts[0]:
-            arr = parts[0]
+        date_obj = msg.get(key)
+        if not isinstance(date_obj, dict):
+            continue
+        parts = date_obj.get("date-parts")
+        if isinstance(parts, list) and parts and isinstance(parts[0], list) and parts[0]:
+            int_parts: list[int] = []
+            for part in parts[0][:3]:
+                if isinstance(part, int) and not isinstance(part, bool):
+                    int_parts.append(part)
+                else:
+                    break
             # YYYY[-MM[-DD]]
-            if len(arr) >= 3:
-                return f"{arr[0]:04d}-{arr[1]:02d}-{arr[2]:02d}"
-            if len(arr) == 2:
-                return f"{arr[0]:04d}-{arr[1]:02d}"
-            if len(arr) == 1:
-                return f"{arr[0]:04d}"
+            if len(int_parts) >= 3:
+                return f"{int_parts[0]:04d}-{int_parts[1]:02d}-{int_parts[2]:02d}"
+            if len(int_parts) == 2:
+                return f"{int_parts[0]:04d}-{int_parts[1]:02d}"
+            if len(int_parts) == 1:
+                return f"{int_parts[0]:04d}"
     return None
 
 

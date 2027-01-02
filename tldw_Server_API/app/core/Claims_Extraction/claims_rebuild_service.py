@@ -166,12 +166,12 @@ class ClaimsRebuildService:
         self._health_db_initialized = False
 
     def start(self) -> None:
-        """Start one worker pool unless an existing pool is running or stopping."""
+        """Start one worker pool unless an existing active pool is running or stopping."""
         with self._lifecycle:
-            if any(thread.is_alive() for thread in self._threads):
+            if any(thread.is_alive() and thread not in self._retiring for thread in self._threads):
                 return
             self._threads.clear()
-            self._retiring.clear()
+            self._retiring = {thread for thread in self._retiring if thread.is_alive()}
             self._stop.clear()
             for i in range(self._worker_threads):
                 thread = threading.Thread(target=self._worker_loop, name=f"claims-rebuild-{i}", daemon=True)
@@ -183,7 +183,7 @@ class ClaimsRebuildService:
         """Stop admitting work to workers and spend at most one second joining the pool."""
         with self._lifecycle:
             self._stop.set()
-            workers = tuple(self._threads)
+            workers = tuple(dict.fromkeys((*self._threads, *self._retiring)))
             self._lifecycle.notify_all()
 
         deadline = time.monotonic() + 1.0
@@ -284,73 +284,82 @@ class ClaimsRebuildService:
                 logger.debug("Claims rebuild health persistence failed: {}", exc)
 
     def _worker_loop(self) -> None:
-        while not self._stop.is_set():
-            self._touch_heartbeat()
-            # Heartbeat persistence may block. Check stop again and claim a task
-            # under the same lock, releasing it before any provider or storage work.
-            with self._lifecycle:
-                if self._stop.is_set():
-                    break
+        current = threading.current_thread()
+        try:
+            while not self._stop.is_set():
+                self._touch_heartbeat()
+                # Heartbeat persistence may block. Check stop again and claim a task
+                # under the same lock, releasing it before any provider or storage work.
+                with self._lifecycle:
+                    if self._stop.is_set():
+                        break
+                    try:
+                        task = self._queue.get_nowait()
+                    except Empty:
+                        self._lifecycle.wait(timeout=0.5)
+                        continue
+                start_time = time.time()
+                failed = False
                 try:
-                    task = self._queue.get_nowait()
-                except Empty:
-                    self._lifecycle.wait(timeout=0.5)
-                    continue
-            start_time = time.time()
-            failed = False
-            try:
-                logger.debug(
-                    "Processing claims rebuild task media_id={mid}, queue_size={qsize}",
-                    mid=task.media_id,
-                    qsize=self._queue.qsize(),
-                )
-                self._process_task(task)
-                with self._stats_lock:
-                    self._stats["processed"] += 1
-                    self._last_processed_ts = time.time()
-                record_claims_rebuild_metrics(
-                    processed=1,
-                    duration_s=time.time() - start_time,
-                    queue_size=self._queue.qsize(),
-                )
-            # A quota refusal fails this task only; uncaught, it would end the worker thread.
-            except (*_CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS, LLMQuotaExceededError, LLMPolicyRefusal) as e:
-                if isinstance(e, (LLMQuotaExceededError, LLMPolicyRefusal)):
-                    # The owner's limit or a moderation refusal, not a fault: a warning, and no details in the shared health row.
-                    error = "llm_quota_exceeded" if isinstance(e, LLMQuotaExceededError) else "llm_policy_refused"
-                    logger.warning(f"Claims rebuild refused for media_id={task.media_id}: {error}")
-                else:
-                    error = str(e)
-                    logger.error(f"Claims rebuild failed for media_id={task.media_id}: {e}")
-                failed = True
-                with self._stats_lock:
-                    self._stats["failed"] += 1
-                    self._last_failure = {
-                        "media_id": task.media_id,
-                        "error": error,
-                        "timestamp": time.time(),
-                    }
-                record_claims_rebuild_metrics(
-                    failed=1,
-                    duration_s=time.time() - start_time,
-                    queue_size=self._queue.qsize(),
-                )
-            finally:
-                key = (task.db_path, task.media_id)
-                with self._stats_lock:
-                    self._pending[key] -= 1
-                    if not self._pending[key]:
-                        del self._pending[key]
-                    drained = not self._pending
-                try:
-                    self._persist_health(force=failed or drained)
+                    logger.debug(
+                        "Processing claims rebuild task media_id={mid}, queue_size={qsize}",
+                        mid=task.media_id,
+                        qsize=self._queue.qsize(),
+                    )
+                    self._process_task(task)
+                    with self._stats_lock:
+                        self._stats["processed"] += 1
+                        self._last_processed_ts = time.time()
+                    record_claims_rebuild_metrics(
+                        processed=1,
+                        duration_s=time.time() - start_time,
+                        queue_size=self._queue.qsize(),
+                    )
+                # A quota refusal fails this task only; uncaught, it would end the worker thread.
+                except (*_CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS, LLMQuotaExceededError, LLMPolicyRefusal) as e:
+                    if isinstance(e, (LLMQuotaExceededError, LLMPolicyRefusal)):
+                        # The owner's limit or a moderation refusal, not a fault: a warning, and no details in the shared health row.
+                        error = "llm_quota_exceeded" if isinstance(e, LLMQuotaExceededError) else "llm_policy_refused"
+                        logger.warning(f"Claims rebuild refused for media_id={task.media_id}: {error}")
+                    else:
+                        error = str(e)
+                        logger.error(f"Claims rebuild failed for media_id={task.media_id}: {e}")
+                    failed = True
+                    with self._stats_lock:
+                        self._stats["failed"] += 1
+                        self._last_failure = {
+                            "media_id": task.media_id,
+                            "error": error,
+                            "timestamp": time.time(),
+                        }
+                    record_claims_rebuild_metrics(
+                        failed=1,
+                        duration_s=time.time() - start_time,
+                        queue_size=self._queue.qsize(),
+                    )
                 finally:
-                    self._queue.task_done()
-        # Exclude retiring workers from the final health snapshot. Keep their
-        # thread handles until exit so start cannot overlap the final writes.
-        with self._lifecycle:
-            self._retiring.add(threading.current_thread())
-        self._persist_health(force=True)
+                    key = (task.db_path, task.media_id)
+                    with self._stats_lock:
+                        self._pending[key] -= 1
+                        if not self._pending[key]:
+                            del self._pending[key]
+                        drained = not self._pending
+                    try:
+                        self._persist_health(force=failed or drained)
+                    finally:
+                        self._queue.task_done()
+        finally:
+            # Always exclude retiring workers (including on uncaught exceptions)
+            # from the final health snapshot before releasing their lifecycle slots.
+            with self._lifecycle:
+                self._retiring.add(current)
+            try:
+                self._persist_health(force=True)
+            finally:
+                with self._lifecycle:
+                    self._retiring.discard(current)
+                    if current in self._threads:
+                        self._threads.remove(current)
 
     def _process_task(self, task: ClaimsRebuildTask) -> None:
         with llm_call_root(task.owner_user_id):
