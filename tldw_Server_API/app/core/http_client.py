@@ -75,6 +75,14 @@ from tldw_Server_API.app.core.Utils.backoff import (
 )
 from tldw_Server_API.app.core.Utils.download_integrity import DownloadTransfer, strong_etag
 
+_brotli: Any
+try:
+    import brotli as _brotli_imported
+
+    _brotli = _brotli_imported
+except ImportError:  # pragma: no cover - optional dependency
+    _brotli = None
+
 try:
     import httpx
 except ImportError:  # pragma: no cover - optional dependency
@@ -679,6 +687,39 @@ def _bind_error_sample_limit(hooks: dict[str, list[Callable[..., Any]]], max_byt
         hooks["response"] = [partial(hook, max_bytes=max_bytes) for hook in hooks["response"]]
 
 
+def _supports_bounded_brotli() -> bool:
+    """Return True when the installed brotli module supports bounded decompression."""
+    if _brotli is None:
+        return False
+    decompressor_cls = getattr(_brotli, "Decompressor", None)
+    return (
+        decompressor_cls is not None
+        and hasattr(decompressor_cls, "process")
+        and hasattr(decompressor_cls, "can_accept_more_data")
+    )
+
+
+def _decompress_brotli_bounded(body: bytearray, max_bytes: int) -> bytes:
+    """Decompress at most max_bytes from a brotli-encoded diagnostic body."""
+    if _brotli is None or max_bytes <= 0:
+        return b""
+    error_cls = getattr(_brotli, "error", Exception)
+    try:
+        decompressor = _brotli.Decompressor()
+        out = bytearray()
+        piece = decompressor.process(bytes(body), output_buffer_limit=max_bytes)
+        if piece:
+            out.extend(piece)
+        while len(out) < max_bytes and not decompressor.can_accept_more_data():
+            more = decompressor.process(b"", output_buffer_limit=max_bytes - len(out))
+            if not more:
+                break
+            out.extend(more)
+        return bytes(out[:max_bytes])
+    except (error_cls, TypeError):
+        return b""
+
+
 def _error_sample_limit(response: httpx.Response, max_bytes: int) -> int | None:
     """Leave successful streams and callers that own body limits untouched."""
     if response.status_code < 400 or _is_bounded_httpx_response(response):
@@ -691,7 +732,10 @@ def _error_sample_limit(response: httpx.Response, max_bytes: int) -> int | None:
                 del response._text
         return None
     encoding = response.headers.get("content-encoding", "").strip().lower()
-    if encoding not in {"", "identity", "gzip", "deflate"}:
+    supported = {"", "identity", "gzip", "deflate"}
+    if _supports_bounded_brotli():
+        supported.add("br")
+    if encoding not in supported:
         return 0
     return max_bytes
 
@@ -699,13 +743,24 @@ def _error_sample_limit(response: httpx.Response, max_bytes: int) -> int | None:
 def _cache_error_sample(response: httpx.Response, body: bytearray, max_bytes: int) -> None:
     """Populate HTTPX's read cache so automatic reads cannot drain the rest."""
     encoding = response.headers.get("content-encoding", "").strip().lower()
-    if body and encoding in {"gzip", "deflate"}:
+    if body and encoding == "gzip":
         # HTTPX's iter_bytes can expand an entire compressed chunk before yielding.
         try:
-            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS if encoding == "gzip" else zlib.MAX_WBITS)
+            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
             response._content = decoder.decompress(body, max_bytes)
         except zlib.error:
             response._content = b""
+    elif body and encoding == "deflate":
+        # Support both zlib-wrapped deflate (RFC 1950) and raw deflate (RFC 1951).
+        try:
+            response._content = zlib.decompressobj(zlib.MAX_WBITS).decompress(body, max_bytes)
+        except zlib.error:
+            try:
+                response._content = zlib.decompressobj(-zlib.MAX_WBITS).decompress(body, max_bytes)
+            except zlib.error:
+                response._content = b""
+    elif body and encoding == "br" and _supports_bounded_brotli():
+        response._content = _decompress_brotli_bounded(body, max_bytes)
     else:
         response._content = bytes(body)
 

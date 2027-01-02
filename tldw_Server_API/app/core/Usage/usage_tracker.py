@@ -98,7 +98,7 @@ def _safe_exception_type(exc: BaseException) -> str:
     return type(exc).__name__
 
 
-async def _get_tokens_daily_ledger() -> ResourceDailyLedger | None:
+async def _get_tokens_daily_ledger(*, record_failure: bool = True) -> ResourceDailyLedger | None:
     global _tokens_daily_ledger
     if ResourceDailyLedger is None or LedgerEntry is None:
         return None
@@ -112,8 +112,11 @@ async def _get_tokens_daily_ledger() -> ResourceDailyLedger | None:
             await ledger.initialize()
             _tokens_daily_ledger = ledger
             return ledger
-        except _USAGE_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - defensive
-            _record_usage_failure("ledger")
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - defensive
+            if record_failure:
+                _record_usage_failure("ledger")
             logger.debug("LLM usage ResourceDailyLedger init failed; tokens/day caps disabled")
             _tokens_daily_ledger = None
             return None
@@ -177,7 +180,7 @@ async def backfill_legacy_tokens_to_ledger(
         return
 
     try:
-        ledger = await _get_tokens_daily_ledger()
+        ledger = await _get_tokens_daily_ledger(record_failure=False)
         if ledger is None:
             return
         now = datetime.now(timezone.utc)

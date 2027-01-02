@@ -157,6 +157,15 @@ def _record_connection_metrics(
         )
 
 
+async def _close_async_redis_client(client: Any) -> None:
+    """Close an async Redis client via aclose() or close()."""
+    close_fn = getattr(client, "aclose", None) or getattr(client, "close", None)
+    if callable(close_fn):
+        close_res = close_fn()
+        if inspect.isawaitable(close_res):
+            await close_res
+
+
 async def create_async_redis_client(
     *,
     preferred_url: str | None = None,
@@ -236,7 +245,7 @@ async def create_async_redis_client(
     except _REDIS_NONCRITICAL_EXCEPTIONS as exc:
         if client is not None:
             with contextlib.suppress(_REDIS_NONCRITICAL_EXCEPTIONS):
-                await client.close()
+                await _close_async_redis_client(client)
         if not fallback_to_fake:
             _record_connection_metrics(
                 mode="async",
@@ -267,6 +276,11 @@ async def create_async_redis_client(
             error=exc,
         )
         return fake_client
+    except BaseException:
+        if client is not None:
+            with contextlib.suppress(Exception):
+                await _close_async_redis_client(client)
+        raise
 
     _record_connection_metrics(
         mode="async",
