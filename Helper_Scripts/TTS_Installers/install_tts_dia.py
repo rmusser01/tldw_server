@@ -4,7 +4,7 @@ Install Dia TTS assets and dependencies.
 
 This will:
 - pip install required packages (torch, transformers, accelerate, etc.)
-- snapshot the model repo (nari-labs/dia) via huggingface_hub
+- cache nari-labs/Dia-1.6B-0626 and descript/dac_44khz via huggingface_hub
 
 Usage:
   python Helper_Scripts/TTS_Installers/install_tts_dia.py [--force]

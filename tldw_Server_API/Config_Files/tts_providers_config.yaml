@@ -268,11 +268,11 @@ providers:
   # Dia TTS Configuration
   dia:
     enabled: false  # Disabled by default (requires model download)
-    model_path: "nari-labs/dia"
+    model_path: "nari-labs/Dia-1.6B-0626"
     device: "cuda"  # Recommended: GPU
     use_safetensors: true
     use_bf16: true  # Use bfloat16 for better precision
-    sample_rate: 24000
+    sample_rate: 44100  # Native DAC rate. The loaded codec determines the actual rate.
     auto_detect_speakers: true
     max_speakers: 5
 

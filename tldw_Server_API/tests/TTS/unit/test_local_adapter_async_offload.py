@@ -44,7 +44,8 @@ def test_blocking_local_generation_paths_use_thread_offload_helper():
         chatterbox_adapter.ChatterboxAdapter._stream_voice_conversion_chatterbox,
         "run_tts_blocking_call",
     )
-    assert _code_object_references_name(dia_adapter.DiaAdapter._stream_audio_dia, "run_tts_blocking_call")
+    assert _code_object_references_name(dia_adapter.DiaAdapter._stream_audio_dia, "_stream_from_model")
+    assert _code_object_references_name(dia_adapter.DiaAdapter._stream_from_model, "run_tts_blocking_call")
     assert _code_object_references_name(higgs_adapter.HiggsAdapter._stream_audio_higgs, "run_tts_blocking_call")
     assert _code_object_references_name(vibevoice_adapter.VibeVoiceAdapter._stream_audio_vibevoice, "hold_tts_engine")
     assert _code_object_references_name(kokoro_adapter.KokoroAdapter._stream_audio_kokoro, "run_tts_blocking_next")

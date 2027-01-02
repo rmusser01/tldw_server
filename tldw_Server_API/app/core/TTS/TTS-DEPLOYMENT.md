@@ -216,7 +216,7 @@ providers:
 
   dia:
     enabled: true
-    model_path: nari-labs/dia
+    model_path: nari-labs/Dia-1.6B-0626  # Also cache descript/dac_44khz for offline use
     device: cuda
     use_safetensors: true
     use_bf16: true
