@@ -67,13 +67,12 @@ async def test_vixra_checks_declared_pdf_with_bounded_read(route, has_pdf, monke
 
     downloads = []
 
-    class _FakeDownloadClient:
-        def __init__(self):
-            self.headers = {}
-
-        def get(self, url, timeout=None):
-            downloads.append(url)
-            return httpx.Response(200, content=b"%PDF-offline")
+    async def download(*, method, url, headers, max_response_bytes, **kwargs):
+        assert method == "GET"
+        assert headers["Accept"] == "application/pdf, */*"
+        assert max_response_bytes > 0
+        downloads.append(url)
+        return httpx.Response(200, content=b"%PDF-offline")
 
     class _FakeMediaWriter:
         def add_media_with_keywords(self, **kwargs):
@@ -84,7 +83,7 @@ async def test_vixra_checks_declared_pdf_with_bounded_read(route, has_pdf, monke
 
     monkeypatch.setattr(Vixra, "fetch", fetch)
     monkeypatch.setattr(Vixra, "stream_response", stream, raising=False)
-    monkeypatch.setattr(http_client, "_instantiate_client", lambda _factory, _kwargs: _FakeDownloadClient())
+    monkeypatch.setattr(http_client, "afetch", download)
     monkeypatch.setattr(PDF_Processing_Lib, "process_pdf_task", process)
     paper_search_app.dependency_overrides[paper_search.get_media_db_for_user] = _FakeMediaWriter
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=paper_search_app), base_url="http://test") as client:
