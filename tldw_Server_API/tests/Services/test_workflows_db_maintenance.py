@@ -6,7 +6,6 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.services import workflows_db_maintenance as service
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -45,6 +44,9 @@ class _FakeSqliteConnection:
 
 class _FakeSqliteDB:
     backend = None
+
+    def close(self) -> None:
+        """This fake holds no resources."""
 
     def __init__(self, conn: _FakeSqliteConnection) -> None:
         self._conn = conn
@@ -177,6 +179,9 @@ async def test_postgres_vacuum_failure_log_is_sanitized(monkeypatch):
 
     class _FakeConnection:
         autocommit = False
+
+        def commit(self) -> None:
+            """Complete the simulated session setup."""
 
         def cursor(self) -> _FakeCursor:
             return _FakeCursor()

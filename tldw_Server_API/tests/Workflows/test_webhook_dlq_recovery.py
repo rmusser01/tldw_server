@@ -495,3 +495,75 @@ async def test_empty_batch_cannot_select_or_send_the_entire_queue(workflows_dual
     await asyncio.wait_for(worker.run_workflows_webhook_dlq_worker(stop), 3)
     assert not sends  # nosec B101 -- an empty batch must leave the queue alone.
     assert [row["attempts"] for row in db.list_webhook_dlq_all()] == [0]  # nosec B101 -- no attempt was charged.
+
+
+@pytest.mark.asyncio
+async def test_policy_denial_waits_then_allows_operator_retry(workflows_dual_backend_db, monkeypatch):
+    """One denied decision delays automatic retries while an operator can resume this row."""
+    _, db = workflows_dual_backend_db
+    seed(db, "waiting")
+    [row] = db.list_webhook_dlq_due()
+    configure(monkeypatch, db)
+    events = []
+    monkeypatch.setattr(worker, "_host_allowed", lambda *_: False)
+    monkeypatch.setattr(worker, "record_webhook_delivery_event", lambda _, **kw: events.append(kw["status"]))
+    await worker._retry_webhook(db, row, interval=1, timeout=3, max_attempts=8)
+    assert events == ["blocked"]
+    assert db.list_webhook_dlq_due() == []
+    [delayed] = db.list_webhook_dlq_all()
+    assert (delayed["attempts"], delayed["last_error"]) == (1, "denied_by_policy")
+    seed(db, "other")
+    [other] = db.list_webhook_dlq_due()
+    monkeypatch.setenv("WORKFLOWS_TEST_REPLAY_SUCCESS", "true")
+    monkeypatch.setenv("TEST_MODE", "true")
+    async with admin(db) as client:
+        replay = await client.post(f"/api/v1/workflows/webhooks/dlq/{row['id']}/replay")
+    assert replay.status_code == 200
+    assert replay.json()["simulated"]
+    assert db.list_webhook_dlq_all() == [other]
+
+
+@pytest.mark.asyncio
+async def test_replay_reads_at_most_one_body_even_in_large_queue(workflows_dual_backend_db, monkeypatch):
+    """Count rows materialized by the endpoint for an empty and a 10,000 item queue."""
+    from tldw_Server_API.app.core.Security import egress
+
+    _, db = workflows_dual_backend_db
+    reads = []
+    calls = []
+    original = db._webhook_dlq_rows
+
+    def observe(query, params):
+        rows = original(query, params)
+        reads.append((params, len(rows)))
+        return rows
+
+    async def receive(**kwargs):
+        calls.append((kwargs["url"], kwargs["data"]))
+        return response(204)
+
+    monkeypatch.setattr(db, "_webhook_dlq_rows", observe)
+    monkeypatch.setattr(workflows._http_client, "afetch", receive)
+    monkeypatch.setattr(egress, "is_webhook_url_allowed_for_tenant", lambda *_: True)
+    monkeypatch.setenv("WORKFLOWS_TEST_REPLAY_SUCCESS", "false")
+    path = "/api/v1/workflows/webhooks/dlq"
+    async with admin(db) as client:
+        assert (await client.post(f"{path}/10001/replay")).status_code == 404
+        assert reads == [((10001,), 0)]
+        seed(db, "first")
+        sql = """
+            WITH RECURSIVE ids(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM ids WHERE i<10000)
+            INSERT INTO workflow_webhook_dlq(tenant_id, run_id, url, body_json, attempts, created_at)
+            SELECT 'tenant', 'other', 'https://post.test/other', '{}', 0, CURRENT_TIMESTAMP FROM ids
+        """
+        if db.backend:
+            with db.backend.transaction() as conn:
+                db._execute_backend(sql, (), connection=conn)
+        else:
+            with db._conn:
+                db._conn.execute(sql)
+        reads.clear()
+        assert (await client.post(f"{path}/10001/replay")).status_code == 404
+        assert (await client.post(f"{path}/1/replay")).status_code == 200
+        assert reads == [((10001,), 0), ((1,), 1)]
+        assert calls == [("https://post.test/first", '{"name": "first"}')]
