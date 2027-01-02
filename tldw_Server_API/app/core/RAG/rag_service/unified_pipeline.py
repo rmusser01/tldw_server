@@ -1595,8 +1595,19 @@ async def retrieve_slides_source_documents_v1(
             top_k=top_k,
         )
 
+    async def _gather_and_drain(*coros: Any) -> list[list[Document]]:
+        tasks = [asyncio.create_task(coro) for coro in coros]
+        try:
+            return list(await asyncio.gather(*tasks))
+        except BaseException:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+
     try:
-        source_results = await asyncio.gather(
+        source_results = await _gather_and_drain(
             retrieve_source_candidates(media_retriever),
             retrieve_source_candidates(notes_retriever),
             retrieve_source_candidates(chats_retriever),
@@ -1633,7 +1644,7 @@ async def retrieve_slides_source_documents_v1(
                 owner_user_id=owner_user_id,
             )
 
-        projected_source_results = await asyncio.gather(
+        projected_source_results = await _gather_and_drain(
             project_source(DataSource.MEDIA_DB),
             project_source(DataSource.NOTES),
             project_source(DataSource.CHAT_HISTORY),
