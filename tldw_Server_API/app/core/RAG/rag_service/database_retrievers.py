@@ -35,7 +35,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 )
 from tldw_Server_API.app.core.Chat.knowledge_save import visible_knowledge_text
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
+from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator, _tokenize_sqlite_fts_query
 from tldw_Server_API.app.core.DB_Management.chacha.chat_history_queries import (
     get_chat_history_metadata,
     search_chat_history,
@@ -525,6 +525,53 @@ def _has_explicit_fts_syntax(query: str) -> bool:
 def _is_strict_fts_query(query: str) -> bool:
     """A miss stays a miss for a deliberate expression, not for prose that contains quotes, brackets or capitals."""
     return _has_explicit_fts_syntax(query) and _MEDIA_PROSE_RE.search(re.sub(r'"[^"]*"', " ", query)) is None
+
+
+# A minus directly before a bracket excludes the group. Quoted text is consumed whole and stays as it is.
+_FTS_TEXT_OPERATOR_RE = re.compile(r'"(?:[^"]|"")*"|[&|]|(?<!\S)-(?=\()')
+_FTS_TEXT_OPERATORS = {"&": " ", "|": " OR ", "-": "NOT "}
+_FTS_BOOLEAN_OPERATORS = frozenset({"AND", "OR", "NOT"})
+
+
+def _explicit_sqlite_fts_query(query: str, columns: dict[str, str]) -> str:
+    """Translate deliberate search syntax, and keep brackets and "&" that are part of the text as text.
+
+    The translator reads "&" as PostgreSQL syntax and every bracket as a group, but FTS5 rejects a group next to a
+    word without an operator between them. "Act (1990)" and "AT&T" would find nothing.
+    """
+    query = _FTS_TEXT_OPERATOR_RE.sub(lambda match: _FTS_TEXT_OPERATORS.get(match[0], match[0]), query)
+    parts = _tokenize_sqlite_fts_query(query)
+
+    def opens_group(before: str) -> bool:
+        return before in {"NOT", "NEAR"} or (before.endswith(":") and before.strip("-:").lower() in columns)
+
+    # Brackets group something only around an operator, or after NOT, NEAR or a column name.
+    text_brackets: set[int] = set()
+    opened: list[list[Any]] = []
+    for index, part in enumerate(parts):
+        if part == "(":
+            opened.append([index, index > 0 and opens_group(parts[index - 1]), False])
+        elif part in _FTS_BOOLEAN_OPERATORS and opened:
+            opened[-1][2] = True
+        elif part == ")":
+            start, named, has_operator = opened.pop() if opened else (index, False, False)
+            if not named and not has_operator:
+                text_brackets |= {start, index}
+            elif opened:
+                opened[-1][2] = opened[-1][2] or has_operator
+    text_brackets.update(start for start, _, _ in opened)
+
+    words: list[str] = []
+    for index, part in enumerate(parts):
+        if index in text_brackets:
+            continue
+        before = words[-1] if words else "("
+        if (
+            part == "(" and before not in _FTS_BOOLEAN_OPERATORS | {"(", "+"} and not opens_group(before)
+        ) or (before == ")" and part not in _FTS_BOOLEAN_OPERATORS | {")", "+", "("}):
+            words.append("AND")
+        words.append(part)
+    return FTSQueryTranslator.normalize_query(" ".join(words), "sqlite", columns)
 
 
 def _topic_after_request(query: str) -> Optional[str]:
@@ -2357,8 +2404,8 @@ class MediaDBRetriever(BaseRetriever):
             if self.config.use_fts and _MEDIA_FTS_SCOPE_RE.search(query):
                 # The sanitizer drops the colon, and would then look for the word "title" itself.
                 results, _ = self._search_media_db(
-                    search_query=FTSQueryTranslator.normalize_query(
-                        query, "sqlite", {"title": "title", "content": "content", "chunk_text": "content"},
+                    search_query=_explicit_sqlite_fts_query(
+                        query, {"title": "title", "content": "content", "chunk_text": "content"},
                     ),
                     media_types=media_types, date_range=date_range, sort_by=sort_by, **kwargs,
                 )
@@ -3372,8 +3419,8 @@ class MediaDBRetriever(BaseRetriever):
             return "*"
         if _has_explicit_fts_syntax(text):
             # The chunk index has one column. Other "word:" prefixes are text, except a title scope, which it lacks.
-            return FTSQueryTranslator.normalize_query(
-                text, "sqlite", {"chunk_text": "chunk_text", "content": "chunk_text", "title": "title"},
+            return _explicit_sqlite_fts_query(
+                text, {"chunk_text": "chunk_text", "content": "chunk_text", "title": "title"},
             )
         # Normalize quotes
         safe = text.replace('"', '""')
