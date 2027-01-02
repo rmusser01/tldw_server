@@ -925,12 +925,13 @@ def get_external_stt_config(provider_name: str) -> ExternalProviderConfig | None
 
 def _load_claims_review_metrics_settings(parser: configparser.ConfigParser | None) -> dict[str, Any]:
     """Load Claims production flags while leaving numeric bounds to consumers."""
-    defaults = {
+    defaults: dict[str, str | None] = {
         "CLAIMS_REVIEW_METRICS_SCHEDULER_ENABLED": "false",
         "CLAIMS_REVIEW_METRICS_INTERVAL_SEC": "86400",
         "CLAIMS_REVIEW_METRICS_LOOKBACK_DAYS": "2",
         "CLAIMS_REVIEW_METRICS_JOBS_ENABLED": "false",
         "CLAIMS_JOBS_ENABLED": "false",
+        "CLAIMS_JOBS_WORKER_ENABLED": "false",
         "CLAIMS_JOBS_QUEUE": "default",
         "CLAIMS_JOBS_MAX_RETRIES_REVIEW_METRICS": "3",
         "CLAIMS_CLUSTER_REBUILD_JOBS_ENABLED": "false",
@@ -942,6 +943,7 @@ def _load_claims_review_metrics_settings(parser: configparser.ConfigParser | Non
         "CLAIMS_CLUSTER_REBUILD_MAX_EMBEDDING_COMPONENTS": "2000000",
         "CLAIMS_CLUSTER_REBUILD_MAX_SIMILARITY_COMPONENT_COMPARISONS": "50000000",
         "CLAIMS_CLUSTER_REBUILD_MAX_CLEANUP_REFERENCES": "50000",
+        "CLAIM_VECTOR_RECOVERY_ENABLED": None,  # passed on as set: unset or blank is on, off in test mode
     }
     resolved: dict[str, Any] = {}
     raw_parser = _RawConfigView(parser) if parser else None  # numeric bounds may hold a literal "%"
@@ -954,7 +956,7 @@ def _load_claims_review_metrics_settings(parser: configparser.ConfigParser | Non
             blank_env=True,
             blank_config=True,
         ).value
-        resolved[key] = is_truthy(raw) if key.endswith("_ENABLED") else raw
+        resolved[key] = is_truthy(raw) if default is not None and key.endswith("_ENABLED") else raw
     return resolved
 
 

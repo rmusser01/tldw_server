@@ -91,9 +91,10 @@ leases, cancellation, and administration. The existing local route remains
 available for one release, tracked by `TASK-9935.2`, and never runs after an
 admission attempt in Jobs mode.
 
-The seven metrics/Jobs settings are available in the `[ClaimsMonitoring]`
-section of `config.txt`; environment values take precedence, including explicit
-false flags and malformed numeric values handled by the consuming module.
+The metrics/Jobs settings, including `CLAIMS_JOBS_WORKER_ENABLED`, are available
+in the `[ClaimsMonitoring]` section of `config.txt`; environment values take
+precedence, including explicit false flags and malformed numeric values handled
+by the consuming module.
 Configuration is captured when the scheduler starts. The default interval is
 86400 seconds, positive intervals have a 60-second minimum, and unsupported
 numeric datetime intervals disable only this scheduler. Lookback defaults to two

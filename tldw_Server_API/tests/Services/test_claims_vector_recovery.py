@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import configparser
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.services import claim_vector_recovery
@@ -43,6 +45,53 @@ def test_claim_vector_recovery_is_registered_and_test_mode_defaults_disabled() -
     assert spec.enabled(_context(test_mode=False)) is True
     assert spec.enabled(_context(test_mode=True, settings={"CLAIM_VECTOR_RECOVERY_ENABLED": True})) is True
     assert spec.enabled(_context(test_mode=False, settings={"CLAIM_VECTOR_RECOVERY_ENABLED": "0"})) is False
+
+
+@pytest.mark.parametrize(
+    ("env_value", "file_value", "test_mode", "expected"),
+    [
+        (None, None, False, True),
+        ("", "", False, True),
+        ("", "false", False, True),
+        (None, None, True, False),
+        ("false", None, False, False),
+        (None, "false", False, False),
+        ("true", "false", False, True),
+        ("true", None, True, True),
+    ],
+    ids=[
+        "default-on",
+        "blank-is-unset",
+        "blank-environment-hides-the-file",
+        "test-mode-default-off",
+        "environment",
+        "config-file",
+        "environment-wins",
+        "test-mode-opt-in",
+    ],
+)
+def test_recovery_flag_reaches_the_lifecycle_through_the_loaded_settings(
+    monkeypatch: pytest.MonkeyPatch,
+    env_value: str | None,
+    file_value: str | None,
+    test_mode: bool,
+    expected: bool,
+) -> None:
+    """The loader must carry the key, and leave it unset so the test-mode default still applies."""
+    key = "CLAIM_VECTOR_RECOVERY_ENABLED"
+    parser = configparser.ConfigParser()
+    if file_value is not None:
+        parser.read_dict({"ClaimsMonitoring": {key: file_value}})
+    monkeypatch.setattr(config, "_load_env_files_early", lambda: None)
+    monkeypatch.setattr(config, "load_and_log_configs", lambda: {})
+    monkeypatch.setattr(config, "load_comprehensive_config", lambda: parser)
+    monkeypatch.delenv(key, raising=False)
+    if env_value is not None:
+        monkeypatch.setenv(key, env_value)
+
+    [spec] = claim_vector_recovery.provide_claim_vector_recovery_specs()
+
+    assert spec.enabled(_context(test_mode=test_mode, settings=config.load_settings())) is expected
 
 
 @pytest.mark.asyncio
