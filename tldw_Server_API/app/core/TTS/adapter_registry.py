@@ -482,10 +482,39 @@ class TTSAdapterRegistry:
             config=ProviderRegistryConfig(failure_retry_seconds=retry_seconds),
             adapter_validator=lambda adapter: isinstance(adapter, TTSAdapter),
             adapter_materializer_async=self._materialize_adapter_async,
+            adapter_disposer_async=self._dispose_adapter_async,
             provider_enabled_callback=self._is_provider_enabled_by_config,
         )
         for provider_name, adapter_spec in self._adapter_specs.items():
             self._base.register_adapter(provider_name, adapter_spec)
+
+    async def _dispose_adapter_async(self, provider_key: str, adapter: TTSAdapter) -> None:
+        """Close an evicted or live-disabled adapter and clear stale wrapper state."""
+        resolved_key = self.resolve_provider_key(provider_key) or provider_key
+        owns_slot = self._adapters.get(resolved_key) in (None, adapter)
+        if self._adapters.get(resolved_key) is adapter:
+            self._adapters.pop(resolved_key, None)
+            self._initialized_providers.discard(resolved_key)
+        try:
+            await adapter.close()
+        except _TTS_REGISTRY_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning(
+                "Error closing disposed TTS adapter '{}' ({})",
+                resolved_key,
+                type(exc).__name__,
+            )
+        if owns_slot:
+            resource_manager = get_existing_resource_manager()
+            if resource_manager is not None:
+                for model_key in dict.fromkeys((resolved_key, provider_key)):
+                    try:
+                        await resource_manager.unregister_model(model_key)
+                    except _TTS_REGISTRY_NONCRITICAL_EXCEPTIONS as exc:
+                        logger.warning(
+                            "Error unregistering disposed TTS adapter '{}' ({})",
+                            model_key,
+                            type(exc).__name__,
+                        )
 
     def _is_provider_enabled_by_config(self, provider_key: str) -> Optional[bool]:
         """
@@ -676,6 +705,14 @@ class TTSAdapterRegistry:
             task.add_done_callback(lambda done: self._initialization_done(key, done))
         adapter = await asyncio.shield(in_flight[0])
         if adapter is None:
+            if (
+                self._adapter_generations.get(provider_key, 0) == generation
+                and self._base.get_status(provider_key) == RegistryProviderStatus.DISABLED
+            ):
+                stale_adapter = self._adapters.pop(provider_key, None)
+                self._initialized_providers.discard(provider_key)
+                if stale_adapter is not None:
+                    await self._dispose_adapter_async(provider_key, stale_adapter)
             return None
         if adapter.status == ProviderStatus.AVAILABLE:
             self._adapters[provider_key] = adapter
