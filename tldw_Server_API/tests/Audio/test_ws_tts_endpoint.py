@@ -347,8 +347,9 @@ async def test_websocket_tts_keeps_two_user_credential_snapshots_isolated(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_parent", [False, True])
 async def test_websocket_tts_disconnect_closes_iterator_before_credential_runtime(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cancel_parent: bool,
 ) -> None:
     """A WS disconnect keeps the credential runtime alive through iterator close."""
     from tldw_Server_API.app.core.Audio import tts_service as tts_credential_service
@@ -365,6 +366,8 @@ async def test_websocket_tts_disconnect_closes_iterator_before_credential_runtim
 
     async def send_bytes_disconnect(_data: bytes) -> None:
         send_attempted.set()
+        if cancel_parent:
+            await asyncio.Event().wait()
         raise RuntimeError("client disconnected")
 
     ws.send_bytes = send_bytes_disconnect
@@ -417,7 +420,7 @@ async def test_websocket_tts_disconnect_closes_iterator_before_credential_runtim
         return True, None
 
     async def finish_stream_stub(_user_id):
-        return None
+        lifecycle.append("slot_released")
 
     async def get_service():
         return Service()
@@ -448,6 +451,8 @@ async def test_websocket_tts_disconnect_closes_iterator_before_credential_runtim
     try:
         await asyncio.wait_for(send_attempted.wait(), timeout=1.0)
         await asyncio.wait_for(second_next_started.wait(), timeout=1.0)
+        if cancel_parent:
+            task.cancel("host")
         close_waiter = asyncio.create_task(close_started.wait())
         done, _pending = await asyncio.wait(
             {task, close_waiter},
@@ -461,7 +466,11 @@ async def test_websocket_tts_disconnect_closes_iterator_before_credential_runtim
         close_release.set()
         await asyncio.gather(task, return_exceptions=True)
 
-    assert lifecycle == ["mark_used", "iterator_close", "runtime_close"]
+    if cancel_parent:
+        assert task.cancelled()
+    else:
+        await task
+    assert lifecycle == ["mark_used", "iterator_close", "runtime_close", "slot_released"]
 
 
 @pytest.mark.unit

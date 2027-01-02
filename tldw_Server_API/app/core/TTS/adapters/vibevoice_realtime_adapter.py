@@ -15,8 +15,9 @@ from urllib.parse import urlparse, urlunparse
 # Third-party Imports
 from loguru import logger
 
+from ...LLM_Calls.bounded_daemon import await_owned_worker
 from ...Security.egress import evaluate_url_policy
-from ..realtime_session import RealtimeSessionConfig, RealtimeTTSSession
+from ..realtime_session import RealtimeAudioBuffer, RealtimeSessionConfig, RealtimeTTSSession
 from ..tts_exceptions import (
     TTSProviderInitializationError,
     TTSProviderNotConfiguredError,
@@ -314,7 +315,7 @@ class _VibeVoiceRealtimeWebSocketSession(RealtimeTTSSession):
         self._session = None
         self._ws = None
         self._recv_task: Optional[asyncio.Task] = None
-        self._queue: asyncio.Queue[Optional[bytes]] = asyncio.Queue()
+        self._audio = RealtimeAudioBuffer()
         self._closed = False
         self._error: Optional[Exception] = None
 
@@ -344,14 +345,17 @@ class _VibeVoiceRealtimeWebSocketSession(RealtimeTTSSession):
             )
 
         self._session = aiohttp.ClientSession(connector=connector)
-        self._ws = await self._session.ws_connect(
-            self._ws_url,
-            headers=self._ws_headers,
-            timeout=self._ws_timeout,
-        )
-
-        await self._send_config()
-        self._recv_task = asyncio.create_task(self._recv_loop())
+        try:
+            self._ws = await self._session.ws_connect(
+                self._ws_url,
+                headers=self._ws_headers,
+                timeout=self._ws_timeout,
+            )
+            await self._send_config()
+            self._recv_task = asyncio.create_task(self._recv_loop())
+        finally:
+            if self._recv_task is None:
+                await await_owned_worker(self._close())
 
     async def push_text(self, delta: str) -> None:
         if not delta or self._closed:
@@ -367,17 +371,31 @@ class _VibeVoiceRealtimeWebSocketSession(RealtimeTTSSession):
         if self._closed:
             return
         self._closed = True
-        with contextlib.suppress(Exception):
-            await self._send_json({"type": "final"})
+        drained = False
+        try:
+            # Closing on send discards backend frames still in flight.
+            async with asyncio.timeout(self._ws_timeout):
+                await self._send_json({"type": "final"})
+                if self._recv_task is not None:
+                    await self._recv_task
+                    drained = True
+        finally:
+            if not drained:
+                await await_owned_worker(self.close())
+
+    async def close(self) -> None:
+        """Abort the backend without committing pending input or draining unread audio."""
+        self._closed = True
+        if self._recv_task is not None and not self._recv_task.done():
+            self._recv_task.cancel()
+        await self._audio.end(discard=True)
+        if self._recv_task is not None:
+            await asyncio.gather(self._recv_task, return_exceptions=True)
         await self._close()
 
     async def audio_stream(self):
-        while True:
-            chunk = await self._queue.get()
-            if chunk is None:
-                break
-            if chunk:
-                yield chunk
+        async for chunk in self._audio.stream():
+            yield chunk
 
     async def _send_config(self) -> None:
         payload = {
@@ -405,7 +423,7 @@ class _VibeVoiceRealtimeWebSocketSession(RealtimeTTSSession):
 
             async for msg in self._ws:
                 if msg.type == aiohttp.WSMsgType.BINARY:
-                    await self._queue.put(msg.data)
+                    await self._audio.put(msg.data)
                 elif msg.type == aiohttp.WSMsgType.TEXT:
                     try:
                         data = json.loads(msg.data)
@@ -414,6 +432,8 @@ class _VibeVoiceRealtimeWebSocketSession(RealtimeTTSSession):
                     if not isinstance(data, dict):
                         continue
                     msg_type = str(data.get("type") or "").lower()
+                    if msg_type in {"done", "final"}:
+                        break
                     if msg_type == "error":
                         self._error = RuntimeError(data.get("message") or "Realtime backend error")
                         logger.error(f"VibeVoice Realtime backend error: {data}")
@@ -423,8 +443,8 @@ class _VibeVoiceRealtimeWebSocketSession(RealtimeTTSSession):
         except Exception as exc:
             self._error = exc
         finally:
-            await self._queue.put(None)
-            await self._close()
+            await self._audio.end()
+            await await_owned_worker(self._close())
 
     async def _close(self) -> None:
         if self._ws:
