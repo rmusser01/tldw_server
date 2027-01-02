@@ -491,6 +491,7 @@ def test_operator_can_copy_one_complete_legacy_history_to_a_verified_owner(tmp_p
             template_store.load_template("legacy", owner_id=owner)
 
     target = tmp_path / ".owners" / "2"
+    target.mkdir(parents=True, exist_ok=True)
     for body in tmp_path.glob(".legacy.*.rev"):
         copy2(body, target)
     copy2(tmp_path / "legacy.meta.json", target)
@@ -502,3 +503,89 @@ def test_operator_can_copy_one_complete_legacy_history_to_a_verified_owner(tmp_p
     monkeypatch.setattr(mode, "AUTH_MODE", "single_user")
     assert template_store.load_template("legacy").content == "latest"
     assert template_store.load_template("legacy", version=1).content == "original"
+
+
+def test_published_templates_render_with_grouped_context():
+    from jinja2.sandbox import SandboxedEnvironment
+
+    env = SandboxedEnvironment(autoescape=True, enable_async=False)
+    context = {
+        "title": "Daily Digest",
+        "generated_at": "2026-12-25T00:00:00Z",
+        "job_name": "AI News",
+        "run_id": 1,
+        "item_count": 1,
+        "group_count": 1,
+        "has_briefing_summary": True,
+        "briefing_summary": "Top updates",
+        "has_groups": True,
+        "groups": [
+            {
+                "name": "Research",
+                "item_count": 1,
+                "summary": "Key papers",
+                "items": [
+                    {
+                        "title": "Paper One",
+                        "url": "https://example.com/1",
+                        "summary": "Short summary",
+                        "published_at": "2026-12-25",
+                        "tags": ["ml"],
+                    }
+                ],
+            }
+        ],
+        "items": [
+            {
+                "title": "Paper One",
+                "url": "https://example.com/1",
+                "summary": "Short summary",
+                "published_at": "2026-12-25",
+                "tags": ["ml"],
+            }
+        ],
+        "suggestions": [],
+    }
+    rendered_names = set()
+    for record in template_store.published_templates():
+        rendered = env.from_string(record.content).render(**context)
+        assert "Paper One" in rendered
+        if record.name == "grouped_briefing_markdown":
+            assert "Research" in rendered
+            assert "Key papers" in rendered
+        rendered_names.add(record.name)
+    assert "grouped_briefing_markdown" in rendered_names
+
+
+def test_multi_user_read_and_delete_work_on_readonly_template_dir_and_owners_mode(tmp_path, monkeypatch):
+    import stat
+
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+    mode = get_settings()
+    monkeypatch.setattr(mode, "AUTH_MODE", "multi_user")
+    ro_dir = tmp_path / "readonly"
+    ro_dir.mkdir()
+    monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(ro_dir))
+
+    ro_dir.chmod(0o500)
+    try:
+        listed = template_store.list_templates(owner_id=42)
+        assert any(rec.name == "grouped_briefing_markdown" for rec in listed)
+        assert not (ro_dir / ".owners").exists()
+        assert template_store.load_template("grouped_briefing_markdown", owner_id=42).is_published
+        with pytest.raises(template_store.TemplateNotFoundError):
+            template_store.load_template("missing_custom", owner_id=42)
+        with pytest.raises(template_store.TemplateNotFoundError):
+            template_store.list_template_versions("missing_custom", owner_id=42)
+        with pytest.raises(template_store.TemplateNotFoundError):
+            template_store.delete_template("missing_custom", owner_id=42)
+        assert not (ro_dir / ".owners").exists()
+    finally:
+        ro_dir.chmod(0o700)
+
+    template_store.save_template("custom_owned", "md", "# Hi", owner_id=42)
+    owners_mode = stat.S_IMODE((ro_dir / ".owners").stat().st_mode)
+    owner_mode = stat.S_IMODE((ro_dir / ".owners" / "42").stat().st_mode)
+    assert owners_mode == 0o700
+    assert owner_mode == 0o700

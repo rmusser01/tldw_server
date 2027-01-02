@@ -80,6 +80,7 @@ from tldw_Server_API.app.core.exceptions import (
     APIValidationError,
     EgressPolicyError,
     InvalidStoragePathError,
+    InvalidTemplateNameError,
     LLMQuotaExceededError,
     NetworkError,
     StorageUnavailableError,
@@ -8278,7 +8279,7 @@ def _load_owned_template(current_user: User, template_name: str, version: int | 
         raise HTTPException(status_code=404, detail="template_not_found") from None
     except template_store.TemplateVersionNotFoundError:
         raise HTTPException(status_code=404, detail="template_version_not_found") from None
-    except TemplateValidationError as exc:
+    except InvalidTemplateNameError as exc:
         raise HTTPException(status_code=400, detail="invalid_template_name") from exc
 
 
