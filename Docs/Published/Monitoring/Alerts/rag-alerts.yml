@@ -10,9 +10,11 @@ groups:
         title: RAG LLM reranker timeouts high
         condition: B
         for: 5m
+        noDataState: OK
+        execErrState: Error
         annotations:
           summary: 'LLM reranker timeouts > 1/min'
-          description: 'sum(rate(rag_reranker_llm_timeouts_total[5m])) > 1'
+          description: '60 * sum(rate(rag_reranker_llm_timeouts_total[5m])) > 1'
         labels:
           severity: warning
         data:
@@ -20,11 +22,11 @@ groups:
             datasourceUid: prometheus
             model:
               editorMode: code
-              expr: sum(rate(rag_reranker_llm_timeouts_total[5m]))
-              instant: false
+              expr: 60 * sum(rate(rag_reranker_llm_timeouts_total[5m]))
+              instant: true
               interval: ""
               legendFormat: "timeouts"
-              range: true
+              range: false
               refId: A
             relativeTimeRange:
               from: 300
@@ -33,8 +35,12 @@ groups:
             datasourceUid: __expr__
             model:
               type: threshold
-              params:
-                - 1
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 1
               refId: B
 
       # LLM reranker budget exhaustions rate exceeds threshold
@@ -42,9 +48,11 @@ groups:
         title: RAG LLM reranker budget exhausted
         condition: B
         for: 5m
+        noDataState: OK
+        execErrState: Error
         annotations:
           summary: 'LLM reranker budget exhaustions > 0.5/min'
-          description: 'sum(rate(rag_reranker_llm_budget_exhausted_total[5m])) > 0.5'
+          description: '60 * sum(rate(rag_reranker_llm_budget_exhausted_total[5m])) > 0.5'
         labels:
           severity: warning
         data:
@@ -52,11 +60,11 @@ groups:
             datasourceUid: prometheus
             model:
               editorMode: code
-              expr: sum(rate(rag_reranker_llm_budget_exhausted_total[5m]))
-              instant: false
+              expr: 60 * sum(rate(rag_reranker_llm_budget_exhausted_total[5m]))
+              instant: true
               interval: ""
               legendFormat: "budget_exhausted"
-              range: true
+              range: false
               refId: A
             relativeTimeRange:
               from: 300
@@ -65,8 +73,12 @@ groups:
             datasourceUid: __expr__
             model:
               type: threshold
-              params:
-                - 0.5
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0.5
               refId: B
 
       # LLM reranker exceptions rate exceeds threshold
@@ -74,9 +86,11 @@ groups:
         title: RAG LLM reranker exceptions high
         condition: B
         for: 5m
+        noDataState: OK
+        execErrState: Error
         annotations:
           summary: 'LLM reranker exceptions > 0.5/min'
-          description: 'sum(rate(rag_reranker_llm_exceptions_total[5m])) > 0.5'
+          description: '60 * sum(rate(rag_reranker_llm_exceptions_total[5m])) > 0.5'
         labels:
           severity: warning
         data:
@@ -84,11 +98,11 @@ groups:
             datasourceUid: prometheus
             model:
               editorMode: code
-              expr: sum(rate(rag_reranker_llm_exceptions_total[5m]))
-              instant: false
+              expr: 60 * sum(rate(rag_reranker_llm_exceptions_total[5m]))
+              instant: true
               interval: ""
               legendFormat: "exceptions"
-              range: true
+              range: false
               refId: A
             relativeTimeRange:
               from: 300
@@ -97,15 +111,21 @@ groups:
             datasourceUid: __expr__
             model:
               type: threshold
-              params:
-                - 0.5
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0.5
               refId: B
 
       # LLM reranker docs scored near zero (potentially stuck/disabled)
       - uid: tldw_rag_reranker_docs_low
         title: RAG LLM reranker docs scored low
-        condition: D
+        condition: B
         for: 15m
+        noDataState: OK
+        execErrState: Error
         annotations:
           summary: 'LLM reranker docs scored ~0 for 15m'
           description: 'sum(rate(rag_reranker_llm_docs_scored_total[15m])) < 0.01'
@@ -117,36 +137,36 @@ groups:
             model:
               editorMode: code
               expr: sum(rate(rag_reranker_llm_docs_scored_total[15m]))
-              instant: false
+              instant: true
               interval: ""
               legendFormat: "docs_scored"
-              range: true
+              range: false
               refId: A
             relativeTimeRange:
               from: 900
               to: 0
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              type: math
-              expression: 0.01 - A
-              refId: C
-          - refId: D
+          - refId: B
             datasourceUid: __expr__
             model:
               type: threshold
-              params:
-                - 0
-              refId: D
+              expression: A
+              conditions:
+                - evaluator:
+                    type: lt
+                    params:
+                      - 0.01
+              refId: B
 
       # LLM reranker docs scored low BUT only when there is active RAG traffic
       - uid: tldw_rag_reranker_docs_low_with_traffic
         title: RAG LLM reranker docs scored low with traffic
-        condition: F
+        condition: D
         for: 15m
+        noDataState: OK
+        execErrState: Error
         annotations:
           summary: 'LLM reranker docs scored ~0 for 15m while RAG traffic is present'
-          description: '(0.01 - docs_rate) > 0 AND (rag_http_rate - 0.1) > 0'
+          description: 'docs_rate < 0.01 AND rag_http_rate > 0.1; needs one document scored by the LLM reranker since the app started'
         labels:
           severity: info
         data:
@@ -155,10 +175,10 @@ groups:
             model:
               editorMode: code
               expr: sum(rate(rag_reranker_llm_docs_scored_total[15m]))
-              instant: false
+              instant: true
               interval: ""
               legendFormat: "docs_scored"
-              range: true
+              range: false
               refId: A
             relativeTimeRange:
               from: 900
@@ -168,10 +188,10 @@ groups:
             model:
               editorMode: code
               expr: sum(rate(http_requests_total{endpoint=~"/api/v1/rag.*"}[15m]))
-              instant: false
+              instant: true
               interval: ""
               legendFormat: "rag_http"
-              range: true
+              range: false
               refId: B
             relativeTimeRange:
               from: 900
@@ -180,36 +200,30 @@ groups:
             datasourceUid: __expr__
             model:
               type: math
-              expression: 0.01 - A
+              expression: $A < 0.01 && $B > 0.1
               refId: C
           - refId: D
             datasourceUid: __expr__
             model:
-              type: math
-              expression: B - 0.1
-              refId: D
-          - refId: E
-            datasourceUid: __expr__
-            model:
-              type: math
-              expression: C * D
-              refId: E
-          - refId: F
-            datasourceUid: __expr__
-            model:
               type: threshold
-              params:
-                - 0
-              refId: F
+              expression: C
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0
+              refId: D
 
       # Adaptive rerun budget exhaustion signals (alerts when budget breaches occur)
       - uid: tldw_rag_adaptive_rerun_budget
         title: RAG adaptive rerun budget exhausted
         condition: B
         for: 5m
+        noDataState: OK
+        execErrState: Error
         annotations:
           summary: 'Adaptive rerun budget exhaustions > 0.5/min'
-          description: 'sum(rate(rag_phase_budget_exhausted_total{phase="adaptive_rerun"}[5m])) > 0.5'
+          description: '60 * sum(rate(rag_phase_budget_exhausted_total{phase="adaptive_rerun"}[5m])) > 0.5'
         labels:
           severity: warning
         data:
@@ -217,11 +231,11 @@ groups:
             datasourceUid: prometheus
             model:
               editorMode: code
-              expr: sum(rate(rag_phase_budget_exhausted_total{phase="adaptive_rerun"}[5m]))
-              instant: false
+              expr: 60 * sum(rate(rag_phase_budget_exhausted_total{phase="adaptive_rerun"}[5m]))
+              instant: true
               interval: ""
               legendFormat: "budget_exhausted"
-              range: true
+              range: false
               refId: A
             relativeTimeRange:
               from: 300
@@ -230,6 +244,67 @@ groups:
             datasourceUid: __expr__
             model:
               type: threshold
-              params:
-                - 0.5
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0.5
               refId: B
+
+      # RAG cache hit ratio < 60% for 15 minutes; expect less where questions seldom repeat
+      - uid: tldw_rag_cache_hit_ratio_low
+        title: RAG cache hit ratio low
+        condition: D
+        for: 15m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: 'RAG cache hit ratio < 60%'
+          description: 'hits / (hits + misses) over 15m; a cache that never hit counts as 0'
+        labels:
+          severity: info
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: sum(rate(rag_cache_hits_total[15m])) or vector(0)
+              instant: true
+              interval: ""
+              legendFormat: "hits"
+              range: false
+              refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+          - refId: B
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: sum(rate(rag_cache_misses_total[15m]))
+              instant: true
+              interval: ""
+              legendFormat: "misses"
+              range: false
+              refId: B
+            relativeTimeRange:
+              from: 900
+              to: 0
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: $A / ($A + $B)
+              refId: C
+          - refId: D
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: C
+              conditions:
+                - evaluator:
+                    type: lt
+                    params:
+                      - 0.6
+              refId: D

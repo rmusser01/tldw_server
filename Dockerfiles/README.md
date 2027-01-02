@@ -220,12 +220,16 @@ still publishes 8000. These overlays do not change database or Redis ports.
   - A hard reload or browser relaunch with the same profile reuses the persistent session until expiry. Logout revokes only the current server-side session and clears its cookie. Changing `SINGLE_USER_API_KEY` and restarting the API changes the session-token verification key, so previously issued cookies stop authenticating; restart the WebUI with the same new server-side key before provisioning replacement sessions.
 
 - Embeddings workers + monitoring: `Dockerfiles/docker-compose.embeddings.yml`
-  - Base workers only: `docker compose -f Dockerfiles/docker-compose.embeddings.yml up -d`
+  - Always pass it after the file that runs the API: `docker-compose.yml`, `docker-compose.single-user.yml`, `docker-compose.host-storage.yml` or `docker-compose.multi-user-postgres.yml`. The workers then use that API's Redis, storage, databases and keys.
+  - API and workers: `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml up -d --build`
   - With monitoring profile (Prometheus + Grafana):
-    - `docker compose -f Dockerfiles/docker-compose.embeddings.yml --profile monitoring up -d`
+    - `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml --profile monitoring up -d`
   - With debug profile (Redis Commander):
-    - `docker compose -f Dockerfiles/docker-compose.embeddings.yml --profile debug up -d`
-  - Scale workers: `docker compose -f Dockerfiles/docker-compose.embeddings.yml up -d --scale chunking-workers=3 --scale embedding-workers=2 --scale storage-workers=1 --scale content-workers=1`
+    - `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml --profile debug up -d`
+  - Scale workers: `docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.embeddings.yml up -d --scale chunking-workers=3 --scale embedding-workers=2 --scale storage-workers=1 --scale content-workers=1`
+  - On a host with an NVIDIA GPU, add `-f Dockerfiles/docker-compose.embeddings-gpu.yml` after the embeddings file; the embedding workers run on the CPU otherwise.
+  - The file publishes no Redis port, because this Redis has no password, and Redis Commander, Prometheus and Grafana on `127.0.0.1` only. `docker-compose.yml` and `docker-compose.host-storage.yml` publish port 6379 themselves.
+  - Prometheus reads `tldw_Server_API/Config_Files/prometheus.yml`, or the file at the absolute path in `TLDW_PROMETHEUS_CONFIG`.
 
 ## Images
 

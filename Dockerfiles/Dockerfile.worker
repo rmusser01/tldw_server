@@ -33,7 +33,7 @@ RUN python -c "import mcp_unified; import tldw_profile_core"
 COPY tldw_Server_API/Config_Files /app/Config_Files
 
 # Create necessary directories
-RUN mkdir -p /app/Databases /app/Models /app/logs
+RUN mkdir -p /app/Databases /app/models /app/logs
 
 # Set Python path
 ENV PYTHONPATH=/app:$PYTHONPATH
