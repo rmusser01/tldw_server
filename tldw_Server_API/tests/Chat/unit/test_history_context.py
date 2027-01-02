@@ -85,6 +85,51 @@ def test_saved_materialized_custom_preset_and_sampling_supersede_base():
 
 
 @pytest.mark.unit
+def test_saved_embedded_book_metadata_is_inert_and_other_extensions_stay_guarded():
+    from tldw_Server_API.app.core.Chat.history_context import project_history_context
+
+    captured = state()
+    prompt_extensions = captured["behavior_snapshot"]["payload"]["participants"][0]["prompt"]["prompt_relevant_extensions"]
+    prompt_extensions["character_extensions"] = {"character_book": {"entries": [
+        {"keys": ["fog"], "content": "Dormant lore.", "enabled": True, "insertion_order": 3}
+    ]}}
+    card, _, _ = project_history_context(captured)
+    assert "Dormant lore." not in card["system_prompt"]  # nosec B101
+
+    prompt_extensions["character_extensions"]["custom_script"] = {"enabled": True}
+    with pytest.raises(HistorySelectionError, match="character_extensions"):
+        project_history_context(captured)
+
+
+@pytest.mark.unit
+def test_migrated_player_and_inert_book_keep_the_owned_mood_map() -> None:
+    """Imported lore must not alter saved emote ownership or select live lore."""
+    from tldw_Server_API.app.core.Chat.history_context import project_history_context
+
+    captured = state()
+    captured["settings"] = {"roleplayPlayerName": "Alex"}
+    captured["materialized_settings"] = {
+        "values": {
+            "base_snapshot": {"schema_version": 1, "digest": captured["behavior_snapshot"]["digest"]},
+            "behavior_controls": {"applied_overrides": {"roleplayPlayerName": "Alex"}},
+        }
+    }
+    prompt = captured["behavior_snapshot"]["payload"]["participants"][0]["prompt"]
+    moods = {"happy": "saved.png"}
+    prompt["prompt_relevant_extensions"]["character_extensions"] = {
+        "character_book": {"entries": [
+            {"keys": ["mist"], "content": "Sleeping lore.", "enabled": True, "insertion_order": 1}
+        ]},
+        "tldw": {"mood_images": moods},
+    }
+    card, _, context = project_history_context(captured)
+    moods["happy"] = "later.png"
+    assert context["history_player_name"] == "Alex"
+    assert card["extensions"]["tldw"]["mood_images"] == {"happy": "saved.png"}
+    assert "Sleeping lore." not in card["system_prompt"]
+
+
+@pytest.mark.unit
 def test_saved_generation_extensions_use_authoritative_snapshot_sampling():
     from tldw_Server_API.app.core.Chat.history_context import project_history_context
 

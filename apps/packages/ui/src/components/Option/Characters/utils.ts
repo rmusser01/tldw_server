@@ -1,3 +1,4 @@
+import { getStructuredApiErrorDetail } from "@/services/tldw/api-error"
 /**
  * Pure utility functions, constants, and types for the Characters Manager.
  *
@@ -169,6 +170,18 @@ export type CharacterImportPreview = {
   tagCount: number
   fieldCount: number
   avatarUrl: string | null
+  scene?:
+    | { kind: "image" }
+    | {
+        kind: "card"
+        greeting: string
+        alternateGreetings: string[]
+        systemPrompt: string
+        postHistory: string
+        messageExample: string
+        book: { name: string; entryCount: number | null; fromExtension: boolean } | null
+        extensionKeys: string[]
+      }
   parseError: {
     key: string
     fallback: string
@@ -543,6 +556,7 @@ export const parseCharacterImportPreview = async (
       tagCount: 0,
       fieldCount: 0,
       avatarUrl,
+      scene: { kind: "image" },
       parseError: null
     }
   }
@@ -659,6 +673,10 @@ export const parseCharacterImportPreview = async (
   const avatarUrl =
     toPreviewAvatarUrl(payload.image_base64) || toPreviewAvatarUrl(payload.avatar)
   const fieldCount = countPopulatedImportFields(payload)
+  const extensions = isPlainObject(payload.extensions) ? payload.extensions : {}
+  const fromExtension = payload.character_book === undefined &&
+    isPlainObject(extensions.character_book) && Array.isArray(extensions.character_book.entries)
+  const book = fromExtension ? extensions.character_book : payload.character_book
 
   return {
     id: `${file.name}-${file.lastModified}-${index}`,
@@ -670,6 +688,22 @@ export const parseCharacterImportPreview = async (
     tagCount: tags.length,
     fieldCount,
     avatarUrl,
+    scene: extension === ".json" ? {
+      kind: "card",
+      greeting: isNonEmptyString(payload.first_mes) ? payload.first_mes : "",
+      alternateGreetings: Array.isArray(payload.alternate_greetings)
+        ? payload.alternate_greetings.filter(isNonEmptyString)
+        : [],
+      systemPrompt: isNonEmptyString(payload.system_prompt) ? payload.system_prompt : "",
+      postHistory: isNonEmptyString(payload.post_history_instructions) ? payload.post_history_instructions : "",
+      messageExample: isNonEmptyString(payload.mes_example) ? payload.mes_example : "",
+      book: isPlainObject(book) ? {
+        name: isNonEmptyString(book.name) ? book.name : "",
+        entryCount: Array.isArray(book.entries) ? book.entries.length : null,
+        fromExtension
+      } : null,
+      extensionKeys: Object.keys(extensions).filter((key) => key !== "character_book" || !fromExtension)
+    } : undefined,
     parseError: null
   }
 }
@@ -1603,3 +1637,11 @@ export const buildCharacterPayload = (values: any): Record<string, any> => {
 
 export const characterIdentifier = (record: any): string =>
   String(record?.id ?? record?.slug ?? record?.name ?? "")
+
+/** The browser proxy and direct client wrap FastAPI import details differently. */
+export function getCharacterImportErrorDetail(error: unknown) {
+  if (!error || typeof error !== "object") return null
+  const wrapped = "details" in error ? error.details : undefined
+  const detail = wrapped && typeof wrapped === "object" && "detail" in wrapped ? wrapped.detail : wrapped
+  return getStructuredApiErrorDetail({ detail }) ?? getStructuredApiErrorDetail(error)
+}

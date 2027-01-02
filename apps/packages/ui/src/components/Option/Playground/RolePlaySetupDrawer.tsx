@@ -11,6 +11,7 @@ import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { useActorStore } from "@/store/actor"
 import { createDefaultActorSettings, type ActorSettings } from "@/types/actor"
 import { getAssistantSelectionMode, isProtectedTrackedPersonaUnavailable, type AssistantSelection } from "@/types/assistant-selection"
+import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
 import { nativeCharacterPreflightMessage } from "@/hooks/chat/native-character-preflight"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import type { ModelSettingsOperation } from "@/hooks/chat/model-settings-operation"
@@ -25,6 +26,8 @@ import {
   type ActorSceneRecord
 } from "@/services/actor-settings"
 
+import { openCharactersWorkspace } from "@/utils/characters-route"
+import { RolePlaySetupPreview, playerRoleGuidance } from "./RolePlaySetupPreview"
 import type { RolePlayState } from "./role-play-state"
 import { SavedRolePlaySetupsPanel } from "./SavedRolePlaySetupsPanel"
 import { assistantSwitchStartsNewChat, type SwitchChat } from "./character-switch"
@@ -159,6 +162,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   const { t } = useTranslation(["playground", "common", "option"])
   const personaGuidanceId = React.useId()
   const savedSetupsId = React.useId()
+  const [previewOpen, setPreviewOpen] = React.useState(false)
   const [savedSetupsOpen, setSavedSetupsOpen] = React.useState(false)
   // Opened to start a character chat (a request with applyAs): the first pick applies at once,
   // through Apply. Opened from its row, picks stay staged until Apply.
@@ -612,6 +616,21 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     (event: React.ChangeEvent<HTMLTextAreaElement>) => {
       const value = event.target.value
       stage(() => setSceneDraft((current) => ({ ...getDraft(current), notes: value })))
+    },
+    [stage]
+  )
+
+  const updateAspectValue = React.useCallback(
+    (aspectId: string, value: string) => {
+      stage(() => setSceneDraft((current) => {
+        const base = getDraft(current)
+        return {
+          ...base,
+          aspects: (base.aspects || []).map((aspect) =>
+            aspect.id === aspectId ? { ...aspect, value } : aspect
+          )
+        }
+      }))
     },
     [stage]
   )
@@ -1122,7 +1141,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   const draft = getDraft(sceneDraft)
   // The character and scene draft lock while loading, saving or after a failed scene read; Avatar, Behavior and the Scene Director don't edit it.
   const draftLocked = saving || loading || Boolean(sceneLoadError) || !isDraftCurrent()
-  const hiddenSceneDetails = countHiddenSceneDetails(draft)
   const selectedIdentity: AssistantSelection | null = clearIdentity
     ? null
     : stagedIdentity ??
@@ -1136,6 +1154,16 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             }
           : null
       )
+  const aspects = draft.aspects ?? []
+  const playerAspect = aspects.find(aspect => aspect.target === "user" && aspect.key === "user_role")
+  const hiddenSceneDetails = countHiddenSceneDetails(draft) - (playerAspect?.value?.trim() ? 1 : 0)
+  const playerRoleHint = playerRoleGuidance({
+    savedCharacter: isSavedRoleplayConversation(historySelection),
+    trackedCharacter: Boolean(historySelection && stagedIdentity?.kind === "character" && getAssistantSelectionMode(stagedIdentity) !== "overlay"),
+    templateIgnoresScene: draft.templateMode === "ignore",
+    enabled: draft.isEnabled,
+    character: selectedIdentity?.kind === "character"
+  })
 
   return (
     <Modal
@@ -1237,6 +1265,10 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
           <p role="status">{t("playground:actor.defaultUnavailable",
             "Character defaults are unavailable. You can still edit and save this scene.")}</p>
         ) : null}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3">
+          <p className="text-xs text-text-muted">{t("playground:composer.transcriptHelp", "Continuing a SillyTavern scene? Review its JSONL transcript in Characters.")}</p>
+          <Button disabled={saving} onClick={() => requestClose(() => void openCharactersWorkspace({ from: "roleplay", focus: "transcript" }))}>{t("option:assistant.bringSavedChat", "Bring a saved chat")}</Button>
+        </div>
         <section
           aria-label={t("playground:composer.characterSceneSections", "Character & scene sections")}
           className="space-y-4">
@@ -1247,6 +1279,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               <h3 className="text-label font-semibold text-text">
                 {t("playground:composer.context.character", "Character")}
               </h3>
+              <p className="text-xs font-medium text-text-muted">{t("playground:composer.aiPlays", "AI plays")}</p>
               <AssistantSelect
                 variant="dropdown"
                 selection={selectedIdentity}
@@ -1319,6 +1352,20 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                   aria-label={t("playground:composer.sceneEnabled", "Scene enabled")}
                 />
               </div>
+
+              {playerAspect && (
+                <label className="block space-y-1 text-xs text-text">
+                  <span className="font-medium">{t("playground:composer.youPlay", "You play")}</span>
+                  <Input
+                    aria-label={t("playground:composer.youPlay", "You play")}
+                    value={playerAspect.value}
+                    disabled={!draft.isEnabled}
+                    onChange={event => updateAspectValue(playerAspect.id, event.target.value)}
+                    placeholder={t("playground:composer.playerRoleHint", "Your role in this scene")}
+                  />
+                  <span className="block text-text-muted">{playerRoleHint}</span>
+                </label>
+              )}
 
               <Input.TextArea
                   aria-label={t("playground:composer.sceneNotes", "Scene notes")}
@@ -1403,6 +1450,13 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             </div>
           </section>
         </section>
+
+        <details className="space-y-2" onToggle={event => setPreviewOpen(event.currentTarget.open)}>
+          <summary className="cursor-pointer rounded-md border border-border bg-surface p-3 text-sm font-semibold text-text">
+            {t("playground:composer.reviewScene", "Review scene")}
+          </summary>
+          {previewOpen && <RolePlaySetupPreview before={beforeState} after={afterState} playerRole={playerAspect?.value} playerRoleHint={playerRoleHint} />}
+        </details>
 
         {onSaveRolePlaySetup &&
         onSavedSetupDraftNameChange &&

@@ -25,6 +25,7 @@ import {
 } from "@/services/tldw/TldwApiClient"
 import { UserCircle2, MessageCircle } from "lucide-react"
 import { GenerateCharacterPanel, GenerationPreviewModal } from "./GenerateCharacterPanel"
+import { CharacterImportReview } from "./CharacterImportReview"
 import { CHARACTER_TEMPLATES, type CharacterTemplate } from "@/data/character-templates"
 import {
   DEFAULT_CHARACTER_PROMPT_PRESET
@@ -830,13 +831,16 @@ export const CharacterDialogs: React.FC<CharacterDialogsProps> = (props) => {
                           {item.description}
                         </div>
                       )}
-                      <div className="text-xs text-text-subtle">
-                        {t("settings:manageCharacters.import.previewMeta", {
-                          defaultValue: "Fields: {{fields}} · Tags: {{tags}}",
-                          fields: item.fieldCount,
-                          tags: item.tagCount
-                        })}
-                      </div>
+                      {item.scene?.kind !== "image" && (
+                        <div className="text-xs text-text-subtle">
+                          {t("settings:manageCharacters.import.previewMeta", {
+                            defaultValue: "Fields: {{fields}} · Tags: {{tags}}",
+                            fields: item.fieldCount,
+                            tags: item.tagCount
+                          })}
+                        </div>
+                      )}
+                      <CharacterImportReview preview={item} />
                       {item.parseError && (
                         <div className="text-xs text-danger">
                           {String(t(item.parseError.key, {

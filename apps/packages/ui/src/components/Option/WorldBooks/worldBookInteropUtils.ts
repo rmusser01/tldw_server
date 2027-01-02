@@ -1,4 +1,5 @@
 import { clampBulkPriority } from "./worldBookBulkActionUtils"
+import { convertWorldInfoEntry, hasStandaloneWorldInfoFields, sourceEntries } from "./worldInfoEntries"
 
 export type WorldBookImportFormat = "tldw" | "sillytavern" | "kobold" | "unknown"
 
@@ -20,6 +21,9 @@ export type NormalizedWorldBookImportPayload = {
     regex_match?: boolean
     whole_word_match?: boolean
     appendable?: boolean
+    recursive_scanning?: boolean
+    group?: string
+    metadata?: Record<string, unknown>
   }>
 }
 
@@ -28,6 +32,7 @@ export type WorldBookImportConversionResult = {
   payload?: NormalizedWorldBookImportPayload
   warnings: string[]
   error?: string
+  summary?: { enabled: number; disabled: number; skipped: number }
 }
 
 export const WORLD_BOOK_IMPORT_MERGE_HELP_TEXT =
@@ -88,75 +93,10 @@ const normalizeEntryPayload = (entry: Record<string, any>): NormalizedWorldBookI
     regex_match: Boolean(entry?.regex_match),
     whole_word_match:
       typeof entry?.whole_word_match === "boolean" ? entry.whole_word_match : true,
-    appendable:
-      typeof entry?.appendable === "boolean" ? entry.appendable : undefined
-  }
-}
-
-const normalizeSillyTavernEntry = (
-  entry: Record<string, any>,
-  index: number,
-  warnings: string[]
-): NormalizedWorldBookImportPayload["entries"][number] | null => {
-  const keywords = [
-    ...toKeywordList(entry?.key),
-    ...toKeywordList(entry?.keys),
-    ...toKeywordList(entry?.keysecondary)
-  ]
-  const uniqueKeywords = Array.from(new Set(keywords))
-  const content = typeof entry?.content === "string" ? entry.content : ""
-  if (uniqueKeywords.length === 0 || !content.trim()) {
-    warnings.push(`Skipped SillyTavern entry ${index + 1}: missing keywords or content.`)
-    return null
-  }
-  if (entry?.selective) {
-    warnings.push(
-      `SillyTavern entry ${index + 1} uses selective matching. Imported as standard keyword match.`
-    )
-  }
-  return {
-    keywords: uniqueKeywords,
-    content,
-    priority: clampBulkPriority(entry?.order ?? entry?.priority, 50),
-    enabled: entry?.disable === true ? false : entry?.enabled !== false,
-    case_sensitive: Boolean(entry?.case_sensitive),
-    regex_match: Boolean(entry?.regex),
-    whole_word_match:
-      typeof entry?.match_whole_words === "boolean" ? entry.match_whole_words : true
-  }
-}
-
-const normalizeKoboldEntry = (
-  entry: Record<string, any>,
-  index: number,
-  warnings: string[]
-): NormalizedWorldBookImportPayload["entries"][number] | null => {
-  const keywords = [
-    ...toKeywordList(entry?.key),
-    ...toKeywordList(entry?.keys),
-    ...toKeywordList(entry?.keyword),
-    ...toKeywordList(entry?.keysecondary)
-  ]
-  const uniqueKeywords = Array.from(new Set(keywords))
-  const content = typeof entry?.content === "string" ? entry.content : ""
-  if (uniqueKeywords.length === 0 || !content.trim()) {
-    warnings.push(`Skipped Kobold entry ${index + 1}: missing keywords or content.`)
-    return null
-  }
-  if (entry?.constant === true) {
-    warnings.push(
-      `Kobold entry ${index + 1} is marked constant. Constant behavior is not preserved in world books.`
-    )
-  }
-  return {
-    keywords: uniqueKeywords,
-    content,
-    priority: clampBulkPriority(entry?.order ?? entry?.priority, 50),
-    enabled: entry?.disable === true ? false : true,
-    case_sensitive: Boolean(entry?.case_sensitive),
-    regex_match: Boolean(entry?.regex),
-    whole_word_match:
-      typeof entry?.whole_word === "boolean" ? entry.whole_word : true
+    appendable: typeof entry.appendable === "boolean" ? entry.appendable : undefined,
+    recursive_scanning: typeof entry.recursive_scanning === "boolean" ? entry.recursive_scanning : undefined,
+    group: typeof entry.group === "string" ? entry.group : undefined,
+    metadata: isRecord(entry.metadata) ? entry.metadata : undefined
   }
 }
 
@@ -178,26 +118,27 @@ export const detectWorldBookImportFormat = (raw: unknown): WorldBookImportFormat
     return "sillytavern"
   }
 
-  if (isRecord(raw.world_info) || isRecord(raw.entries) || Array.isArray(raw.entries)) {
-    const worldInfoEntries = isRecord(raw.world_info) ? raw.world_info.entries : null
-    if (
-      isRecord(raw.entries) ||
-      Array.isArray(raw.entries) ||
-      isRecord(worldInfoEntries) ||
-      Array.isArray(worldInfoEntries)
-    ) {
-      return "kobold"
-    }
+  if (isRecord(raw.world_info) && (isRecord(raw.world_info.entries) || Array.isArray(raw.world_info.entries))) {
+    return "kobold"
   }
 
-  if (Array.isArray(raw.entries) && raw.entries.every((entry) => isRecord(entry) && "keywords" in entry)) {
+  if (Array.isArray(raw.entries) && raw.entries.some((entry) => isRecord(entry) && "keywords" in entry)) {
     return "tldw"
   }
+  if (sourceEntries(raw.entries).some(hasStandaloneWorldInfoFields)) return "sillytavern"
+  if (sourceEntries(raw.entries).some((entry) =>
+    isRecord(entry) && ("key" in entry || "keys" in entry || "keyword" in entry)
+  )) return "kobold"
 
   return "unknown"
 }
 
-export const convertWorldBookImport = (raw: unknown): WorldBookImportConversionResult => {
+const recognizedBookFields = new Set([
+  "name", "description", "entries", "enabled", "scan_depth", "token_budget", "recursive_scanning",
+  "extensions", "originalData"
+])
+
+export const convertWorldBookImport = (raw: unknown, fileName?: string): WorldBookImportConversionResult => {
   const warnings: string[] = []
   const format = detectWorldBookImportFormat(raw)
   if (!isRecord(raw) || format === "unknown") {
@@ -209,13 +150,16 @@ export const convertWorldBookImport = (raw: unknown): WorldBookImportConversionR
   }
 
   if (format === "tldw") {
-    const sourceEntries = Array.isArray(raw.entries) ? raw.entries : []
-    const normalizedEntries = sourceEntries
-      .map((entry) => (isRecord(entry) ? normalizeEntryPayload(entry) : null))
+    const nativeEntries = Array.isArray(raw.entries) ? raw.entries : []
+    const normalizedEntries = nativeEntries
+      .map((entry, index) => {
+        const normalized = isRecord(entry) ? normalizeEntryPayload(entry) : null
+        if (!normalized) {
+          warnings.push(`Skipped entry ${index + 1}. Missing keywords or content.`)
+        }
+        return normalized
+      })
       .filter((entry): entry is NonNullable<typeof entry> => entry != null)
-    if (normalizedEntries.length !== sourceEntries.length) {
-      warnings.push("Some entries were skipped because they were missing keywords or content.")
-    }
     const worldBookSource = isRecord(raw.world_book) ? raw.world_book : raw
     const worldBook = normalizeWorldBookDefaults(worldBookSource, "Imported World Book")
     return {
@@ -228,57 +172,49 @@ export const convertWorldBookImport = (raw: unknown): WorldBookImportConversionR
     }
   }
 
-  if (format === "sillytavern") {
-    const dataNode = isRecord(raw.data) ? raw.data : null
-    const sillyBook = isRecord(dataNode?.character_book)
-      ? dataNode?.character_book
-      : isRecord(raw.character_book)
-        ? raw.character_book
-        : {}
-    const entrySource = Array.isArray(sillyBook.entries)
-      ? sillyBook.entries
-      : isRecord(sillyBook.entries)
-        ? Object.values(sillyBook.entries)
-        : []
-    const entries = entrySource
-      .map((entry, index) =>
-        isRecord(entry) ? normalizeSillyTavernEntry(entry, index, warnings) : null
-      )
-      .filter((entry): entry is NonNullable<typeof entry> => entry != null)
-    const worldBook = normalizeWorldBookDefaults(
-      {
-        name: sillyBook?.name || dataNode?.name || raw?.name,
-        description: sillyBook?.description || "Imported from SillyTavern",
-        scan_depth: sillyBook?.scan_depth,
-        token_budget: sillyBook?.token_budget
-      },
-      "Imported SillyTavern Lorebook"
-    )
-    return { format, warnings, payload: { world_book: worldBook, entries } }
+  const isST = format === "sillytavern"
+  const source = isST
+    ? raw.data?.character_book ?? raw.character_book ?? raw
+    : raw.world_info ?? raw
+  if (!isST && !isRecord(raw.world_info)) {
+    warnings.push("The file has no format marker. Kobold World Info is inferred from its keyword fields.")
   }
-
-  const worldInfoRoot = isRecord(raw.world_info) ? raw.world_info : raw
-  const entrySourceRaw =
-    isRecord(worldInfoRoot.entries) || Array.isArray(worldInfoRoot.entries)
-      ? worldInfoRoot.entries
-      : raw.entries
-
-  const entrySource = Array.isArray(entrySourceRaw)
-    ? entrySourceRaw
-    : isRecord(entrySourceRaw)
-      ? Object.values(entrySourceRaw)
-      : []
-  const entries = entrySource
-    .map((entry, index) => (isRecord(entry) ? normalizeKoboldEntry(entry, index, warnings) : null))
+  const bookRestrictions: string[] = []
+  if (isST && source.scan_depth != null) {
+    bookRestrictions.push("book scan depth limits message history in SillyTavern and matched entries here")
+  }
+  if (source.enabled === false) bookRestrictions.push("the source book is disabled")
+  if (isST) {
+    for (const field of Object.keys(source)) {
+      if (!recognizedBookFields.has(field)) bookRestrictions.push(`unsupported book field ${field}`)
+    }
+    if (isRecord(source.extensions)) {
+      for (const field of Object.keys(source.extensions)) bookRestrictions.push(`book extension ${field}`)
+    } else if (source.extensions != null) {
+      bookRestrictions.push("unreadable book extensions")
+    }
+  }
+  const originalEntries = sourceEntries(source.entries)
+  const entries = originalEntries
+    .map((entry, index) => convertWorldInfoEntry(entry, index, format, warnings, bookRestrictions))
     .filter((entry): entry is NonNullable<typeof entry> => entry != null)
   const worldBook = normalizeWorldBookDefaults(
     {
-      name: worldInfoRoot?.name || raw?.name,
-      description: "Imported from Kobold World Info"
+      name: source.name || raw.data?.name || raw.name || fileName?.replace(/\.json$/i, ""),
+      description: source.description || (isST ? "Imported from SillyTavern" : "Imported from Kobold World Info"),
+      token_budget: source.token_budget,
+      recursive_scanning: source.recursive_scanning,
+      enabled: source.enabled
     },
-    "Imported Kobold World Info"
+    isST ? "Imported SillyTavern Lorebook" : "Imported Kobold World Info"
   )
-  return { format, warnings, payload: { world_book: worldBook, entries } }
+  const enabled = entries.filter((entry) => entry.enabled).length
+  return {
+    format,
+    warnings,
+    payload: { world_book: worldBook, entries },
+    summary: { enabled, disabled: entries.length - enabled, skipped: originalEntries.length - entries.length }
+  }
 }
 
 export const getWorldBookImportFormatLabel = (format: WorldBookImportFormat): string => {

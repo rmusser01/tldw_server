@@ -1,4 +1,4 @@
-import { requestScopeFields } from "./service-prompts"
+import { requestScopeFields, type ServicePromptRequestScope } from "./service-prompts"
 import type { ScopedRequestOptions } from "../TldwApiClient"
 import { bgRequest, bgStream } from '@/services/background-proxy'
 import { buildQuery } from '../client-utils'
@@ -24,6 +24,36 @@ import {
   normalizePersonaProfile,
   normalizePersonaExemplar,
 } from '../persona-normalizers'
+
+/** One reviewed character copy, including sibling replies and the model used to continue it. */
+export type CharacterTranscriptCopy = {
+  id: string
+  title: string
+  character_id: number
+  created_at: string
+  roleplay_setup: { provider: string; model: string; player_name?: string }
+  messages: Array<{
+    id: string
+    role: "user" | "assistant"
+    parent_message_id: string | null
+    content: string
+    timestamp: string
+  }>
+}
+
+export async function importCharacterTranscript(
+  copy: CharacterTranscriptCopy, requestScope: ServicePromptRequestScope, signal: AbortSignal
+) {
+  const scope = requestScopeFields(requestScope)
+  return bgRequest<{ id: string; character_id: number; resume_eligible: boolean; tail?: { message_id?: string } }>({
+    path: "/api/v1/chats/import",
+    method: "POST",
+    ...scope,
+    headers: { ...scope.headers, "Content-Type": "application/json" },
+    body: copy,
+    abortSignal: signal
+  })
+}
 
 const CHARACTER_CACHE_TTL_MS = 5 * 60 * 1000
 
@@ -791,7 +821,7 @@ export const characterMethods = {
   async importCharacterFile(
     this: TldwApiClientCore,
     file: File,
-    options?: { allowImageOnly?: boolean }
+    options?: { allowImageOnly?: boolean } & Pick<ScopedRequestOptions, "signal" | "requestScope">
   ): Promise<any> {
     const data = await file.arrayBuffer()
     const name = file.name || "character-card"
@@ -806,6 +836,8 @@ export const characterMethods = {
     return await this.upload<any>({
       path,
       method: "POST",
+      ...requestScopeFields(options?.requestScope),
+      ...(options?.signal ? { abortSignal: options.signal } : {}),
       fileFieldName: "character_file",
       file: { name, type, data },
       fields

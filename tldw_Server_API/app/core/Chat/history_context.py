@@ -42,6 +42,7 @@ from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets im
     build_custom_system_prompt,
     build_saved_builtin_system_prompt,
 )
+from tldw_Server_API.app.core.Character_Chat.roleplay_player_name import saved_roleplay_player_name
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 
 
@@ -76,6 +77,7 @@ _SUPPORTED_SETTINGS = {
     "chatPresetOverrideId",
     "promptPreset",
     "prompt_preset",
+    "roleplayPlayerName",
     "roleplayResumeV1",
     "roleplayBehaviorV1",
     "chatGenerationOverride",
@@ -286,7 +288,11 @@ def project_history_context(
     card_extensions = extensions.get("character_extensions") or {}
     if not supports_saved_character_extensions(card_extensions):
         _unsupported("character_extensions")
-    card = render_saved_character_prompt(participant, values)
+    try:
+        player_name = saved_roleplay_player_name(settings, controls.get("applied_overrides", {}))
+    except ValueError as exc:
+        raise HistorySelectionError("unsupported_history_context_player_name") from exc
+    card = render_saved_character_prompt(participant, values, user_name=player_name or "User")
     # Use only the owned snapshot for emote suggestions, never the mutable live card.
     card["extensions"] = deepcopy(card_extensions)
     effective = values.get("effective_completion", state.get("effective_completion"))
@@ -301,6 +307,7 @@ def project_history_context(
             "assistant_id": str(expected_id),
             **({"assistant_binding_mode": "snapshot_v1"} if snapshot_bound else {}),
             "history_sampling": deepcopy(sampling),
+            **({"history_player_name": player_name} if player_name is not None else {}),
             **({"history_dictionary_plan": dictionary_plan} if dictionary_plan is not None else {}),
             **({"history_world_book_plan": world_book_plan}
                if participant.get("world_books") or values.get("world_books") else {}),
@@ -511,7 +518,9 @@ async def _prepare_versioned_history(
                     )
                 except InputError as exc:
                     raise _history_selection.HistorySelectionError("unsupported_history_context_dictionaries") from exc
-            _format_selected_history_messages(snap, content, context[0] or {})
+            _format_selected_history_messages(
+                snap, content, context[0] or {}, user_name=context[2].get("history_player_name", "User"),
+            )
             reused_reply_id = regenerate_reply_id if regenerate_reply_id is not None else continue_reply_id
             unsupported_code = (
                 "unsupported_history_continuation" if continue_reply_id is not None
@@ -681,6 +690,7 @@ def _apply_versioned_history_to_request(
             selected_content,
             character_card,
             continue_prefix,
+            user_name=assistant_context.pop("history_player_name", "User"),
             target_provider=effective_target_provider,
             target_model=effective_target_model,
         )

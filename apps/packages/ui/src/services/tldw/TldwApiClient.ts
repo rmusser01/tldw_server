@@ -3367,7 +3367,7 @@ export class TldwApiClientBase {
 
   async importCharacterFile(
     file: File,
-    options?: { allowImageOnly?: boolean }
+    options?: { allowImageOnly?: boolean } & Pick<ScopedRequestOptions, "signal" | "requestScope">
   ): Promise<any> {
     const data = await file.arrayBuffer()
     const name = file.name || "character-card"
@@ -3382,6 +3382,8 @@ export class TldwApiClientBase {
     return await this.upload<any>({
       path,
       method: "POST",
+      ...requestScopeFields(options?.requestScope),
+      ...(options?.signal ? { abortSignal: options.signal } : {}),
       fileFieldName: "character_file",
       file: { name, type, data },
       fields
