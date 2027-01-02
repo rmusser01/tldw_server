@@ -319,7 +319,7 @@ class CharacterStore:
         params.extend(owner_params)
 
         try:
-            cursor = self._db.execute_query(query, tuple(params))
+            cursor = self._db.execute_query(query, tuple(params), read_only=True)
             characters: dict[int, dict[str, Any]] = {}
             for row in cursor.fetchall():
                 character = self._db._deserialize_row_fields(

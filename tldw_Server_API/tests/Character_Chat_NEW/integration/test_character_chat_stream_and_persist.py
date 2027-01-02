@@ -173,7 +173,6 @@ def test_persist_streamed_message_preserves_active_speaker_identity(test_client:
     assert directed_payload.get("speaker_character_name") == secondary_name
 
     # Persist streamed text and request secondary as speaker identity.
-    # Current API ignores these speaker fields, causing persistence under primary sender.
     persist_resp = test_client.post(
         f"/api/v1/chats/{chat_id}/completions/persist",
         json={
@@ -222,6 +221,33 @@ def test_persist_streamed_message_preserves_active_speaker_identity(test_client:
         "completion_tokens": 8,
         "total_tokens": 20,
     }
+
+    # Round robin resumes at the primary after the directed streamed reply.
+    base = f"/api/v1/chats/{chat_id}"
+    for options, expected in [({}, primary_id), ({"directed_character_id": secondary_id}, secondary_id)]:
+        preview = test_client.post(base + "/prompt-preview", json=options, headers=auth_headers)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["character_id"] == expected
+
+    completion = test_client.post(
+        base + "/complete-v2",
+        json={"provider": "local-llm", "model": "local-test", "append_user_message": "Next", "save_to_db": False},
+        headers=auth_headers,
+    )
+    assert completion.status_code == 200, completion.text
+    assert completion.json()["speaker_character_id"] == primary_id
+    resumed = test_client.post(
+        base + "/completions/persist", json={"assistant_content": "next streamed response"}, headers=auth_headers
+    )
+    assert resumed.status_code == 200, resumed.text
+    message = test_client.get(
+        f"/api/v1/messages/{resumed.json()['assistant_message_id']}",
+        params={"include_metadata": "true"},
+        headers=auth_headers,
+    )
+    assert message.status_code == 200
+    assert message.json()["sender"] == primary["name"]
+    assert message.json()["metadata_extra"]["speaker_character_id"] == primary_id
 
 
 def test_persist_streamed_message_stores_emote_events(test_client: TestClient, auth_headers) -> None:

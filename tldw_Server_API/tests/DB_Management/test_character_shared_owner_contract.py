@@ -243,6 +243,36 @@ def test_owned_card_and_exemplar_lifecycle_is_preserved(owners):
     assert (card["client_id"], card["version"], card["description"]) == ("2", 4, "Owned edit")
 
 
+def test_turn_participant_read_respects_the_owner_and_caller_transaction(owners):
+    foreign = _foreign(owners)
+    owners.first.close_connection()
+    db = owners.second
+    primary = db.add_character_card({"name": "Owned speaker", "description": "Original"})
+    db.close_connection()
+
+    def read_turn():
+        return chats._resolve_chat_turn_context(
+            db,
+            {"character_id": primary},
+            {"settings": {"participantCharacterIds": [foreign]}},
+            [],
+            directed_character_id=foreign,
+        )
+
+    context = read_turn()
+    assert [participant["id"] for participant in context["participants"]] == [primary]
+    assert not context["directed_character_applied"]
+    if owners.postgres:
+        assert db.get_connection()._connection.info.transaction_status.name == "IDLE"
+
+    with pytest.raises(RuntimeError, match="caller rollback"):
+        with db.transaction():
+            assert db.update_character_card(primary, {"description": "Pending"}, expected_version=1)
+            assert read_turn()["active_character"]["description"] == "Pending"
+            raise RuntimeError("caller rollback")
+    assert read_turn()["active_character"]["description"] == "Original"
+
+
 def test_character_writes_remain_owned_by_the_callers_transaction(owners):
     db = owners.second
     character = db.add_character_card({"name": "Caller transaction"})
