@@ -22,6 +22,7 @@ SELECT w.id, w.workspace_id, w.created_at, w.deleted,
        COALESCE(l.tags_json, w.keywords_json) AS keywords_json, l.messages_json,
        CASE WHEN n.last_modified > w.last_modified THEN n.last_modified ELSE w.last_modified END AS last_modified,
        w.version + COALESCE(n.version - 1, 0) AS version, l.note_id AS canonical_note_id,
+       w.last_modified AS native_last_modified,
        n.version AS canonical_version
   FROM workspace_notes w
   LEFT JOIN research_quick_note_links l ON l.workspace_id=w.workspace_id AND l.native_note=w.id AND l.owner_id=?
@@ -30,13 +31,29 @@ SELECT w.id, w.workspace_id, w.created_at, w.deleted,
 """
 
 
+PROJECT_CASE_SQL = (
+    "CASE WHEN n.last_modified > w.last_modified "
+    "THEN n.last_modified ELSE w.last_modified END AS last_modified"
+)
+POSTGRES_PROJECT_CASE_SQL = (
+    "CASE WHEN n.last_modified > (w.last_modified AT TIME ZONE 'UTC') "
+    "THEN n.last_modified ELSE (w.last_modified AT TIME ZONE 'UTC') END AS last_modified"
+)
+
+
 class ResearchQuickNoteCheckpointPending(CharactersRAGDBError):
     """A native Note request can resume its durable Sync checkpoint."""
 
 
 def project_sql(ctx):
     if ctx.backend_type == BackendType.POSTGRESQL:
-        return PROJECT + " AND (l.note_id IS NULL OR n.client_id=l.owner_id)"
+        # notes.last_modified is TIMESTAMPTZ while workspace_notes stores UTC in TIMESTAMP.
+        # Interpret w.last_modified as UTC inside the mixed-type CASE so non-UTC sessions
+        # do not shift linked timestamps or misorder mixed lists; native_last_modified stays raw.
+        return (
+            PROJECT.replace(PROJECT_CASE_SQL, POSTGRES_PROJECT_CASE_SQL, 1)
+            + " AND (l.note_id IS NULL OR n.client_id=l.owner_id)"
+        )
     return PROJECT
 
 
@@ -50,10 +67,22 @@ def _lock_workspace(ctx, conn, workspace_id):
         raise ConflictError("Research workspace unavailable", entity="workspaces", entity_id=workspace_id)
 
 
+def restore_native_timestamp(row: dict[str, Any]) -> None:
+    """Keep the stored workspace timestamp for rows without a canonical Note.
+
+    PostgreSQL promotes the CASE expression to timestamptz even when the
+    join finds no Note. Keep that expression for ordering and linked edits.
+    """
+    native = row.pop("native_last_modified")
+    if row["canonical_note_id"] is None:
+        row["last_modified"] = native
+
+
 def projection(row) -> dict[str, Any] | None:
     if row is None:
         return None
     result = dict(row)
+    restore_native_timestamp(result)
     messages = json.loads(result.pop("messages_json") or "[]")
     if messages:
         keywords = json.loads(result["keywords_json"])

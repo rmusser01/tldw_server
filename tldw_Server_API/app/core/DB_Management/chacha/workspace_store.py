@@ -1212,6 +1212,11 @@ class WorkspaceStore:
                 research_quick_notes.project_sql(self._ctx) + " AND w.deleted = ? ORDER BY last_modified DESC",
                 (self._ctx.owner_user_id, workspace_id, active_value),
             )
+            # Use restore_native_timestamp directly rather than projection() so
+            # source-workspace chat message keyword tokens are not copied into a
+            # cloned workspace that has no cloned chat history.
+            for note_row in note_rows:
+                research_quick_notes.restore_native_timestamp(note_row)
             artifact_rows = read_rows(
                 "SELECT * FROM workspace_artifacts WHERE workspace_id = ? ORDER BY created_at DESC",
                 (workspace_id,),
