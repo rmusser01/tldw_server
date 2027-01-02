@@ -2,12 +2,17 @@
 # Description: Password hashing and validation service using Argon2
 #
 # Imports
+import asyncio
 import re
 import secrets
 import string
 import threading
+from collections.abc import Callable
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Optional, TypeVar
+from weakref import WeakValueDictionary
 
 #
 # 3rd-party imports
@@ -20,10 +25,71 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import WeakPasswordError
 #
 # Local imports
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
+from tldw_Server_API.app.core.Utils.executor_registry import register_executor
 
 #######################################################################################################################
 #
 # Password Service Class
+
+# At the default Argon2 memory cost, two simultaneous hashes use about 64 MiB.
+# A separate pool bounds actual CPU work across loops and leaves the I/O pool available.
+_PASSWORD_PARALLELISM = 2
+_PASSWORD_POOL_NAME = "auth_password"
+
+
+class _PasswordWorkerPool(Executor):
+    """Lazily constructed, registry-tracked thread pool for bounded Argon2 work."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pool: ThreadPoolExecutor | None = None
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        with self._lock:
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(
+                    max_workers=_PASSWORD_PARALLELISM,
+                    thread_name_prefix="auth-password",
+                )
+                register_executor(_PASSWORD_POOL_NAME, self)
+            return self._pool.submit(fn, *args, **kwargs)
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        with self._lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+_password_workers = _PasswordWorkerPool()
+_password_slots: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakValueDictionary()
+_Result = TypeVar("_Result")
+
+
+async def run_password_work(operation: Callable[..., _Result], *args: str) -> _Result:
+    """Run one synchronous hash or verification without passing a connection to a worker."""
+    loop = asyncio.get_running_loop()
+    # Apply backpressure before submission. A cancelled waiter never submits its password.
+    slots = _password_slots.get(loop)
+    if slots is None:
+        slots = asyncio.Semaphore(_PASSWORD_PARALLELISM)
+        _password_slots[loop] = slots
+    await slots.acquire()
+    try:
+        work = loop.run_in_executor(_password_workers, copy_context().run, operation, *args)
+    except BaseException:
+        slots.release()
+        raise
+
+    def finished(result: asyncio.Future) -> None:
+        slots.release()
+        if not result.cancelled():
+            result.exception()  # Observe failures even after the request was cancelled.
+
+    # Cancelling an await cannot stop a hash already executing in native code.
+    work.add_done_callback(finished)
+    return await asyncio.shield(work)
+
 
 class PasswordService:
     """Service for password hashing, validation, and strength checking using Argon2"""
@@ -372,7 +438,7 @@ class PasswordService:
             # about which position in history matched
             match_found = False
             for old_hash in password_hashes:
-                is_match, _ = self.verify_password(new_password, old_hash)
+                is_match, _ = await run_password_work(self.verify_password, new_password, old_hash)
                 if is_match:
                     match_found = True
                     # Don't break early - continue checking all hashes for constant time
@@ -556,7 +622,7 @@ async def current_password_refusal(
     if not current_password or not current_password.strip():
         return "current_password_required"
     stored = await fetch_password_hash(db_connection, user_id, is_postgres=is_postgres)
-    if not stored or not verify_password(current_password, stored)[0]:
+    if not stored or not (await run_password_work(verify_password, current_password, stored))[0]:
         return "current_password_invalid"
     return None
 
