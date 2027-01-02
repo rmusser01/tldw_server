@@ -79,6 +79,7 @@ class CommandRuntimeExecutor:
         aggregate_stderr_spills: list[CommandSpillReference] = []
         aggregate_stderr_binary = False
         aggregate_textual_stderr = False
+        executed_steps = 0
 
         for segment_index, segment in enumerate(chain.segments):
             if segment_index > 0:
@@ -95,6 +96,9 @@ class CommandRuntimeExecutor:
             segment_terminal_stdout: Any = ""
 
             for command_index, command in enumerate(segment.commands):
+                executed_steps += 1
+                if executed_steps % 64 == 0:
+                    await asyncio.sleep(0)
                 step_started = time.perf_counter()
                 step_stdin = pipeline_stdin
                 step_result = await self.backend.execute(
@@ -217,7 +221,7 @@ class CommandRuntimeExecutor:
             if type(value) is str and len(value) <= limit:
                 if value.isascii():
                     return None
-                if len(value) <= limit // 4:
+                if len(value) <= min(limit // 4, 16_384):
                     # Each code point takes at most four UTF-8 bytes. Validate
                     # short non-ASCII text to keep strict surrogate errors.
                     value.encode("utf-8")

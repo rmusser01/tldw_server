@@ -351,7 +351,7 @@ def test_existing_client_details_stay_out_of_previews_and_survive_backup(tmp_pat
     previous = {"headers": {"X-API-KEY": "previous-example-marker"}}
     other = {"headers": {"Authorization": "adjacent-example-marker"}}
     original = json.dumps({"mcpServers": {"tldw_server": previous, "other": other}}) + "\r\n"
-    path.write_text(original, encoding="utf-8")
+    path.write_bytes(original.encode("utf-8"))
     options = ["--client", "cursor", "--config-path", str(path), "--yes"]
     key = ["--api-key", "new-example-marker"]
     for action in ("add", "remove"):

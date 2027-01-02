@@ -126,7 +126,7 @@ check_children() {
 
 stop_all() {
   trap '' INT TERM
-  local i pid deadline=$((SECONDS + 5))
+  local i pid deadline=$((SECONDS + 6))
   printf '\nStopping sidecar stack...\n'
   if [[ -n "${retry_pid}" ]]; then
     kill "${retry_pid}" 2>/dev/null || true
@@ -174,11 +174,12 @@ wait_for_server_health() {
       retry_pid=$!
       while kill -0 "${retry_pid}" 2>/dev/null; do
         check_children
-        sleep 0.1
+        sleep 0.1 || [[ "${stop_requested}" == true ]]
       done
-      check_children
-      wait "${retry_pid}" || { retry_pid=""; check_children; return 1; }
+      local wait_pid="${retry_pid}"
       retry_pid=""
+      wait "${wait_pid}" || { check_children; return 1; }
+      check_children
     fi
     attempt=$((attempt + 1))
   done

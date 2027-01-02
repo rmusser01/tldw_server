@@ -642,20 +642,26 @@ class PhaseOneCommandAdapters:
         needle = pattern.lower() if ignore_case else pattern
         matched: list[str] = []
         matched_byte_count = 0
-        for line in self._iter_stdin_lines(stdin, universal_newlines=True):
-            haystack = line.lower() if ignore_case else line
-            if needle in haystack:
-                encoded = line.encode("utf-8")
-                if matched_byte_count + len(encoded) > self._PURE_GREP_MAX_OUTPUT_BYTES:
-                    return CommandStepResult(
-                        stderr=(
-                            "grep: matched output exceeds "
-                            f"{self._PURE_GREP_MAX_OUTPUT_BYTES} bytes; refine the pattern or narrow the pipeline"
-                        ),
-                        exit_code=2,
-                    )
-                matched.append(line)
-                matched_byte_count += len(encoded)
+        lines = self._iter_stdin_lines(stdin, universal_newlines=True)
+        try:
+            for line in lines:
+                haystack = line.lower() if ignore_case else line
+                if needle in haystack:
+                    encoded = line.encode("utf-8")
+                    if matched_byte_count + len(encoded) > self._PURE_GREP_MAX_OUTPUT_BYTES:
+                        return CommandStepResult(
+                            stderr=(
+                                "grep: matched output exceeds "
+                                f"{self._PURE_GREP_MAX_OUTPUT_BYTES} bytes; refine the pattern or narrow the pipeline"
+                            ),
+                            exit_code=2,
+                        )
+                    matched.append(line)
+                    matched_byte_count += len(encoded)
+        finally:
+            close_lines = getattr(lines, "close", None)
+            if callable(close_lines):
+                close_lines()
         output = "".join(matched)
         return CommandStepResult(stdout=output, stderr="", exit_code=0 if matched else 1)
 
@@ -674,9 +680,14 @@ class PhaseOneCommandAdapters:
 
         def select_lines() -> str:
             lines = self._iter_stdin_lines(stdin)
-            if command == "head":
-                return "".join(islice(lines, limit))
-            return "".join(deque(lines, maxlen=limit))
+            try:
+                if command == "head":
+                    return "".join(islice(lines, limit))
+                return "".join(deque(lines, maxlen=limit))
+            finally:
+                close = getattr(lines, "close", None)
+                if callable(close):
+                    close()
 
         if isinstance(stdin, CommandSpillReference):
             return CommandStepResult(stdout=await asyncio.to_thread(select_lines))

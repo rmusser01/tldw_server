@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
+from datetime import timezone
 from pathlib import Path
 from threading import Lock
 from typing import Any, ClassVar, ParamSpec, TypeVar, cast
@@ -490,7 +490,7 @@ class SQLiteMCPStore:
                 "workspace_id": assignment.workspace_id,
                 "is_default": int(assignment.is_default),
                 "enabled": int(assignment.enabled),
-                "updated_at": assignment.updated_at.astimezone(timezone.utc).isoformat(),
+                "updated_at": assignment.updated_at.astimezone(timezone.utc).isoformat(timespec="microseconds"),
                 "payload": payload,
             },
             update_columns=(
@@ -765,13 +765,21 @@ class SQLiteMCPStore:
             sqlite_where=unscoped,
         )
         index.create(connection, checkfirst=True)
-        legacy = select(table.c.id, table.c.updated_at).where(
-            unscoped, table.c.is_default == 1, table.c.enabled == 1, table.c.updated_at.not_like("%+00:00")
+        canonical_utc_glob = (
+            "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+            "T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]+00:00"
         )
-        for assignment_id, timestamp in connection.execute(legacy).all():
-            # Preserve microseconds. SQLite date functions round to milliseconds.
-            instant = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-            utc_key = instant.astimezone(timezone.utc).isoformat()
+        legacy = select(table.c.id, table.c.payload).where(
+            unscoped,
+            table.c.is_default == 1,
+            table.c.enabled == 1,
+            ~table.c.updated_at.op("GLOB")(canonical_utc_glob),
+        )
+        for assignment_id, payload in connection.execute(legacy).all():
+            # Preserve microseconds and parse via Pydantic so Python 3.10-3.13
+            # and non-canonical UTC offsets normalize identically.
+            instant = self._load_model(payload, ProfileAssignment).updated_at
+            utc_key = instant.astimezone(timezone.utc).isoformat(timespec="microseconds")
             connection.execute(table.update().where(table.c.id == assignment_id).values(updated_at=utc_key))
 
     def _ensure_compatible_schema_version(self, connection: Any) -> None:

@@ -30,18 +30,21 @@ def server(monkeypatch, tmp_path: Path):
         result = responses[request.url.path]
         return result(request) if callable(result) else result
 
+    real_client = verify._verification_client
     monkeypatch.setattr(
-        verify, "_verification_client", lambda **kwargs: httpx.Client(transport=httpx.MockTransport(handle), **kwargs)
+        verify,
+        "_verification_client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handle), **kwargs),
     )
 
-    def run(profile="local-single"):
+    def run(profile="local-single", *, webui_url=None, check_provider=False):
         return verify.run_profile_checks(
             profile=normalize_profile(profile),
             base_url="http://example.test",
-            webui_url=None,
+            webui_url=webui_url,
             env_path=tmp_path / ".env",
             first_value=False,
-            check_provider=False,
+            check_provider=check_provider,
             timeout=1.0,
         )
 

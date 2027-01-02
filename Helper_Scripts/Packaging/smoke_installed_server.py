@@ -6,7 +6,7 @@ import os
 import secrets
 from contextlib import chdir
 from importlib import import_module
-from importlib.metadata import distribution
+from importlib.metadata import Distribution, distribution
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,22 +19,36 @@ REQUIRED_IMPORTS = (
     "tldw_Server_API.app.core.Prototype_Workspaces.service",
     "tldw_Server_API.app.core.Embeddings.services.jobs_worker",
     "tldw_Server_API.app.core.Scheduler.handlers.workflows",
+    "tldw_Server_API.app.core.Slides.visual_style_packs",
+    "tldw_Server_API.app.core.Slides.visual_style_resolver",
     "mcp_unified",
     "tldw_profile_core",
 )
 
 
-def check_slide_styles(files: set[str]) -> None:
+def check_slide_styles(dist: Distribution, files: set[str]) -> None:
     """Check every registered stylesheet and render a style from the installed package."""
     from tldw_Server_API.app.core.Slides.visual_style_packs import (
         list_visual_style_packs,
         render_pack_custom_css,
     )
+    from tldw_Server_API.app.core.Slides.visual_style_resolver import (
+        resolve_builtin_visual_style,
+    )
 
     for pack in list_visual_style_packs():
         path = f"tldw_Server_API/app/core/Slides/style_packs/{pack.pack_id}.css"
-        if path not in files:
-            raise RuntimeError(f"Missing slide stylesheet in server wheel: {path}")
+        if path not in files or not Path(dist.locate_file(path)).read_text(encoding="utf-8").strip():
+            raise RuntimeError(f"Missing or empty slide stylesheet in server wheel: {path}")
+
+    resolved = resolve_builtin_visual_style("notebooklm-blueprint")
+    resolved_css = (resolved.appearance.get("custom_css") or "") if resolved is not None else ""
+    if (
+        '.reveal[data-style-pack="technical_grid"] .slides section' not in resolved_css
+        or "--visual-style-pack: technical_grid;" not in resolved_css
+    ):
+        raise RuntimeError("Installed built-in slide style did not resolve its pack CSS and token block")
+
     css = render_pack_custom_css(
         style_id="notebooklm-blueprint", pack_id="technical_grid", token_overrides={"accent": "#123456"}
     )
@@ -46,7 +60,6 @@ def main() -> None:
     """Check installed origins, exclusions, and the schemas used by both services."""
     dist = distribution("tldw-server")
     files = set(map(str, dist.files or ()))
-    check_slide_styles(files)
     excluded = sorted(
         path
         for path in files
@@ -80,6 +93,8 @@ def main() -> None:
         module = import_module(name)
         if Path(module.__file__).relative_to(dist.locate_file("")).as_posix() not in files:
             raise RuntimeError(f"{name} was imported from outside the installed server wheel")
+
+    check_slide_styles(dist, files)
 
     from tldw_Server_API.app.core.DB_Management.codegraph.repository import CodeGraphRepository
     from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase

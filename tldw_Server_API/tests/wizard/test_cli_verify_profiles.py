@@ -418,12 +418,9 @@ def test_profile_checks_check_provider_false_skips_provider_probe(monkeypatch, t
     env_path = tmp_path / ".env"
     env_path.write_text("AUTH_MODE=single_user\nSINGLE_USER_API_KEY=file.key\n", encoding="utf-8")
     seen_paths: list[str] = []
-    queries: list[str] = []
 
     def fake_request(method, _base_url, path, **_kwargs):
         seen_paths.append(path)
-        if path == "/api/v1/media/search":
-            queries.append(_kwargs["json_body"]["query"])
         if path == "/api/v1/llm/providers":
             raise AssertionError("provider endpoint should not be probed")
         return {

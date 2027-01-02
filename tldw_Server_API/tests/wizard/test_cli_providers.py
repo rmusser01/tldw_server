@@ -72,19 +72,26 @@ def test_provider_update_preserves_unrelated_config_and_backup(tmp_path, monkeyp
 
 
 def test_only_last_requested_assignment_survives_across_repeated_sections():
+    import configparser
+
     from tldw_Server_API.cli.wizard.cli import _update_ini_section
 
     content = (
         "[API]\nkey = earlier\nx = one\nx = two\n[Other]\nkey = unrelated\n"
         "[API]  # final\n; note\nKEY=newer   # explanation\n"
     )
-    updated, changed, _ = _update_ini_section(content, "API", {"key": "updated", "extra": "added"})
+    updated, changed, changed_keys = _update_ini_section(content, "API", {"key": "updated", "extra": "added"})
     assert changed
+    assert changed_keys == ["key", "extra"]
     assert updated == (
         "[API]\nx = one\nx = two\n[Other]\nkey = unrelated\n"
-        "[API]  # final\n; note\nKEY=updated   # explanation\nextra = added\n"
+        "[API]  # final\n; note\n# explanation\nKEY=updated\nextra = added\n"
     )
-    assert _update_ini_section(updated, "API", {"key": "updated", "extra": "added"})[:2] == (updated, False)
+    parser = configparser.ConfigParser(strict=False)
+    parser.read_string(updated)
+    assert parser.get("API", "key") == "updated"
+    assert parser.get("API", "extra") == "added"
+    assert _update_ini_section(updated, "API", {"key": "updated", "extra": "added"}) == (updated, False, [])
 
 
 def test_missing_api_section_is_appended_without_rewriting_other_sections():

@@ -89,39 +89,50 @@ async def bootstrap_profile_gateway(
     metadata = (
         store_metadata if store_metadata is not None else GatewayProfileStoreMetadata(kind="memory", persistent=False)
     )
-    for profile in profiles or ():
-        configured = _validate_profile(profile)
+    validated_profiles = [_validate_profile(profile) for profile in profiles or ()]
+    for configured in validated_profiles:
         if configured.id == default_preset_id:
             raise ValueError(
                 f"Cannot seed MCP profile preset '{default_preset_id}': "
                 f"profile id '{configured.id}' already exists in the configured profiles"
             )
-        await store.upsert_profile(configured)
 
     seeded_profile_ids: tuple[str, ...] = ()
     resolved_default_profile_id = default_profile_id
     if default_preset_id is not None:
         resolved_default_profile_id = default_profile_id or default_preset_id
         preset_profile = duplicate_builtin_preset(default_preset_id, profile_id=default_preset_id)
-        try:
-            await store.create_profile(preset_profile)
-        except ProfileAlreadyExistsError as exc:
-            # Another startup may have seeded this profile. Keep its edits even
-            # if the bundled preset has since moved to a newer version.
-            existing = await store.get_profile(default_preset_id)
-            if (
-                existing is None
-                or existing.preset_id != default_preset_id
-                or existing.provenance.get("source") != "builtin_preset"
-                or existing.provenance.get("preset_id") != default_preset_id
-                or existing.provenance.get("duplicated") is not True
-            ):
-                raise ValueError(
-                    f"Cannot seed MCP profile preset '{default_preset_id}': "
-                    f"profile id '{default_preset_id}' already exists without matching preset provenance"
-                ) from exc
+        for _ in range(2):
+            try:
+                await store.create_profile(preset_profile)
+            except ProfileAlreadyExistsError as exc:
+                # Another startup may have seeded this profile. Keep its edits even
+                # if the bundled preset has since moved to a newer version.
+                existing = await store.get_profile(default_preset_id)
+                if existing is None:
+                    continue
+                if (
+                    existing.preset_id != default_preset_id
+                    or existing.provenance.get("source") != "builtin_preset"
+                    or existing.provenance.get("preset_id") != default_preset_id
+                    or existing.provenance.get("duplicated") is not True
+                ):
+                    raise ValueError(
+                        f"Cannot seed MCP profile preset '{default_preset_id}': "
+                        f"profile id '{default_preset_id}' already exists without matching preset provenance"
+                    ) from exc
+                break
+            else:
+                seeded_profile_ids = (preset_profile.id,)
+                break
         else:
-            seeded_profile_ids = (preset_profile.id,)
+            raise RuntimeError(
+                f"Cannot seed MCP profile preset '{default_preset_id}': "
+                f"profile id '{default_preset_id}' was concurrently deleted during bootstrap"
+            )
+
+    for configured in validated_profiles:
+        await store.upsert_profile(configured)
 
     resolver = AssignmentBackedProfileResolver(
         store,
