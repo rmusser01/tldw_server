@@ -1423,15 +1423,16 @@ async def test_batch_clustering_uses_runtime_credentials_for_hosted_embeddings(m
     monkeypatch.setattr(unified_pipeline, "_shared_is_test_mode", lambda: False)
     monkeypatch.delenv("RAG_BATCH_DISABLE_CLUSTERING", raising=False)
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
-    calls = _record_runtime_embeddings(monkeypatch, [[1.0, 0.0], [0.0, 1.0]])
+    calls = _record_runtime_embeddings(monkeypatch, [[1.0, 0.0], [0.0, 1.0], [1.0, 0.0]])
     monkeypatch.setattr(unified_pipeline, "unified_rag_pipeline", fake_pipeline)
 
     results = await unified_batch_pipeline(
-        ["first question", "second question"],
+        ["first question", "second question", "third question"],
+        max_concurrent=2,
         credential_runtime=runtime,
     )
 
-    assert [result.query for result in results] == ["first question", "second question"]
+    assert [result.query for result in results] == ["first question", "second question", "third question"]
     assert runtime.resolved == ["openai"]
     assert runtime.marked == [runtime.handle]
     assert [(c["provider"], c["model_id"], c["api_key"], c["api_url"], c["credentials"]) for c in calls] == [
@@ -1470,11 +1471,12 @@ async def test_batch_clustering_runtime_remote_local_uses_selected_deployment(
     monkeypatch.setattr(unified_pipeline, "_shared_is_test_mode", lambda: False)
     monkeypatch.delenv("RAG_BATCH_DISABLE_CLUSTERING", raising=False)
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
-    calls = _record_runtime_embeddings(monkeypatch, [[1.0, 0.0], [0.0, 1.0]])
+    calls = _record_runtime_embeddings(monkeypatch, [[1.0, 0.0], [0.0, 1.0], [1.0, 0.0]])
     monkeypatch.setattr(unified_pipeline, "unified_rag_pipeline", fake_pipeline)
 
     await unified_batch_pipeline(
-        ["first question", "second question"],
+        ["first question", "second question", "third question"],
+        max_concurrent=2,
         credential_runtime=runtime,
     )
 

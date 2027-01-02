@@ -294,10 +294,11 @@ async def test_media_vector_search_embeds_with_a_configured_scoped_model(rt_call
 @pytest.mark.asyncio
 async def test_batch_clustering_runs_through_the_runtime(rt_calls, clustering):
     runtime = Runtime()
-    results = await up.unified_batch_pipeline(["first question", "second question"], credential_runtime=runtime)
-    assert [result.query for result in results] == ["first question", "second question"]
+    queries = ["first question", "second question", "third question"]
+    results = await up.unified_batch_pipeline(queries, max_concurrent=2, credential_runtime=runtime)
+    assert [result.query for result in results] == queries
     assert [(c["texts"], c["provider"], c["model_id"], c["credentials"]) for c in rt_calls] == [
-        (["first question", "second question"], "openai", QUALIFIED, runtime.handle)
+        (queries, "openai", QUALIFIED, runtime.handle)
     ]
     assert runtime.marked == [runtime.handle]
 
@@ -410,7 +411,7 @@ async def _call_media(_harness):
 
 
 async def _call_clustering(_harness):
-    await up.unified_batch_pipeline(["p1 first", "p1 second"])
+    await up.unified_batch_pipeline(["p1 first", "p1 second", "p1 third"], max_concurrent=2)
 
 
 async def _call_multi_vector(_harness):
@@ -570,9 +571,9 @@ async def test_a_tagged_model_is_refused_on_the_memo_and_the_miss_path(recorders
 @pytest.mark.asyncio
 async def test_batch_clustering_degrades_on_an_admin_denied_model(denied, clustering):
     queries = ["first question", "second question", "third question"]
-    results = await up.unified_batch_pipeline(queries)
-    # Singleton clusters: merging near-duplicates needed the denied model, so every query runs.
-    assert sorted(clustering) == sorted(queries)
+    results = await up.unified_batch_pipeline(queries, max_concurrent=1)
+    # Without the optional scheduling model every distinct query still runs in input order.
+    assert clustering == queries
     assert [result.query for result in results] == queries
     assert denied == []
 
