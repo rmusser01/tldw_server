@@ -147,6 +147,8 @@ Notes
   - Invalid physical peers resolve to the safe `unknown` sentinel. If AuthNZ forwarding is also enabled, use equivalent trusted-proxy sets and compatible headers so login lockouts and RG derive the same client identity.
 - Metrics cardinality (env): `RG_METRICS_ENTITY_LABEL`: `true|false` (default `false`)
 
+Redis token windows use the quantum from ADR-056. A token reservation charges up to `per_min`, rounded up to whole quanta. A refund rounds down to whole quanta. At most 1,999 members are added per scope, in one ZADD per scope inside the admission script. The two scopes reuse the same score and member pairs. Refunds and commit adjustments remove the charged IDs in one ZREM per affected scope. Workers can settle complete member lists across versions. Upgraded workers can also recover missing IDs from partial lists in either format. A pre-upgrade worker needs the complete list for compact IDs.
+
 A reservation acquires all configured request and token windows and stream and job slots together across the caller’s active scopes. A live capacity denial leaves the caller’s other limits available. Retries of an explicit operation on a functioning Redis backend return the published handle or denial while its receipt lives. If Redis loses the receipt, the daily ledger still recognizes that operation’s completed charge. A cancelled, unpublished admission releases its own charges so a later retry can spend normally.
 
 ## Simple Middleware (default‑on)
