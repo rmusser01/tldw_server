@@ -105,8 +105,12 @@ def _json_payload_chunks(chunks: list[str]) -> list[tuple[int, dict[str, Any]]]:
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("model", "mode_used", "fallback_used"),
+    [("gpt-4o-mini", "json_schema", False), ("gpt-3.5-turbo", "json_object", True)],
+)
 async def test_stream_emits_structured_result_before_done(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, model: str, mode_used: str, fallback_used: bool
 ) -> None:
     async def fake_log_llm_usage(**_kwargs):
         return None
@@ -131,7 +135,7 @@ async def test_stream_emits_structured_result_before_done(
             "api_endpoint": "openai",
             "api_key": "test-key",
             "messages_payload": [{"role": "user", "content": "return structured"}],
-            "model": "gpt-4o-mini",
+            "model": model,
             "streaming": True,
             "response_format": {
                 "type": "json_schema",
@@ -147,7 +151,7 @@ async def test_stream_emits_structured_result_before_done(
         },
         selected_provider="openai",
         provider="openai",
-        model="gpt-4o-mini",
+        model=model,
         request_json="{}",
         request=request,
         metrics=_DummyMetrics(),
@@ -181,6 +185,7 @@ async def test_stream_emits_structured_result_before_done(
         if payload.get("validated_payload") == {"answer": "ok"}
     )
     assert structured_idx < done_idx
+    assert (payload["mode_used"], payload["fallback_used"]) == (mode_used, fallback_used)
     assert payload["validated"] is True
     assert payload["validated_payload"] == {"answer": "ok"}
 

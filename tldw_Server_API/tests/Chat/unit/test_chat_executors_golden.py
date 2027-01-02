@@ -5,8 +5,8 @@ against fixed fakes and records: the returned payload (or the raised error, or t
 persisted messages, the usage rows, the metric calls, and the order in which the stubbed collaborators
 were called. Work the executors schedule in the background (topic monitoring, audit writes, moderation
 review capture) is recorded as a sorted multiset, apart from the ordered trace. The record is compared
-with ``golden/chat_executors_golden.json``. The golden never changes after PR A: a diff is a behaviour
-change.
+with ``golden/chat_executors_golden.json``. A diff is a behaviour change: update the golden only for an
+intended one, and cite its task.
 
 Every fake goes on a ``chat_service`` name, so it stays live when code moves out of that module
 (moved code reads those names through ``chat_service``). The only stdlib patch is ``chat_service.time``,

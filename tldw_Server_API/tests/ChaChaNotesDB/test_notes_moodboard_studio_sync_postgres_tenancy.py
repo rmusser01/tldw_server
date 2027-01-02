@@ -936,7 +936,7 @@ def test_current_postgres_ordinary_runtime_still_rejects_writable_migration_vers
         "note_semantic_chunks", "note_semantic_work", "note_semantic_obsolete_vectors",
         "note_semantic_operation_receipts", "chat_dictionaries", "dictionary_entries",
         "dictionary_transform_activity", "dictionary_version_history", "persona_sessions",
-        "persona_session_transcripts", "skill_registry",
+        "persona_session_transcripts", "skill_registry", "message_metadata", "ingestion_sink_receipts",
     )
     try:
         with backend.transaction() as conn:
