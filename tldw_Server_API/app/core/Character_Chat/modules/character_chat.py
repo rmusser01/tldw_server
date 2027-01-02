@@ -1297,6 +1297,120 @@ def _finish_message_batch(
         logger.debug("Auto-tagging trigger skipped for conversation {}: {}", conversation_id, exc)
 
 
+def _character_message_payload(
+    conversation_id: str,
+    character_name: str,
+    message_content: str,
+    is_user_message: bool,
+    message_id: Optional[str] = None,
+    parent_message_id: Optional[str] = None,
+    ranking: Optional[int] = None,
+    image_data: Optional[bytes] = None,
+    image_mime_type: Optional[str] = None,
+    sender_override: Optional[str] = None,
+    original_files: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Validate text and attachments consistently for single posts and saved completions."""
+    if not conversation_id:
+        logger.error("Cannot post message: conversation_id is required.")
+        raise InputError("conversation_id is required for posting a message.")
+    if not character_name and not is_user_message and not sender_override:
+        logger.error("Cannot post character message: character_name is required.")
+        raise InputError("character_name is required for character messages.")
+
+    sender_name = sender_override or ("User" if is_user_message else character_name)
+    if not sender_name:
+        logger.error("Cannot post message: sender name could not be determined.")
+        raise InputError("sender name could not be determined for message.")
+
+    if not message_content and not image_data and not original_files:
+        logger.error("Cannot post message: Message must have text content or image data.")
+        raise InputError("Message must have text content or image data.")
+
+    # Optional preflight content size guard (mirrors DB constraints for clearer API errors)
+    if message_content:
+        max_content_len = MAX_PERSIST_CONTENT_LENGTH
+        try:
+            configured_max = settings.get("MAX_PERSIST_CONTENT_LENGTH", None)
+            if configured_max is not None:
+                max_content_len = int(configured_max)
+        except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS:
+            pass
+        if max_content_len:
+            effective_len = _content_length_for_guardrails(message_content)
+            if effective_len > max_content_len:
+                raise InputError(f"Message content exceeds maximum length of {max_content_len} characters")
+
+    # Optional preflight image size guard (mirrors DB constraints for clearer API errors)
+    if image_data is not None:
+        try:
+            max_bytes = int(settings.get("MAX_MESSAGE_IMAGE_BYTES", 5 * 1024 * 1024))
+        except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS:
+            max_bytes = 5 * 1024 * 1024
+        raw = image_data.tobytes() if isinstance(image_data, memoryview) else image_data
+        if isinstance(raw, (bytes, bytearray)) and len(raw) > max_bytes:
+            raise InputError(f"Image attachment exceeds maximum size of {max_bytes} bytes")
+
+    return {
+        "id": message_id,
+        "conversation_id": conversation_id,
+        "sender": sender_name,
+        "content": message_content,
+        "parent_message_id": parent_message_id,
+        "ranking": ranking,
+        "image_data": image_data,
+        "image_mime_type": image_mime_type,
+    }
+
+
+def post_character_completion(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    *,
+    character_name: str,
+    user_message: str | None,
+    assistant_message: str,
+    tool_calls: list | None,
+    metadata_extra: dict[str, Any],
+    owner_user_id: int | str,
+) -> tuple[str | None, str]:
+    """Commit an optional user message, the reply, and its required metadata together."""
+    user = (
+        _character_message_payload(conversation_id, character_name, user_message, True, sender_override="user")
+        if user_message
+        else None
+    )
+    # The caller validates tool-only answers. Their action lives entirely in metadata.
+    assistant = _character_message_payload(conversation_id, character_name, assistant_message or " ", False)
+    store = db.message_store
+    user_id = None
+    # Match the quota-before-transaction lock order of standalone user posts.
+    try:
+        with get_message_publication_lock(conversation_id), db.transaction() as conn:
+            count = store.count_messages_for_conversation(conversation_id)
+            check_message_limit(conversation_id, count + (2 if user else 1))
+            if user:
+                user_id = store.add_message(user, conn=conn)
+                if not user_id:
+                    raise CharacterTurnWriteError("user")
+                assistant["parent_message_id"] = user_id
+            assistant_id = store.add_message(assistant, conn=conn)
+            if not assistant_id:
+                raise CharacterTurnWriteError("assistant")
+            if not store.add_message_metadata(
+                assistant_id,
+                tool_calls=tool_calls,
+                extra=metadata_extra,
+                conn=conn,
+            ):
+                raise CharactersRAGDBError("Failed to save character completion metadata")
+    except (sqlite3.Error, BackendDatabaseError) as exc:
+        raise CharactersRAGDBError("Failed to save character completion") from exc
+
+    _finish_message_batch(db, conversation_id, owner_user_id)
+    return user_id, assistant_id
+
+
 def post_message_to_conversation(
     db: CharactersRAGDB,
     conversation_id: str,
@@ -1327,58 +1441,20 @@ def post_message_to_conversation(
     savepoints and must not be caught followed by a partial commit.
     """
 
-    if not conversation_id:
-        logger.error("Cannot post message: conversation_id is required.")
-        raise InputError("conversation_id is required for posting a message.")
-    if not character_name and not is_user_message and not sender_override:
-        logger.error("Cannot post character message: character_name is required.")
-        raise InputError("character_name is required for character messages.")
-
-    sender_name = sender_override or ("User" if is_user_message else character_name)
-    if not sender_name:
-        logger.error("Cannot post message: sender name could not be determined.")
-        raise InputError("sender name could not be determined for message.")
-
-    if not message_content and not image_data and not original_files:
-        logger.error("Cannot post message: Message must have text content or image data.")
-        raise InputError("Message must have text content or image data.")
-
-    # Optional preflight content size guard (mirrors DB constraints for clearer API errors)
-    if message_content:
-        max_content_len = MAX_PERSIST_CONTENT_LENGTH
-        try:
-            configured_max = settings.get("MAX_PERSIST_CONTENT_LENGTH", None)
-            if configured_max is not None:
-                max_content_len = int(configured_max)
-        except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS:
-            pass
-        if max_content_len:
-            effective_len = _content_length_for_guardrails(message_content)
-            if effective_len > max_content_len:
-                raise InputError(
-                    f"Message content exceeds maximum length of {max_content_len} characters"
-                )
-
-    # Optional preflight image size guard (mirrors DB constraints for clearer API errors)
-    if image_data is not None:
-        try:
-            max_bytes = int(settings.get("MAX_MESSAGE_IMAGE_BYTES", 5 * 1024 * 1024))
-        except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS:
-            max_bytes = 5 * 1024 * 1024
-        raw = image_data.tobytes() if isinstance(image_data, memoryview) else image_data
-        if isinstance(raw, (bytes, bytearray)) and len(raw) > max_bytes:
-            raise InputError(f"Image attachment exceeds maximum size of {max_bytes} bytes")
-
-    msg_payload: dict[str, str | int | bytes | list[dict[str, Any]] | None] = {
-        "id": message_id,
-        "conversation_id": conversation_id,
-        "sender": sender_name,
-        "content": message_content,
-        "parent_message_id": parent_message_id,
-        "ranking": ranking,
-        "image_data": image_data,
-        "image_mime_type": image_mime_type,
-    }
+    msg_payload = _character_message_payload(
+        conversation_id,
+        character_name,
+        message_content,
+        is_user_message,
+        message_id=message_id,
+        parent_message_id=parent_message_id,
+        ranking=ranking,
+        image_data=image_data,
+        image_mime_type=image_mime_type,
+        sender_override=sender_override,
+        original_files=original_files,
+    )
+    sender_name = msg_payload["sender"]
 
     if conn is not None:
         require_managed_transaction_connection(db, conn)

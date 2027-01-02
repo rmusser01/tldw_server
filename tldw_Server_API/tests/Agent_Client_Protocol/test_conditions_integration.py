@@ -103,8 +103,11 @@ async def test_expired_policy_skipped():
 
 
 @pytest.mark.asyncio
-async def test_valid_policy_applies():
+async def test_valid_policy_applies(monkeypatch):
     """A policy with valid conditions should apply its rules."""
+    from tldw_Server_API.app.core.Agent_Client_Protocol import policy_conditions
+
+    monkeypatch.setattr(policy_conditions, "_utcnow", lambda: _NOW)
     from tldw_Server_API.app.core.Agent_Client_Protocol.governance_filter import GovernanceFilter
 
     bus = _make_bus()

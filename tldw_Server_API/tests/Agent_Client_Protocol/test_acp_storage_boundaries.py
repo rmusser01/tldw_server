@@ -52,8 +52,11 @@ async def test_metadata_read_cost_and_runtime_fingerprint(tmp_path, monkeypatch)
     runner = ACPRunnerClient(ACPRunnerConfig(command="unused"))
     monkeypatch.setattr(admin_acp_sessions_service, "_store", store)
     monkeypatch.setattr(ACP_Audit_DB, "_audit_db", ACPAuditDB(str(tmp_path / "audit.db")))
-    snapshot = SimpleNamespace(policy_snapshot_fingerprint="current")
+    import time
+
+    snapshot = SimpleNamespace(policy_snapshot_fingerprint="current", user_id=711)
     runner._runtime_policy_snapshots["long"] = snapshot
+    runner._policy_deadlines["long"] = time.monotonic() + 60.0
     for _ in range(6):
         await endpoints._enforce_acp_prompt_guards(session_id="long", user_id=711)
         assert await runner._get_runtime_policy_snapshot("long") is snapshot
