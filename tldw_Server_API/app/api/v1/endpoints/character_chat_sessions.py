@@ -3773,11 +3773,11 @@ def _inject_character_memory_from_db(
     """
     from tldw_Server_API.app.api.v1.endpoints.character_memory import _persona_id_for_character
 
-    persona_id = _persona_id_for_character(character_id)
     try:
         rows = db.list_persona_memory_entries(
             user_id=user_id,
-            persona_id=persona_id,
+            persona_id=_persona_id_for_character(character_id),
+            include_character_aliases=True,
             include_archived=False,
             include_deleted=False,
             limit=200,
@@ -3864,7 +3864,12 @@ def _maybe_trigger_character_memory_extraction(
         try:
             persona_id = get_or_create_character_persona_profile(db, character_id, char_name, user_id)
             existing = db.list_persona_memory_entries(
-                user_id=user_id, persona_id=persona_id, include_archived=True, include_deleted=False, limit=1000,
+                user_id=user_id,
+                persona_id=persona_id,
+                include_character_aliases=True,
+                include_archived=True,
+                include_deleted=False,
+                limit=1000,
             )
             messages = db.message_store.get_recent_memory_messages(chat_id, 50, conversation_client_id=conversation["client_id"])
             if not messages:

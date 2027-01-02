@@ -5,7 +5,7 @@ import asyncio
 import json
 import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from loguru import logger
@@ -117,6 +117,7 @@ class PromptExecutor:
         test_inputs: dict[str, Any],
         model_config: dict[str, Any],
         *,
+        expected_project_id: int | None = None,
         api_key_override: Optional[str] = None,
         app_config: Optional[dict[str, Any]] = None,
         credentials_resolved: bool = False,
@@ -140,6 +141,9 @@ class PromptExecutor:
         try:
             # Get prompt details
             prompt = self._get_prompt(prompt_id)
+            # Credential resolution can yield between project authorization and this read.
+            if expected_project_id is not None and (not prompt or prompt.get("project_id") != expected_project_id):
+                return {"success": False, "error_code": "prompt_not_found"}
             if not prompt:
                 raise ValueError(f"Prompt {prompt_id} not found")
 
@@ -193,7 +197,7 @@ class PromptExecutor:
                     "assembled_messages": prompt_request.get("assembled_messages", []),
                     "temperature": model_config.get("parameters", {}).get("temperature"),
                     "max_tokens": model_config.get("parameters", {}).get("max_tokens"),
-                    "timestamp": datetime.utcnow().isoformat()
+                    "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
                 }
             }
 
@@ -216,7 +220,7 @@ class PromptExecutor:
                 "provider": model_config.get("provider"),
                 "execution_time_ms": execution_time,
                 "metadata": {
-                    "timestamp": datetime.utcnow().isoformat()
+                    "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
                 }
             }
 
@@ -858,6 +862,7 @@ class PromptExecutor:
         model: str = "gpt-3.5-turbo",
         parameters: Optional[dict[str, Any]] = None,
         *,
+        expected_project_id: int | None = None,
         api_key_override: Optional[str] = None,
         app_config: Optional[dict[str, Any]] = None,
         credentials_resolved: bool = False,
@@ -887,6 +892,7 @@ class PromptExecutor:
             prompt_id,
             inputs,
             model_config,
+            expected_project_id=expected_project_id,
             api_key_override=api_key_override,
             app_config=app_config,
             credentials_resolved=credentials_resolved,
