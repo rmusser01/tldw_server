@@ -308,3 +308,32 @@ async def test_no_estimates_or_queue_time_and_zero_temperature(isolated_db, monk
     )
     assert result["usage"] == {"latency_ms": 125.0}
     assert isolated_db.get_test_run(result["id"])["model_params"]["temperature"] == 0.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["exact", "deferred", "grading_failure"])
+async def test_ablation_stops_if_case_removed_after_inference(prompt_studio_dual_backend_db, monkeypatch, phase):
+    """A successful model call cannot authorize grading or writing a removed case."""
+    _, db = prompt_studio_dual_backend_db
+    data = selection(db)
+    case_id = data["test_case_ids"][0]
+    if phase != "exact":
+        case_id = db.create_test_case(
+            data["project_id"], "Program", inputs={"q": "evaluate"}, expected_outputs={"runner": "python"}
+        )["id"]
+
+    async def after_inference():
+        if phase != "grading_failure":
+            db.delete_test_case(case_id)
+
+    def grade(*args, **kwargs):
+        if phase != "grading_failure":
+            pytest.fail("Graded a removed case")
+        db.delete_test_case(case_id)
+        raise ValueError("Grading failed")
+
+    monkeypatch.setattr(StudioRunner, "_call_adapter", lambda *a, **k: "answer")
+    monkeypatch.setattr(ProgramEvaluator, "evaluate", grade)
+    monkeypatch.setattr(db, "create_test_run", lambda **k: pytest.fail("Recorded a removed case"))
+    with pytest.raises(ValueError, match="project"):
+        await execute(db, binding(data, case_id), on_provider_success=after_inference)

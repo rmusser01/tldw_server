@@ -26,6 +26,7 @@ from ....core.Provider_Credentials.provider_credential_runtime import (
     is_runtime_issued_provider_call_credentials,
 )
 from ....core.testing import is_test_mode
+from .execution_selection import execution_selection, stored_case_ids
 from .gateway_call import call_prompt_studio_llm
 from .optimization_budget import OptimizationTokenBudget
 from .test_runner import TestRunner
@@ -133,21 +134,18 @@ class EvaluationManager:
         This method powers both synchronous and background evaluation paths so
         scoring behavior remains consistent with optimizers via TestRunner.
         """
-        prompt = self.db.get_prompt(prompt_id)
-        if not prompt or prompt.get("deleted"):
-            raise ValueError(f"Prompt {prompt_id} not found")
-
-        if test_case_ids:
-            test_cases = self.db.get_test_cases_by_ids(test_case_ids)
-            if not test_cases:
-                raise ValueError("No valid test cases provided for evaluation")
-        else:
-            test_cases = []
-
         evaluation_record = self.db.get_evaluation(evaluation_id)
         if not evaluation_record:
             raise ValueError(f"Evaluation {evaluation_id} not found")
 
+        if evaluation_record.get("prompt_id") != prompt_id:
+            raise ValueError("Prompt does not match the persisted evaluation")
+        saved_ids = stored_case_ids(evaluation_record.get("test_case_ids"), require_unique=True)
+        if saved_ids is None or saved_ids != stored_case_ids(test_case_ids):
+            raise ValueError("Requested test cases do not match the persisted evaluation")
+        prompt, test_cases = execution_selection(
+            self.db, prompt_id, saved_ids, project_id=evaluation_record.get("project_id")
+        )
         eval_uuid = evaluation_record.get("uuid")
         _log = logger.bind(
             ps_component="evaluation_manager",
@@ -227,7 +225,7 @@ class EvaluationManager:
         test_run_ids: list[int] = []
         t0 = time.perf_counter()
         for test_case in test_cases:
-            test_id = int(test_case.get("id"))
+            test_id = int(test_case["id"])
             try:
                 t_case0 = time.perf_counter()
                 run_result = await runner.run_single_test(
@@ -363,10 +361,8 @@ class EvaluationManager:
         model_configs: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Create and run an evaluation asynchronously."""
-        prompt = self.db.get_prompt(prompt_id)
-        if not prompt or prompt.get("deleted"):
-            raise ValueError(f"Prompt {prompt_id} not found")
-
+        prompt, test_cases = execution_selection(self.db, prompt_id, test_case_ids)
+        test_case_ids = [int(case["id"]) for case in test_cases]
         evaluation_record = self.db.create_evaluation(
             prompt_id=prompt_id,
             project_id=prompt.get("project_id"),

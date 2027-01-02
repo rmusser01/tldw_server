@@ -30,3 +30,17 @@ def unservable_stub_methods(stub_cls: type) -> list[str]:
             continue
         missing.append(name)
     return missing
+
+
+class OptimizationSelectionStub:
+    """Minimal live project rows for engine tests that replace optimizer dispatch."""
+
+    @staticmethod
+    def get_prompt(prompt_id: int) -> dict[str, int]:
+        """Provide the prompt belonging to the test optimization."""
+        return {"id": prompt_id, "project_id": 7}
+
+    @staticmethod
+    def get_test_case(test_case_id: int) -> dict[str, int]:
+        """Provide the case belonging to the test optimization."""
+        return {"id": test_case_id, "project_id": 7}

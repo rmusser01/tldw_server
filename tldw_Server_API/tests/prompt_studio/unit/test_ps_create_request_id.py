@@ -76,7 +76,7 @@ def test_create_optimization_includes_request_id_in_job_payload(app, monkeypatch
 
     client = TestClient(app)
     body = {
-        "project_id": 1,
+        "project_id": 321,
         "initial_prompt_id": 1,
         "optimization_config": {
             "optimizer_type": "iterative",

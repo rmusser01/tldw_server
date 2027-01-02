@@ -148,6 +148,11 @@ test_case = manager.create_test_case(
 ```
 
 ### 5. Run Evaluation
+
+Select a live prompt and test cases from the same project. A missing, deleted or unrelated case rejects the entire batch before the first model call. Simple test runs, evaluations, full optimization requests and strategy comparisons check an explicit project against the prompt. The legacy simple optimization wizard derives the project from the prompt and accepts its old project field as a compatibility hint only. Optimization workers check the saved selection again before dispatch.
+
+Evaluations save each selected test case once, in first-requested order. Resuming an evaluation requires the same prompt and ordered cases as the saved record. A queued project ID must also match that record. Duplicate or fractional case IDs in a saved selection prevent evaluation resume and optimization execution. Direct test batches keep the caller’s original order and repetitions throughout the run.
+
 ```python
 from prompt_studio.test_runner import TestRunner
 

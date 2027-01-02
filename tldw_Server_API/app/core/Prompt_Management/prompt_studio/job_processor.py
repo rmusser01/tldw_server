@@ -37,6 +37,10 @@ from .test_runner import TestRunner
 ########################################################################################################################
 # Job Processor
 
+class _StaleEvaluationJob(ValueError):
+    """The queued selection does not identify the saved evaluation."""
+
+
 class JobProcessor:
     """Processes different types of Prompt Studio jobs."""
 
@@ -225,6 +229,8 @@ class JobProcessor:
             optimization.get("test_case_ids"),
             label="test case",
         )
+        if "project_id" in payload and self._positive_id(payload["project_id"], label="queued project") != project_id:
+            raise ValueError("Queued project does not match the persisted optimization project")
         if "initial_prompt_id" in payload:
             queued_prompt_id = self._positive_id(
                 payload.get("initial_prompt_id"),
@@ -441,9 +447,41 @@ class JobProcessor:
     ) -> dict[str, Any]:
         """Grade the persisted case/model matrix, preserving terminal records on replay."""
         evaluation_id = entity_id
+        # A malformed queue entry cannot establish which evaluation to update.
+        queued_project = (
+            self._positive_id(payload["project_id"], label="queued project") if "project_id" in payload else None
+        )
+        queued_prompt = (
+            self._positive_id(payload["prompt_id"], label="queued prompt")
+            if payload.get("prompt_id") is not None else None
+        )
+        queued_cases = (
+            self._positive_id_list(payload["test_case_ids"], label="queued test case")
+            if "test_case_ids" in payload else None
+        )
+        queued_models = (
+            self._model_config_list(payload["model_configs"], label="queued model config")
+            if "model_configs" in payload else None
+        )
         evaluation = self.db.get_evaluation(evaluation_id)
         if not evaluation:
-            raise ValueError(f"Evaluation {evaluation_id} not found")
+            raise _StaleEvaluationJob(f"Evaluation {evaluation_id} not found")
+        if queued_project is not None and queued_project != self._positive_id(
+            evaluation.get("project_id"), label="project"
+        ):
+            raise _StaleEvaluationJob("Queued project does not match the persisted evaluation project")
+        if queued_prompt is not None and queued_prompt != self._positive_id(
+            evaluation.get("prompt_id"), label="prompt"
+        ):
+            raise _StaleEvaluationJob("Queued prompt does not match the persisted evaluation prompt")
+        if queued_cases is not None and queued_cases != self._positive_id_list(
+            evaluation.get("test_case_ids"), label="test case"
+        ):
+            raise _StaleEvaluationJob("Queued test case snapshot does not match the persisted evaluation")
+        if queued_models is not None and queued_models != self._model_config_list(
+            evaluation.get("model_configs"), label="model config"
+        ):
+            raise _StaleEvaluationJob("Queued model config snapshot does not match the persisted evaluation")
         if evaluation.get("status") in {"completed", "cancelled"}:
             return {
                 "evaluation_id": evaluation_id,
@@ -456,61 +494,26 @@ class JobProcessor:
 
         test_runs: list[dict[str, Any]] = []
         try:
-            prompt_id = payload.get("prompt_id")
             with log_context(
                 ps_component="job_processor",
                 ps_job_kind="evaluation",
                 request_id=payload.get("request_id") or new_request_id(),
                 evaluation_id=evaluation_id,
-                prompt_id=evaluation.get("prompt_id"),
+                prompt_id=queued_prompt if queued_prompt is not None else evaluation.get("prompt_id"),
                 job_id=payload.get("job_id"),
             ):
-                project_id = self._positive_id(
-                    evaluation.get("project_id"),
-                    label="project",
-                )
-                persisted_prompt_id = self._positive_id(
-                    evaluation.get("prompt_id"),
-                    label="prompt",
-                )
-                if prompt_id is not None and self._positive_id(
-                    prompt_id,
-                    label="queued prompt",
-                ) != persisted_prompt_id:
-                    raise ValueError(
-                        "Queued prompt does not match the persisted evaluation prompt"
-                    )
-                prompt_id = persisted_prompt_id
-                persisted_test_case_ids = self._positive_id_list(
-                    evaluation.get("test_case_ids"),
-                    label="test case",
-                )
-                if "test_case_ids" in payload:
-                    queued_test_case_ids = self._positive_id_list(
-                        payload.get("test_case_ids"),
-                        label="queued test case",
-                    )
-                    if queued_test_case_ids != persisted_test_case_ids:
-                        raise ValueError(
-                            "Queued test case snapshot does not match the "
-                            "persisted evaluation"
-                        )
-                test_case_ids = persisted_test_case_ids
-
-                persisted_model_configs = self._model_config_list(
-                    evaluation.get("model_configs"),
-                    label="model config",
-                )
-                if "model_configs" in payload:
-                    queued_model_configs = self._model_config_list(
-                        payload.get("model_configs"),
-                        label="queued model config",
-                    )
-                    if queued_model_configs != persisted_model_configs:
-                        raise ValueError(
-                            "Queued model config snapshot does not match the "
-                            "persisted evaluation"
-                        )
+                project_id = self._positive_id(evaluation.get("project_id"), label="project")
+                if queued_project is not None and queued_project != project_id:
+                    raise _StaleEvaluationJob("Queued project does not match the persisted evaluation project")
+                prompt_id = self._positive_id(evaluation.get("prompt_id"), label="prompt")
+                if queued_prompt is not None and queued_prompt != prompt_id:
+                    raise _StaleEvaluationJob("Queued prompt does not match the persisted evaluation prompt")
+                test_case_ids = self._positive_id_list(evaluation.get("test_case_ids"), label="test case")
+                if queued_cases is not None and queued_cases != test_case_ids:
+                    raise _StaleEvaluationJob("Queued test case snapshot does not match the persisted evaluation")
+                persisted_model_configs = self._model_config_list(evaluation.get("model_configs"), label="model config")
+                if queued_models is not None and queued_models != persisted_model_configs:
+                    raise _StaleEvaluationJob("Queued model config snapshot does not match the persisted evaluation")
                 if not test_case_ids:
                     raise ValueError("Evaluation requires at least one test case")
                 # Normalize the whole snapshot before the first billable call.
@@ -521,7 +524,13 @@ class JobProcessor:
                     model_configs.append(
                         normalize_optimization_model_config(selection, allow_default=True, reject_sensitive=True)
                     )
-
+                logger.info(
+                    "PS evaluation.start evaluation_id={} prompt_id={} test_cases={} models={}",
+                    evaluation_id,
+                    prompt_id,
+                    len(test_case_ids),
+                    len(model_configs),
+                )
                 self._require_prompt_in_project(prompt_id, project_id)
                 for test_case_id in test_case_ids:
                     self._require_test_case_in_project(test_case_id, project_id)
@@ -594,6 +603,9 @@ class JobProcessor:
                 )
                 return result
 
+        except _StaleEvaluationJob:
+            # The queue entry failed, but the saved evaluation may still be valid.
+            raise
         except Exception as e:
             logger.error(
                 "PS evaluation.error evaluation_id={} error_type={}",

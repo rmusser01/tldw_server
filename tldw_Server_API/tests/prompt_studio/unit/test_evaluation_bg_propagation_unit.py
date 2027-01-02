@@ -3521,7 +3521,9 @@ async def test_prompt_studio_zero_case_evaluation_does_not_mark_credentials() ->
     async def _mark_success() -> None:
         marks.append("mark")
 
-    result = await EvaluationManager(_SnapshotDb()).run_evaluation_with_existing_record(
+    db = _SnapshotDb()
+    db.evaluation["test_case_ids"] = []
+    result = await EvaluationManager(db).run_evaluation_with_existing_record(
         evaluation_id=17,
         prompt_id=1,
         test_case_ids=[],
