@@ -857,7 +857,8 @@ async def preview_retention_policy(
             current_days=payload.current_days,
             days=payload.days,
         )
-        signature = svc_build_retention_preview_signature(
+        signature = await asyncio.to_thread(
+            svc_build_retention_preview_signature,
             principal=principal,
             policy_key=policy_key,
             current_days=int(preview["current_days"]),
