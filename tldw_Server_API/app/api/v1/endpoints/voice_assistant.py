@@ -608,6 +608,7 @@ async def validate_voice_command(
         command,
         db=db,
         persona_id=persona_id,
+        user_id=current_user.id,
     )
 
     steps = [VoiceCommandValidationStep(**s) for s in raw_steps]

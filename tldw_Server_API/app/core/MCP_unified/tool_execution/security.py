@@ -1947,6 +1947,7 @@ class ToolExecutionSecurity:
         *,
         idempotency_key: str | None = None,
         dry_run: bool = False,
+        validate_arguments: bool = True,
     ) -> _CheckedToolCall:
         """Apply pre-approval policy and argument checks without preparing an execution."""
 
@@ -2107,7 +2108,7 @@ class ToolExecutionSecurity:
         idempotency_cache_key = None
         try:
             cfg = self.dependencies.config_provider()
-            if (dry_run or getattr(cfg, "validate_input_schema", False)) and isinstance(tool_def, dict):
+            if validate_arguments and (dry_run or getattr(cfg, "validate_input_schema", False)) and isinstance(tool_def, dict):
                 schema = tool_def.get("inputSchema") or {}
                 try:
                     self.validate_input_schema(schema, tool_args)
@@ -2126,13 +2127,14 @@ class ToolExecutionSecurity:
                     raise ValueError(
                         "Write-capable tool requires module.validate_tool_arguments override"
                     )
-                # Run validator
-                try:
-                    module.validate_tool_arguments(tool_name, tool_args)
-                except self._noncritical_exceptions as ve:
-                    with contextlib.suppress(self._noncritical_exceptions):
-                        self.metrics.record_tool_invalid_params(getattr(module, "name", "unknown"), str(tool_name))
-                    raise ValueError(f"Invalid parameters for tool {tool_name}: {ve}") from ve
+                if validate_arguments:
+                    # Run validator
+                    try:
+                        module.validate_tool_arguments(tool_name, tool_args)
+                    except self._noncritical_exceptions as ve:
+                        with contextlib.suppress(self._noncritical_exceptions):
+                            self.metrics.record_tool_invalid_params(getattr(module, "name", "unknown"), str(tool_name))
+                        raise ValueError(f"Invalid parameters for tool {tool_name}: {ve}") from ve
 
                 if normalized_idempotency_key and not dry_run:
                     make_idempotency_cache_key = self._prepare_callback(
