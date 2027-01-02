@@ -375,6 +375,7 @@ export const isServicePromptRequestPath = (
   if (pathname === "/api/v1/flashcards/review" || pathname === "/api/v1/flashcards/review-sessions/end") return true
   if (["/api/v1/flashcards", "/api/v1/flashcards/decks", "/api/v1/flashcards/generate", "/api/v1/flashcards/assets", "/api/v1/flashcards/bulk"].includes(pathname)) return true
   if (/^\/api\/v1\/chats\/[^/]+\/(?:completions\/persist|complete-v2|roleplay\/messages)$/.test(pathname)) return true
+  if (/^\/api\/v1\/chats\/[^/]+\/messages\/[^/]+\/alternatives$/.test(pathname)) return true
   if (pathname === "/api/v1/chats/") return true
   if (/^\/api\/v1\/chat\/conversations\/[^/]+\/history\/(?:selection|legacy-projection)$/.test(pathname)) return true
   if (/^\/api\/v1\/chats\/[^/]+\/completions\/persist$/.test(pathname)) return true

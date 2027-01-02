@@ -5840,5 +5840,89 @@
   },
   "tts_preferences_temporary": {
     "message": "These choices are temporary. Switch backends to restore remembered choices."
+  },
+  "actions_guidedRewrite": {
+    "message": "Guided rewrite"
+  },
+  "guidedRewrite_incomplete": {
+    "message": "Could not get a complete, different version. Your original is unchanged. Try another direction."
+  },
+  "guidedRewrite_requestFailed": {
+    "message": "The model request failed. Your original is unchanged."
+  },
+  "guidedRewrite_saveUnconfirmed": {
+    "message": "Could not confirm the save. Retry to check the same alternative, or reopen the chat before starting another rewrite."
+  },
+  "guidedRewrite_savedNotOpened": {
+    "message": "The alternative was saved. Reopen the chat to select it from the response arrows."
+  },
+  "guidedRewrite_chatChanged": {
+    "message": "The active chat changed. Reopen the message to start a new review."
+  },
+  "guidedRewrite_syncUnsupported": {
+    "message": "The alternative was not saved. Rewrites are unavailable while Sync is active for your account or its state cannot be checked. Copy the text if you want to keep it."
+  },
+  "guidedRewrite_saveNotAllowed": {
+    "message": "The alternative was not saved. This chat has reached its message limit, or your account cannot change it. Copy the text if you want to keep it."
+  },
+  "guidedRewrite_saveStale": {
+    "message": "The alternative was not saved. This chat or message has changed. Copy the text if you want to keep it, then reopen the chat."
+  },
+  "guidedRewrite_model": {
+    "message": "Model:"
+  },
+  "guidedRewrite_greetingScope": {
+    "message": "It receives only this greeting and your direction. Later turns stay with the original."
+  },
+  "guidedRewrite_replyScope": {
+    "message": "It receives only this reply and your direction. Later turns stay with the original."
+  },
+  "guidedRewrite_chooseModel": {
+    "message": "Choose a chat model before requesting a rewrite."
+  },
+  "guidedRewrite_original": {
+    "message": "Original"
+  },
+  "guidedRewrite_alternative": {
+    "message": "Alternative"
+  },
+  "guidedRewrite_direction": {
+    "message": "Direction"
+  },
+  "guidedRewrite_directionExample": {
+    "message": "Keep the warning, but make the captain sound reluctant."
+  },
+  "guidedRewrite_saving": {
+    "message": "Saving alternative…"
+  },
+  "guidedRewrite_previewing": {
+    "message": "Preparing preview…"
+  },
+  "guidedRewrite_continueNotice": {
+    "message": "After you save, this chat continues from the alternative. The original stays available from the response arrows. To continue the original instead, open its latest character reply and choose New Branch."
+  },
+  "guidedRewrite_tryAgain": {
+    "message": "Try again"
+  },
+  "guidedRewrite_preview": {
+    "message": "Preview rewrite"
+  },
+  "guidedRewrite_retrySave": {
+    "message": "Retry save"
+  },
+  "guidedRewrite_save": {
+    "message": "Save and use alternative"
+  },
+  "guidedRewrite_chooseSpecificModel": {
+    "message": "Select a specific chat model and provider before rewriting."
+  },
+  "guidedRewrite_replyChanged": {
+    "message": "The selected reply changed. Open it again to start a rewrite."
+  },
+  "guidedRewrite_saveNotAccepted": {
+    "message": "Could not confirm the save."
+  },
+  "guidedRewrite_saveUnknown": {
+    "message": "Could not confirm whether the alternative was saved. Copy the text if you want to keep it, then reopen the chat and check the response arrows before trying again."
   }
 }
