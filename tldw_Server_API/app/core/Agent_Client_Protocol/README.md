@@ -2,6 +2,16 @@
 
 Agent_Client_Protocol is the server-side integration layer for ACP-compatible coding and automation agents. It loads agent profiles and runner configuration, starts local or sandboxed runner sessions, streams structured agent events over HTTP/SSE/WebSocket, gates tool calls through permission policy, and adapts MCP transports so ACP sessions can expose tools and artifacts through the API.
 
+## Incoming ACP messages
+
+Local stdio and sandbox stdout accept one UTF-8 JSON object per line. The
+`ACP_STREAM_BUFFER_MAX_BYTES` limit defaults to 1 MiB per encoded object,
+including surrounding whitespace and excluding LF or CRLF. A delivery can
+contain several messages. A frame may span multiple deliveries. The local
+stdio reader also accepts a complete last object at EOF. Blank lines are
+ignored. Invalid or oversized messages end the connection and fail pending
+calls. The native ACP runner has a fixed 1 MiB limit.
+
 ## Start Here
 
 - `agent_registry.py` loads global YAML agent profiles, persists dynamic registrations, and reports runtime availability.
