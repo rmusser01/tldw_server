@@ -357,12 +357,17 @@ gh variable get MERGE_QUEUE
    already started.
 3. To push more work, disarm first (`gh pr merge <n> --disable-auto`), push, then arm again. Re-arming puts the PR at
    the back of the line.
-4. The queue approves an updated PR's required gate run (`required-checks.yml`'s) itself; approving it by hand is harmless.
+4. To fast-track an urgent armed PR (or group of PRs) ahead of normal FIFO order, add the `queue:priority` label.
+   Priority-labeled armed PRs sort ahead of unlabeled PRs while preserving oldest-armed FIFO order within each tier
+   (and batch planning pulls from the front of that priority-sorted line). The label stays on the PR across eviction
+   and re-arming until removed (so re-arming places it at the back of the priority tier). Adding a label does not wake
+   the queue by itself: the next push to `dev` or any arm/disarm event picks it up.
+5. The queue approves an updated PR's required gate run (`required-checks.yml`'s) itself; approving it by hand is harmless.
    It judges every `All required checks pass (v…)` the dev ruleset names, so a ruleset that lists two versions
    during a version bump is judged on both, as GitHub does. Never dispatch
    a required gate by hand to unblock a PR: a dispatched run's check does not count toward the PR's required statuses,
    so the PR stays blocked.
-5. An evicted PR gets one comment saying why (conflicts, a gate failed twice, a gate run GitHub would not re-run or
+6. An evicted PR gets one comment saying why (conflicts, a gate failed twice, a gate run GitHub would not re-run or
    approve, a gate kept being cancelled, a gate run waiting for someone else's approval, `dev` changed workflow files,
    auto-merge did not fire). Fix the cause and arm
    again.

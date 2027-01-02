@@ -58,13 +58,14 @@ def _clean_env(monkeypatch, tmp_path):
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
 
 
-def _node(number, *, state="BEHIND", head=None, armed=True, draft=False, author="User", ref=None):
+def _node(number, *, state="BEHIND", head=None, armed=True, draft=False, author="User", ref=None, labels=()):
     return {
         "number": number, "id": f"PR_{number}", "isDraft": draft, "headRefOid": head or _sha(number),
         "headRefName": ref or f"feat/{number}", "mergeStateStatus": state,
         "author": {"__typename": author}, "headRepository": {"nameWithOwner": mq.REPO},
         "autoMergeRequest": {"enabledAt": f"2026-11-30T0{min(number, 9)}:00:00Z"} if armed else None,
         "commits": {"nodes": [{"commit": {"committedDate": "2026-11-30T00:00:00Z"}}]},
+        "labels": {"nodes": [{"name": name} for name in labels]},
     }
 
 
@@ -1361,3 +1362,20 @@ def test_a_hand_over_still_waiting_after_an_hour_is_a_warning(minutes, warned):
     if warned:
         assert "run 4242 has waited 61 minutes" in warnings[0] and "merge-queue environment" in warnings[0]
     assert {c[2]["inputs[wait_run]"] for c in gh.calls if c[0] == "dispatch"} == {"watch-4242"}
+
+
+def test_batch_planning_prioritizes_queue_priority_labeled_prs_ahead_of_older_fifo():
+    gh = FakeBatchGh(
+        [
+            _node(1),
+            _node(2),
+            _node(3, labels=(mq.PRIORITY_LABEL,)),
+            _node(4, labels=(mq.PRIORITY_LABEL, "Watchlists")),
+        ],
+        **_qualified(1, 2, 3, 4),
+    )
+    decisions = _advance(gh, max_size=2)
+    assert [(n, a.kind) for n, a in decisions] == [(3, "batch")]
+    assert decisions[0][1].reason == "built: #3, #4"
+    manifest = mb.parse_manifest(_open_pull(gh)["body"])
+    assert [m.number for m in manifest.members] == [3, 4]

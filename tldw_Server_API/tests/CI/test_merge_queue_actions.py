@@ -61,7 +61,7 @@ def _no_real_run_id(monkeypatch):
 
 
 def _node(number, *, head=OLD, armed="2026-10-04T10:00:00Z", state="BEHIND", repo=None, draft=False,
-          committed="2026-10-04T09:00:00Z", ref=None, author="User"):
+          committed="2026-10-04T09:00:00Z", ref=None, author="User", labels=()):
     return {
         "number": number, "id": f"PR_{number}", "isDraft": draft, "headRefOid": head,
         "headRefName": ref or f"feat/{number}", "mergeStateStatus": state,
@@ -69,6 +69,7 @@ def _node(number, *, head=OLD, armed="2026-10-04T10:00:00Z", state="BEHIND", rep
         "headRepository": {"nameWithOwner": repo or mq.REPO},
         "autoMergeRequest": {"enabledAt": armed} if armed else None,
         "commits": {"nodes": [{"commit": {"committedDate": committed}}]},
+        "labels": {"nodes": [{"name": name} for name in labels]},
     }
 
 
@@ -2366,3 +2367,36 @@ def test_failed_disarm_of_still_armed_front_never_advances_to_the_next_pr():
         _run(gh)
     assert ("disarm", "PR_1") in gh.calls  # nosec B101 - Pytest queue-authentication and departure regression assertion.
     assert not any(c[0] in ("rebase", "disarm") and c[1] == "PR_2" for c in gh.calls)  # nosec B101 - Pytest queue-authentication and departure regression assertion.
+
+
+def test_parse_pr_reads_labels_and_handles_missing_labels():
+    assert "labels(first: 100)" in mq.PR_FIELDS
+    labeled = mq._parse_pr(_node(1, labels=(mq.PRIORITY_LABEL, "Watchlists")))
+    assert labeled.labels == frozenset({mq.PRIORITY_LABEL, "Watchlists"})
+    raw = _node(2)
+    raw.pop("labels")
+    assert mq._parse_pr(raw).labels == frozenset()
+    null_labels = {**_node(3), "labels": None}
+    assert mq._parse_pr(null_labels).labels == frozenset()
+    malformed = {**_node(4), "labels": {"nodes": [None, {"name": ""}, {"name": 123}, {"name": mq.PRIORITY_LABEL}]}}
+    assert mq._parse_pr(malformed).labels == frozenset({mq.PRIORITY_LABEL})
+
+
+def test_priority_labeled_pr_runs_ahead_of_older_fifo_pr():
+    older = _node(1, armed="2026-10-04T08:00:00Z", state="BEHIND")
+    priority = _node(2, armed="2026-10-04T11:00:00Z", state="BEHIND", labels=(mq.PRIORITY_LABEL,))
+    gh = FakeGh([older, priority], runs={NEW: _held_gates()})
+    decisions = _run(gh)
+    assert [(n, a.kind) for n, a in decisions] == [(2, "rebase")]
+    assert ("rebase", "PR_2", OLD) in gh.calls
+    assert not any(c[0] == "rebase" and c[1] == "PR_1" for c in gh.calls)
+
+
+def test_still_front_yields_when_another_pr_gains_priority_mid_pass():
+    older = _node(1, armed="2026-10-04T08:00:00Z", state="BEHIND")
+    later_normal = _node(2, armed="2026-10-04T11:00:00Z", state="BEHIND")
+    later_priority = _node(2, armed="2026-10-04T11:00:00Z", state="BEHIND", labels=(mq.PRIORITY_LABEL,))
+    gh = FakeGh([older, later_normal], late_nodes=[older, later_priority])
+    decisions = _run(gh)
+    assert [(n, a.kind) for n, a in decisions] == [(1, "rebase")]
+    assert not any(c[0] == "rebase" for c in gh.calls)

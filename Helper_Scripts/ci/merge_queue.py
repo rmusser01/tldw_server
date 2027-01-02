@@ -107,6 +107,9 @@ STRIKE_GAP = timedelta(minutes=10)
 # permission"), and GITHUB_TOKEN can never hold that permission.
 WORKFLOW_REFUSAL = ("workflow", "permission")
 REBASE_CONFLICT = "PullRequest::RebaseConflictError"
+# Armed PRs carrying this label sort ahead of normal FIFO order in `line_of`, preserving
+# `(armed_at, number)` FIFO within priority and non-priority tiers.
+PRIORITY_LABEL = "queue:priority"
 
 MISSING, RUNNING, PASSED, FAILED, FAILED_TWICE = "missing", "running", "passed", "failed", "failed twice"
 
@@ -186,6 +189,7 @@ class PrState:
         head_committed_at: The head commit's date.
         checks: The required contexts' runs on the head, stand-ins included.
         human_author: Whether a user, not a bot or app, opened the PR.
+        labels: Label names on the PR (used for `PRIORITY_LABEL` ordering).
     """
 
     number: int
@@ -199,6 +203,7 @@ class PrState:
     head_committed_at: datetime
     checks: tuple[CheckRun, ...] = ()
     human_author: bool = True
+    labels: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -225,7 +230,7 @@ class Action:
 
 
 def line_of(prs: list[PrState]) -> list[PrState]:
-    """Return the queue: armed, non-draft, same-repo, user-authored PRs, oldest arming first.
+    """Return the queue: armed, non-draft, same-repo, user-authored PRs, priority-labeled first then oldest arming.
 
     Args:
         prs: Every open PR into dev.
@@ -234,7 +239,7 @@ def line_of(prs: list[PrState]) -> list[PrState]:
         The PRs in queue order.
     """
     eligible = [p for p in prs if p.armed_at is not None and not p.is_draft and p.same_repo and p.human_author]
-    return sorted(eligible, key=lambda p: (p.armed_at, p.number))
+    return sorted(eligible, key=lambda p: (PRIORITY_LABEL not in p.labels, p.armed_at, p.number))
 
 
 def _finished(runs: list[CheckRun], now: datetime) -> list[CheckRun]:
@@ -435,6 +440,7 @@ PR_FIELDS = """
   headRepository { nameWithOwner }
   autoMergeRequest { enabledAt }
   commits(last: 1) { nodes { commit { committedDate } } }
+  labels(first: 100) { nodes { name } }
 """
 LINE_QUERY = (
     "query($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) {"
@@ -477,6 +483,12 @@ def _parse_pr(node: dict) -> PrState:
     commits = node["commits"]["nodes"]
     auto = node.get("autoMergeRequest")
     head_repo = (node.get("headRepository") or {}).get("nameWithOwner")
+    raw_labels = (node.get("labels") or {}).get("nodes") or []
+    labels = frozenset(
+        lbl["name"]
+        for lbl in raw_labels
+        if isinstance(lbl, dict) and isinstance(lbl.get("name"), str) and lbl["name"]
+    )
     return PrState(
         number=node["number"],
         node_id=node["id"],
@@ -488,6 +500,7 @@ def _parse_pr(node: dict) -> PrState:
         merge_state=node["mergeStateStatus"],
         head_committed_at=_ts(commits[0]["commit"]["committedDate"]) if commits else datetime.now(timezone.utc),
         human_author=(node.get("author") or {}).get("__typename") == "User",
+        labels=labels,
     )
 
 
